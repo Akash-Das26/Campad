@@ -91,6 +91,8 @@ LOST_FRAMES = 8            # frames without a hand before lifting all fingers
 # rolls over the index, which is why 0.28 produced false clicks and 0.24 does not.)
 PINCH_ON, PINCH_OFF = 0.24, 0.35
 PINCH_HOLD_S = 0.12        # freeze the pointer briefly when pinch toggles (hand drifts)
+PINCH_QUIET_S = 0.30       # a pinch may only START after this long at <= 1 contact
+                           # (a 4-finger swipe records 1 false press without it)
 
 # One-euro filter (smooths jitter at rest, stays responsive when moving fast)
 ONE_EURO = dict(min_cutoff=1.2, beta=6.0)
@@ -276,6 +278,8 @@ class GestureEngine:
         self.last_out = ([], False)
         self.finger_on = [False] * 4              # per-finger Schmitt state
         self.dbg = None                           # (ratios, flags, pinch) of last frame
+        self.count_hist = deque()                 # (t, contacts) for the pinch guard
+        self.last_add_t = -1e9                    # when a contact last touched down
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
@@ -309,6 +313,10 @@ class GestureEngine:
         self.hold_pos = old[-1] if old else (self.hist[-1][1] if self.hist else None)
         self.hold_until = t + PINCH_HOLD_S
 
+    def _quiet(self, t):
+        """True when the pad has been at <= 1 contact for PINCH_QUIET_S."""
+        return all(n <= 1 for ts, n in self.count_hist if ts >= t - PINCH_QUIET_S)
+
     def _update_pinch(self, ratios, flags, pinch, t):
         others = any(flags[1:])
         if self.pinched:
@@ -316,7 +324,8 @@ class GestureEngine:
                 self._set_pinch(False, t)
             self.pinch_frames = 0
         else:
-            ok = (not others) and ratios[0] > IDX_MIN and pinch < PINCH_ON
+            ok = ((not others) and sum(flags) < 2 and ratios[0] > IDX_MIN
+                  and pinch < PINCH_ON and self._quiet(t))
             self.pinch_frames = self.pinch_frames + 1 if ok else 0
             if self.pinch_frames >= 2:
                 self._set_pinch(True, t)
@@ -330,12 +339,14 @@ class GestureEngine:
         if lm is None:
             self.lost += 1
             if self.lost < LOST_FRAMES and self.active:
+                self._remember(t, self.last_out[0])
                 return (*self.last_out, info)             # brief dropout: keep holding
             self._set_pinch(False, t)
-            self._apply_count(0)
+            self._apply_count(0, t)
             self.cand, self.cand_frames = 0, STABLE_FRAMES
             self.hist.clear()
             self.last_out = ([], False)
+            self._remember(t, [])
             return ([], False, info)
 
         self.lost = 0
@@ -355,7 +366,7 @@ class GestureEngine:
         if self.cand != self.active:
             if self.cand_frames < STABLE_FRAMES:
                 return (*self.last_out, info)             # undecided: hold last output
-            self._apply_count(self.cand)
+            self._apply_count(self.cand, t)
 
         n = self.active
         contacts = []
@@ -377,12 +388,20 @@ class GestureEngine:
 
         click = self.pinched and n == 1
         self.last_out = (contacts, click)
+        self._remember(t, contacts)
         return contacts, click, info
 
-    def _apply_count(self, new):
+    def _remember(self, t, contacts):
+        self.count_hist.append((t, len(contacts)))
+        while self.count_hist and self.count_hist[0][0] < t - 1.0:
+            self.count_hist.popleft()
+
+    def _apply_count(self, new, t):
         for slot in range(self.active, new):              # newly touching slots
             self.filt[slot][0].reset()
             self.filt[slot][1].reset()
+        if new > self.active:
+            self.last_add_t = t
         self.active = new
 
 
