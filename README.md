@@ -110,6 +110,22 @@ The constants live at the top of `campad.py`.
 | `ONE_EURO`                   | One-euro filter tuning: smooths jitter at rest, stays responsive when moving.    |
 | `CAM_W`, `CAM_H`, `CAM_FPS`  | Requested camera format.                                                        |
 
+## Run at login (systemd --user)
+
+A unit file is provided as `systemd/campad.service.example`. Copy it, replace
+`/path/to/Campad` with your checkout path, then:
+
+```bash
+cp systemd/campad.service.example ~/.config/systemd/user/campad.service
+# edit the paths in ~/.config/systemd/user/campad.service
+systemctl --user daemon-reload
+systemctl --user start campad      # or: systemctl --user stop campad
+```
+
+The camera is exclusive while campad runs, so it is usually better to start it on
+demand than to `enable` it permanently. campad handles SIGTERM, so `stop` releases
+the camera and lifts all contacts cleanly.
+
 ## Known limitations
 
 - **Lighting.** Dim rooms reduce detection confidence; a missed frame streak lifts

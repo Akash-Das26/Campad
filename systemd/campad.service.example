@@ -1,0 +1,19 @@
+[Unit]
+Description=campad webcam touchpad
+Documentation=https://github.com/Akash-Das26/Campad
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Replace /path/to/Campad with the checkout location.
+WorkingDirectory=/path/to/Campad
+ExecStart=/path/to/Campad/.venv/bin/python /path/to/Campad/campad.py
+Restart=on-failure
+RestartSec=2
+# campad turns SIGTERM into a clean shutdown (releases the camera and lifts contacts).
+KillSignal=SIGTERM
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target
