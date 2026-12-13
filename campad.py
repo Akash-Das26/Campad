@@ -59,6 +59,25 @@ MAX_CONTACTS = 4
 SPREAD_GAIN = 3.0          # exaggerate finger spacing so libinput sees "real" touchpad spacing
 ROI_SLACK = 0.02           # how far outside ROI a hand's centre may still be accepted
 
+# Where the contact centroid comes from. libinput follows the centroid of the
+# contacts, so if the flagged finger set flickers (3<->4 for one frame) the centroid
+# itself moves even when the hand does not, which shows up as a swipe spike.
+# ANCHOR_DECOUPLE centres the contacts on the palm (mean of MCPs 5/9/13/17) and only
+# the *offsets* between the selected tips are spread by SPREAD_GAIN, so the centroid
+# no longer depends on which fingers are flagged. Off = the old tip-centroid rule.
+ANCHOR_DECOUPLE = False
+# One contact has no spacing, so it is placed on a single point. "tip" = index
+# fingertip (points where you point); "mcp" = index knuckle (landmark 5), which is
+# steadier during a pinch but changes how pointing feels: the cursor leads the
+# fingertip by the whole index finger.
+ANCHOR_ONE = "tip"         # "tip" | "mcp"
+# What the spread offsets are measured from. "mean" = centroid of the selected tips,
+# so every contact moves when the flagged set changes. "index" = the index tip, so
+# slot 0 sits exactly on the anchor and adding/removing a finger cannot move the
+# pointer at all (the spacing between the other contacts still absorbs it).
+SPREAD_REF = "mean"        # "mean" | "index"
+GUIDED_SECS = (3.0, 7.0)   # guided static check: transition (discarded), then recorded
+
 # Finger detection
 TIPS = (8, 12, 16, 20)     # index, middle, ring, pinky fingertips
 PIPS = (6, 10, 14, 18)
@@ -287,6 +306,9 @@ class GestureEngine:
         self.last_add_t = -1e9                    # when a contact last touched down
         self.slot_uv = []                         # ROI-normalised position per slot
         self.angles = [0.0] * 4                   # last PIP bend angles, for the HUD
+        self.anchor_filt = (OneEuro(**ONE_EURO), OneEuro(**ONE_EURO))
+        self.off_filt = [(OneEuro(**ONE_EURO), OneEuro(**ONE_EURO))
+                         for _ in range(MAX_CONTACTS)]
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
@@ -391,12 +413,7 @@ class GestureEngine:
             while len(uvs) < n:              # undecided: keep the slots we had
                 uvs.append(self.slot_uv[len(uvs)] if len(uvs) < len(self.slot_uv)
                            else uvs[-1])
-            cu = sum(u for u, _ in uvs) / n
-            cv = sum(v for _, v in uvs) / n
-            for i, (u, v) in enumerate(uvs):
-                uu = self.filt[i][0](cu + SPREAD_GAIN * (u - cu), t)
-                vv = self.filt[i][1](cv + SPREAD_GAIN * (v - cv), t)
-                contacts.append(to_pad(uu, vv))
+            contacts = self._place(uvs, lm, t)
             self.slot_uv = uvs
             if n == 1:
                 self.hist.append((t, contacts[0]))
@@ -412,6 +429,33 @@ class GestureEngine:
         self._remember(t, contacts)
         return contacts, click, info
 
+    def _place(self, uvs, lm, t):
+        """ROI-normalised contact positions -> pad units, in the current anchor mode."""
+        n = len(uvs)
+        if not ANCHOR_DECOUPLE:
+            cu = sum(u for u, _ in uvs) / n
+            cv = sum(v for _, v in uvs) / n
+            return [to_pad(self.filt[i][0](cu + SPREAD_GAIN * (u - cu), t),
+                           self.filt[i][1](cv + SPREAD_GAIN * (v - cv), t))
+                    for i, (u, v) in enumerate(uvs)]
+        if n == 1 and ANCHOR_ONE == "tip":
+            u, v = uvs[0]
+            return [to_pad(self.filt[0][0](u, t), self.filt[0][1](v, t))]
+        # palm anchor: the mean of all four MCPs, so the flagged set cannot move it
+        mp = [to_uv(lm[m]) for m in MCPS]
+        au = self.anchor_filt[0](sum(u for u, _ in mp) / 4.0, t)
+        av = self.anchor_filt[1](sum(v for _, v in mp) / 4.0, t)
+        if n == 1:
+            return [to_pad(au, av)]
+        if SPREAD_REF == "index":
+            cu, cv = uvs[0]
+        else:
+            cu = sum(u for u, _ in uvs) / n
+            cv = sum(v for _, v in uvs) / n
+        return [to_pad(au + self.off_filt[i][0](SPREAD_GAIN * (u - cu), t),
+                       av + self.off_filt[i][1](SPREAD_GAIN * (v - cv), t))
+                for i, (u, v) in enumerate(uvs)]
+
     def _remember(self, t, contacts):
         self.count_hist.append((t, len(contacts)))
         while self.count_hist and self.count_hist[0][0] < t - 1.0:
@@ -421,6 +465,8 @@ class GestureEngine:
         for slot in range(self.active, new):              # newly touching slots
             self.filt[slot][0].reset()
             self.filt[slot][1].reset()
+            self.off_filt[slot][0].reset()
+            self.off_filt[slot][1].reset()
         if new > self.active:
             self.last_add_t = t
         self.active = new
@@ -458,12 +504,138 @@ def draw_preview(frame, lm, contacts, click, info, fps):
     return cv2.waitKey(1) & 0xFF in (27, ord("q"))
 
 
+# ============================== guided pose check =============================
+GUIDED_POSES = [
+    ("fist", 0),
+    ("index only", 1),
+    ("index + middle", 2),
+    ("index + middle + ring", 3),
+    ("all four", 4),
+    ("thumb-index pinch (closed)", 1),
+    ("index + middle tilted at lens", 2),
+]
+
+
+def draw_guided(frame, phase, pose, left):
+    h, w = frame.shape[:2]
+    txt = f"{phase}: {pose} ({max(left, 0):.0f} s)"
+    cv2.rectangle(frame, (0, h - 58), (w, h), (0, 0, 0), -1)
+    cv2.putText(frame, txt, (12, h - 18), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
+                (0, 255, 255) if phase == "HOLD" else (200, 200, 200), 2)
+    if phase == "HOLD":
+        cv2.putText(frame, "REC", (w - 70, 90), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
+
+
+def run_guided(cap, landmarker):
+    """Hold each pose; record the last GUIDED_SECS[1] s of it and print a table."""
+    trans, rec_s = GUIDED_SECS
+    print("Guided static check: 3 s to get into each pose (discarded), then 7 s recorded.")
+    print("Keep the whole hand inside the blue box. 'q' or Esc aborts. Total ~70 s.")
+    t0 = time.monotonic()
+    engine, rows, last_ts = None, [], -1
+    for pose, want in GUIDED_POSES:
+        for phase, dur in (("GET READY", trans), ("HOLD", rec_s)):
+            start = time.monotonic()
+            while True:
+                left = dur - (time.monotonic() - start)
+                if left <= 0:
+                    break
+                ok, frame = cap.read()
+                if not ok:
+                    continue
+                frame = cv2.flip(frame, 1)
+                h, w = frame.shape[:2]
+                if engine is None:
+                    engine = GestureEngine(w / h)
+                now = time.monotonic()
+                ts = max(int((now - t0) * 1000), last_ts + 1)
+                last_ts = ts
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                res = landmarker.detect_for_video(
+                    mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
+                lm = pick_hand(res)
+                contacts, click, info = engine.update(lm, now)
+                if phase == "HOLD" and lm is not None:
+                    rows.append(dict(pose=pose, want=want, t=now - start,
+                                     n=len(contacts), click=bool(click),
+                                     det=lm is not None, pinch=info["pinch"],
+                                     flags=list(info["flags"]),
+                                     angles=list(info["angles"])))
+                draw_preview(frame, lm, contacts, click, info, 0.0)
+                draw_guided(frame, phase, pose, left)
+                if cv2.waitKey(1) & 0xFF in (27, ord("q")):
+                    print("aborted")
+                    return
+            if phase == "GET READY":
+                print(f"HOLD now: {pose}")
+    guided_report(rows)
+
+
+def guided_report(rows):
+    import statistics
+    path = f"/tmp/campad_guided_{int(time.time())}.npz"
+    np_ok = True
+    try:
+        import numpy as np
+        np.savez_compressed(path, **{f"{i}_{k}": np.array([r[k] for r in rows if r["pose"] == p])
+                                     for i, (p, _w) in enumerate(GUIDED_POSES)
+                                     for k in ("t", "n", "click", "det", "pinch",
+                                               "flags", "angles")})
+    except Exception as exc:                      # noqa: BLE001 - reporting only
+        np_ok, path = False, repr(exc)
+
+    print(f"\n{'pose':30s} {'frames':>6s} {'count%':>6s} {'click%':>6s} {'worst run':>9s}  "
+          + "  ".join(f"{n:>15s}" for n in ("I deg", "M deg", "R deg", "P deg")))
+    for pose, want in GUIDED_POSES:
+        sel = [r for r in rows if r["pose"] == pose]
+        if not sel:
+            print(f"{pose:30s}  (no frames)")
+            continue
+        good = [r["n"] == want for r in sel]
+        run = worst = 0
+        for g in good:
+            run = 0 if g else run + 1
+            worst = max(worst, run)
+        ang = "  ".join(
+            "%5.0f/%3.0f/%3.0f" % (
+                statistics.median([r["angles"][j] for r in sel]),
+                min(r["angles"][j] for r in sel),
+                max(r["angles"][j] for r in sel))
+            for j in range(4))
+        print(f"{pose:30s} {len(sel):6d} {100.0 * sum(good) / len(sel):5.0f}% "
+              f"{100.0 * sum(r['click'] for r in sel) / len(sel):5.0f}% "
+              f"{worst:5d} fr  {ang}")
+
+    pinch = [r for r in rows if r["pose"] == GUIDED_POSES[5][0]]
+    if pinch:
+        on = 100.0 * sum(r["flags"][0] for r in pinch) / len(pinch)
+        print(f"\n(a) pinch: index ON in {on:.0f}% of frames "
+              f"(median PIP {statistics.median([r['angles'][0] for r in pinch]):.0f} deg, "
+              f"gate ANGLE_ON={ANGLE_ON:.0f}); click in "
+              f"{100.0 * sum(r['click'] for r in pinch) / len(pinch):.0f}% of frames")
+    tilt = [r for r in rows if r["pose"] == GUIDED_POSES[6][0]]
+    if tilt:
+        print(f"(b) tilted: {100.0 * sum(r['n'] == 2 for r in tilt) / len(tilt):.0f}% of "
+              f"frames at 2 contacts, {100.0 * sum(r['n'] == 0 for r in tilt) / len(tilt):.0f}% "
+              f"at 0, median contact count {statistics.median([r['n'] for r in tilt]):.0f}")
+    if np_ok:
+        print(f"\nraw frames -> {path}")
+    else:
+        print(f"\nraw frames NOT saved: {path}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Webcam hand tracking -> virtual touchpad")
     ap.add_argument("--camera", default="0", help="camera index or /dev/videoN")
     ap.add_argument("--preview", action="store_true", help="show debug window")
     ap.add_argument("--dry-run", action="store_true", help="don't create the uinput device")
+    ap.add_argument("--guided", action="store_true",
+                    help="guided static pose check (needs --dry-run; prints a table)")
     args = ap.parse_args()
+    if args.guided and not args.dry_run:
+        ap.error("--guided tracks poses only; add --dry-run so no touchpad is created")
+    if args.guided:
+        args.preview = True
 
     ensure_model()
     pad = DryPad() if args.dry_run else VirtualTouchpad()
@@ -496,6 +668,14 @@ def main():
 
     engine = None
     t0, last_ts, last_n, fps, last_t = time.monotonic(), -1, 0, 0.0, time.monotonic()
+    if args.guided:
+        try:
+            run_guided(cap, landmarker)
+        finally:
+            landmarker.close()
+            cap.release()
+            cv2.destroyAllWindows()
+        return
     print("campad running. Ctrl-C to quit.")
     try:
         while running:

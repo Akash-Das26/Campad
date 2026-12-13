@@ -6,6 +6,10 @@
 
 Definitions (identical for every run so before/after is comparable):
   in-gesture frames  detected frames minus the first 0.30 s and last 0.25 s.
+  lift latency       only between frames that are consecutive *detected* frames. A
+                     drop separated by an undetected frame is counted in "gap" and
+                     left out of p50/p95: with no landmarks in between, the gap is
+                     not a delay the engine chose, it is the camera tracker.
   @intended          share of in-gesture frames whose count equals the label.
   @stable            share of frames where the strict estimate has said "intended"
                      for 3 frames running: this is self-consistency, not accuracy,
@@ -108,32 +112,42 @@ def walk(rec):
 
 
 def analyse(name, rec, intended):
-    det = [r for _i, r in walk(rec)]
+    pairs = walk(rec)
+    det = [r for _i, r in pairs]
     t_end = det[-1]["t"] if det else 0.0
-    inside = [r for r in det if LEAD <= r["t"] <= t_end - TAIL] or det
-    ok = sum(1 for r in inside if r["n"] == intended)
-    changes = sum(1 for a, b in zip(inside, inside[1:]) if a["n"] != b["n"])
+    inside = [(i, r) for i, r in pairs if LEAD <= r["t"] <= t_end - TAIL] or pairs
+    ok = sum(1 for _i, r in inside if r["n"] == intended)
+    changes = sum(1 for a, b in zip(inside, inside[1:]) if a[1]["n"] != b[1]["n"])
     # settled frames: the strict estimate has said "intended" for 3 frames running
     settled = []
     run = 0
-    for r in inside:
+    for _i, r in inside:
         run = run + 1 if r["ref"] == intended else 0
         if run >= 3:
             settled.append(r)
     settled_ok = sum(1 for r in settled if r["n"] == intended)
 
     # lift latency: for every count drop, how long after the hand really left the
-    # pose did the pad lift the contact?
-    lifts = []
-    for i in range(1, len(inside)):
-        a, b = inside[i - 1]["n"], inside[i]["n"]
+    # pose did the pad lift the contact? Only pairs with no undetected frame between
+    # them are timed, so a tracking dropout cannot masquerade as the engine waiting.
+    lifts, lift_gaps = [], 0
+    for k in range(1, len(inside)):
+        a, b = inside[k - 1][1]["n"], inside[k][1]["n"]
         if b < a:
             last_high = None
-            for r in inside[:i]:
-                if r["ref"] is not None and r["ref"] >= a:
-                    last_high = r["t"]
-            if last_high is not None:
-                lifts.append(inside[i]["t"] - last_high)
+            for j in range(k - 1, -1, -1):
+                ref = inside[j][1]["ref"]
+                if ref is not None and ref >= a:
+                    last_high = j
+                    break
+            if last_high is None:
+                continue
+            gap = any(not rec[m]["det"]
+                      for m in range(inside[last_high][0], inside[k][0]))
+            if gap:
+                lift_gaps += 1
+            else:
+                lifts.append(inside[k][1]["t"] - inside[last_high][1]["t"])
 
     presses, prev = [], False
     for r in det:
@@ -173,6 +187,7 @@ def analyse(name, rec, intended):
                 pct=100.0 * ok / max(len(inside), 1), changes=changes,
                 n_stable=len(settled),
                 pct_stable=100.0 * settled_ok / max(len(settled), 1), lifts=lifts,
+                lift_gaps=lift_gaps,
                 presses=len(presses), false=false_press, taps=len(taps), hist=hist)
 
 
@@ -242,11 +257,14 @@ def main():
                     chg=float(np.mean([r["changes"] for r in s])),
                     false=sum(r["false"] for r in s), taps=sum(r["taps"] for r in s),
                     presses=sum(r["presses"] for r in s),
+                    lift_gap=sum(r["lift_gaps"] for r in s),
                     lift50=1000 * float(np.median(lifts)) if lifts else float("nan"),
                     lift95=1000 * float(np.percentile(lifts, 95)) if lifts else float("nan"))
 
     print(f"\n{'group':22s} {'clips':>5s} {'@exp%':>6s} {'@stab%':>6s} {'chg/clip':>8s} "
-          f"{'false':>5s} {'taps':>4s} {'presses':>7s} {'lift ms p50/p95':>15s}")
+          f"{'false':>5s} {'taps':>4s} {'presses':>7s} {'lift ms p50/p95':>15s} {'gap':>4s}")
+    print("(lift latency is timed only between consecutive detected frames; drops with a "
+          "tracking gap in between are counted under gap and excluded)")
     groups = [("all", lambda c: True)]
     if args.split:
         groups = [("fit (r1+r2)", lambda c: c.endswith(("_r1", "_r2"))),
@@ -255,9 +273,11 @@ def main():
     for label, sel in groups:
         a = agg(sel)
         if a:
+            lift = (f"{a['lift50']:7.0f}/{a['lift95']:.0f}" if a["lift50"] == a["lift50"]
+                    else "              -")
             print(f"{label:22s} {a['n']:5d} {a['pct']:6.0f} {a['setpct']:6.0f} "
                   f"{a['chg']:8.1f} {a['false']:5d} {a['taps']:4d} {a['presses']:7d} "
-                  f"{a['lift50']:7.0f}/{a['lift95']:.0f}")
+                  f"{lift:>15s} {a['lift_gap']:4d}")
 
     print("\nper gesture (@exp% by rep):")
     for gesture in INTENDED:
