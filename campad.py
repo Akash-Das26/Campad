@@ -23,6 +23,7 @@ Usage:
     python campad.py                         # headless
 """
 import argparse
+import glob
 import math
 import os
 import signal
@@ -76,7 +77,11 @@ ANCHOR_ONE = "tip"         # "tip" | "mcp"
 # slot 0 sits exactly on the anchor and adding/removing a finger cannot move the
 # pointer at all (the spacing between the other contacts still absorbs it).
 SPREAD_REF = "mean"        # "mean" | "index"
-GUIDED_SECS = (3.0, 7.0)   # guided static check: transition (discarded), then recorded
+# Filtered offsets no longer average to zero, so the group centroid drifts away from
+# the palm anchor for a few frames every time a finger joins or leaves. Subtracting
+# their mean puts the centroid back on the anchor; spacing is unaffected.
+OFFSET_RENORM = False
+GUIDED_SECS = (5.0, 5.0)   # guided static check: transition (discarded), then recorded
 
 # Finger detection
 TIPS = (8, 12, 16, 20)     # index, middle, ring, pinky fingertips
@@ -88,9 +93,13 @@ MCPS = (5, 9, 13, 17)
 # wrist->tip / wrist->pip ratio to ~1.0-1.17, so a single 1.18 cut rejects fingers
 # that are demonstrably up. Worse, a curled finger folded across the palm *raises*
 # that ratio (measured p95 2.53), so the ratio alone cannot separate the two.
-# The bend angle at the PIP joint does not suffer from foreshortening: a straight
-# finger projects straight (measured idx/mid 7-18 deg while extended, ring/pinky
-# 42-46 deg while curled, 162-172 deg when folded hard).
+# The bend angle at the PIP joint tolerates a lot more of it than the wrist ratio
+# (measured idx/mid 7-18 deg while extended, ring/pinky 42-46 deg while curled,
+# 162-172 deg when folded hard), but it is not projection-invariant: once the finger
+# points at the lens the distal segment collapses to a few pixels and the angle
+# degrades, measuring 40-78 deg for fingers that are demonstrably straight (guided
+# pose check, hand tilted at the camera). World landmarks are the only sound fix; a
+# 2D threshold cannot separate those frames from a curled finger.
 # Per-finger Schmitt trigger, values from those two populations:
 ANGLE_ON, ANGLE_OFF = 20.0, 35.0      # deg, 0 = straight
 RATIO_FLOOR_ON, RATIO_FLOOR_OFF = 0.85, 0.75   # veto against a hard fist
@@ -146,11 +155,51 @@ def to_uv(p):
     return ((p[0] - ROI[0]) / (ROI[2] - ROI[0]), (p[1] - ROI[1]) / (ROI[3] - ROI[1]))
 
 
-def to_pad(u, v):
-    """ROI-normalised -> virtual touchpad units (with edge margin)."""
+def pad_limits():
+    """Inner rectangle of the pad, in pad units, away from libinput's palm zones."""
     m = PAD_MARGIN
-    return ((m + clamp(u) * (1 - 2 * m)) * (PAD_W - 1),
-            (m + clamp(v) * (1 - 2 * m)) * (PAD_H - 1))
+    return (m * (PAD_W - 1), (1 - m) * (PAD_W - 1),
+            m * (PAD_H - 1), (1 - m) * (PAD_H - 1))
+
+
+def to_pad(u, v):
+    """ROI-normalised -> virtual touchpad units (with edge margin), unclipped.
+
+    Clipping is done once per frame by rigid_clamp(), never per contact: pulling one
+    contact back on its own changes the spacing inside the group, and libinput reads
+    the distance between touches 0 and 1 as the pinch scale.
+    """
+    m = PAD_MARGIN
+    return ((m + u * (1 - 2 * m)) * (PAD_W - 1),
+            (m + v * (1 - 2 * m)) * (PAD_H - 1))
+
+
+def rigid_clamp(pts):
+    """Move the whole group so its outermost contact stays inside the pad margin.
+
+    Spacing inside the group is preserved; the group itself stops at the edge, the
+    way a hand running off a real touchpad does. A group wider than the pad is
+    centred instead (nothing better can be done with it).
+    """
+    if not pts:
+        return pts
+    lo_x, hi_x, lo_y, hi_y = pad_limits()
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    dx = dy = 0.0
+    if max(xs) - min(xs) > hi_x - lo_x:
+        dx = 0.5 * (lo_x + hi_x - min(xs) - max(xs))
+    elif min(xs) < lo_x:
+        dx = lo_x - min(xs)
+    elif max(xs) > hi_x:
+        dx = hi_x - max(xs)
+    if max(ys) - min(ys) > hi_y - lo_y:
+        dy = 0.5 * (lo_y + hi_y - min(ys) - max(ys))
+    elif min(ys) < lo_y:
+        dy = lo_y - min(ys)
+    elif max(ys) > hi_y:
+        dy = hi_y - max(ys)
+    return [(x + dx, y + dy) for x, y in pts]
 
 
 def bend(a, b, c):
@@ -173,14 +222,14 @@ def in_roi(lm):
 
 
 def pick_hand(result):
-    """Best detected hand whose centre is inside the ROI, as [(x, y)] or None.
+    """(best hand inside the ROI as [(x, y)] or None, its index in the result).
 
     MediaPipe will happily label a foot, knee or phone as a hand and returns the
     single highest-scoring one, so with num_hands=1 a hand held up in view can lose
     to a foot at the bottom of the frame. Ask for two hands and keep the one that is
     actually in the working area.
     """
-    best, best_score = None, -1.0
+    best, best_i, best_score = None, None, -1.0
     for i, landmarks in enumerate(result.hand_landmarks):
         lm = [(p.x, p.y) for p in landmarks]
         if not in_roi(lm):
@@ -191,8 +240,8 @@ def pick_hand(result):
         except (IndexError, AttributeError, TypeError):
             pass
         if score > best_score:
-            best, best_score = lm, score
-    return best
+            best, best_i, best_score = lm, i, score
+    return best, best_i
 
 
 class OneEuro:
@@ -439,26 +488,31 @@ class GestureEngine:
         if not ANCHOR_DECOUPLE:
             cu = sum(u for u, _ in uvs) / n
             cv = sum(v for _, v in uvs) / n
-            return [to_pad(self.filt[i][0](cu + SPREAD_GAIN * (u - cu), t),
-                           self.filt[i][1](cv + SPREAD_GAIN * (v - cv), t))
-                    for i, (u, v) in enumerate(uvs)]
+            return rigid_clamp([to_pad(self.filt[i][0](cu + SPREAD_GAIN * (u - cu), t),
+                                       self.filt[i][1](cv + SPREAD_GAIN * (v - cv), t))
+                                for i, (u, v) in enumerate(uvs)])
         if n == 1 and ANCHOR_ONE == "tip":
             u, v = uvs[0]
-            return [to_pad(self.filt[0][0](u, t), self.filt[0][1](v, t))]
+            return rigid_clamp([to_pad(self.filt[0][0](u, t), self.filt[0][1](v, t))])
         # palm anchor: the mean of all four MCPs, so the flagged set cannot move it
         mp = [to_uv(lm[m]) for m in MCPS]
         au = self.anchor_filt[0](sum(u for u, _ in mp) / 4.0, t)
         av = self.anchor_filt[1](sum(v for _, v in mp) / 4.0, t)
         if n == 1:
-            return [to_pad(au, av)]
+            return rigid_clamp([to_pad(au, av)])
         if SPREAD_REF == "index":
             cu, cv = uvs[0]
         else:
             cu = sum(u for u, _ in uvs) / n
             cv = sum(v for _, v in uvs) / n
-        return [to_pad(au + self.off_filt[i][0](SPREAD_GAIN * (u - cu), t),
-                       av + self.off_filt[i][1](SPREAD_GAIN * (v - cv), t))
+        offs = [(self.off_filt[i][0](SPREAD_GAIN * (u - cu), t),
+                 self.off_filt[i][1](SPREAD_GAIN * (v - cv), t))
                 for i, (u, v) in enumerate(uvs)]
+        if OFFSET_RENORM:
+            mu = sum(o[0] for o in offs) / n
+            mv = sum(o[1] for o in offs) / n
+            offs = [(a - mu, b - mv) for a, b in offs]
+        return rigid_clamp([to_pad(au + a, av + b) for a, b in offs])
 
     def _remember(self, t, contacts):
         self.count_hist.append((t, len(contacts)))
@@ -509,37 +563,75 @@ def draw_preview(frame, lm, contacts, click, info, fps):
 
 
 # ============================== guided pose check =============================
-GUIDED_POSES = [
+GUIDED_V2 = [
     ("fist", 0),
     ("index only", 1),
     ("index + middle", 2),
     ("index + middle + ring", 3),
     ("all four", 4),
     ("thumb-index pinch (closed)", 1),
-    ("index + middle tilted at lens", 2),
+    ("index + middle tilted mildly (~30 deg to camera)", 2),
+    ("index + middle pointing straight at the lens", 2),
 ]
+SNAP_S = 0.5               # one snapshot per 0.5 s of the recorded window
+TRIM = (1.0, 0.5)          # seconds dropped at each end: time-based, no features
 
 
 def draw_guided(frame, phase, pose, left):
     h, w = frame.shape[:2]
-    txt = f"{phase}: {pose} ({max(left, 0):.0f} s)"
-    cv2.rectangle(frame, (0, h - 58), (w, h), (0, 0, 0), -1)
-    cv2.putText(frame, txt, (12, h - 18), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
-                (0, 255, 255) if phase == "HOLD" else (200, 200, 200), 2)
-    if phase == "HOLD":
-        cv2.putText(frame, "REC", (w - 70, 90), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
+    cv2.rectangle(frame, (0, h - 104), (w, h), (0, 0, 0), -1)
+    cv2.putText(frame, f"{phase}: {pose}", (12, h - 68), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+                (0, 255, 255) if phase == "HOLD" else (210, 210, 210), 2)
+    cv2.putText(frame, f"{max(left, 0):4.1f} s", (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX,
+                1.8, (255, 255, 255), 3)
+    cv2.putText(frame, f"{max(int(-(-left // 1)), 0)}", (w - 90, 96),
+                cv2.FONT_HERSHEY_SIMPLEX, 2.6,
+                (0, 0, 255) if phase == "HOLD" else (255, 255, 255), 5)
+
+
+def save_snapshot(frame, lm, contacts, click, path):
+    img = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)
+    fx, fy = 320.0 / frame.shape[1], 240.0 / frame.shape[0]
+    if lm:
+        px = [(int(x * frame.shape[1] * fx), int(y * frame.shape[0] * fy)) for x, y in lm]
+        for a, b in HAND_CONNECTIONS:
+            cv2.line(img, px[a], px[b], (130, 130, 130), 1)
+        for i, _c in enumerate(contacts[:4]):
+            cv2.circle(img, px[TIPS[i]], 3, (0, 255, 0), -1)
+    cv2.putText(img, f"n={len(contacts)} click={int(click)}", (4, 14),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1)
+    cv2.imwrite(path, img)
+
+
+def contact_sheet(outdir, idx, pose):
+    files = sorted(glob.glob(os.path.join(outdir, f"p{idx:02d}_*.png")))
+    if not files:
+        return None
+    imgs = [im for im in (cv2.imread(f) for f in files) if im is not None]
+    rows = [cv2.hconcat(imgs[k:k + 5]) for k in range(0, len(imgs), 5)]
+    width = max(r.shape[1] for r in rows)
+    rows = [cv2.copyMakeBorder(r, 0, 0, 0, width - r.shape[1], cv2.BORDER_CONSTANT,
+                               value=(0, 0, 0)) for r in rows]
+    path = os.path.join(outdir, f"sheet_{idx:02d}.png")
+    cv2.imwrite(path, cv2.vconcat(rows))
+    return path
 
 
 def run_guided(cap, landmarker):
-    """Hold each pose; record the last GUIDED_SECS[1] s of it and print a table."""
+    """Hold each pose; record GUIDED_SECS[1] s of it, snapshots, and print a table."""
     trans, rec_s = GUIDED_SECS
-    print("Guided static check: 3 s to get into each pose (discarded), then 7 s recorded.")
-    print("Keep the whole hand inside the blue box. 'q' or Esc aborts. Total ~70 s.")
+    outdir = f"/tmp/campad_guided_{int(time.time())}"
+    os.makedirs(outdir, exist_ok=True)
+    print(f"Guided static check: {trans:.0f} s to get into each pose (discarded), then "
+          f"{rec_s:.0f} s recorded. {len(GUIDED_V2)} poses, ~"
+          f"{len(GUIDED_V2) * (trans + rec_s):.0f} s total.")
+    print("Keep the whole hand inside the blue box. 'q' or Esc aborts.")
     t0 = time.monotonic()
-    engine, rows, last_ts = None, [], -1
-    for pose, want in GUIDED_POSES:
+    engine, rows, last_ts, sheets = None, [], -1, []
+    for i, (pose, want) in enumerate(GUIDED_V2):
         for phase, dur in (("GET READY", trans), ("HOLD", rec_s)):
             start = time.monotonic()
+            snap_at = 0.0
             while True:
                 left = dur - (time.monotonic() - start)
                 if left <= 0:
@@ -557,14 +649,30 @@ def run_guided(cap, landmarker):
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 res = landmarker.detect_for_video(
                     mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
-                lm = pick_hand(res)
+                lm, hi = pick_hand(res)
                 contacts, click, info = engine.update(lm, now)
+                rel = now - start
                 if phase == "HOLD" and lm is not None:
-                    rows.append(dict(pose=pose, want=want, t=now - start,
+                    world = res.hand_world_landmarks[hi] if hi is not None else []
+                    try:
+                        hand = str(res.handedness[hi][0].category_name)
+                        score = float(res.handedness[hi][0].score)
+                    except (IndexError, AttributeError, TypeError):
+                        hand, score = "", 0.0
+                    rows.append(dict(i=i, pose=pose, want=want, t=rel,
                                      n=len(contacts), click=bool(click),
-                                     det=lm is not None, pinch=info["pinch"],
+                                     pinch=float(info["pinch"]),
                                      flags=list(info["flags"]),
-                                     angles=list(info["angles"])))
+                                     angles=list(info["angles"]), hand=hand,
+                                     score=score,
+                                     lm=[(float(x), float(y)) for x, y in lm],
+                                     lmw=[(float(p.x), float(p.y), float(p.z))
+                                          for p in world],
+                                     z=[float(p.z) for p in res.hand_landmarks[hi]]))
+                    if rel >= snap_at:
+                        snap_at += SNAP_S
+                        save_snapshot(frame, lm, contacts, click,
+                                       os.path.join(outdir, f"p{i:02d}_{rel:05.2f}.png"))
                 draw_preview(frame, lm, contacts, click, info, 0.0)
                 draw_guided(frame, phase, pose, left)
                 if cv2.waitKey(1) & 0xFF in (27, ord("q")):
@@ -572,28 +680,39 @@ def run_guided(cap, landmarker):
                     return
             if phase == "GET READY":
                 print(f"HOLD now: {pose}")
-    guided_report(rows)
+        sheets.append(contact_sheet(outdir, i, pose))
+    guided_report(rows, outdir, sheets)
 
 
-def guided_report(rows):
+def guided_report(rows, outdir, sheets):
     import statistics
-    path = f"/tmp/campad_guided_{int(time.time())}.npz"
-    np_ok = True
+    np_ok, exc_text = True, ""
     try:
         import numpy as np
-        np.savez_compressed(path, **{f"{i}_{k}": np.array([r[k] for r in rows if r["pose"] == p])
-                                     for i, (p, _w) in enumerate(GUIDED_POSES)
-                                     for k in ("t", "n", "click", "det", "pinch",
-                                               "flags", "angles")})
+        arr = rows
+        np.savez_compressed(
+            os.path.join(outdir, "frames.npz"),
+            t=np.array([r["t"] for r in arr]), pose_ix=np.array([r["i"] for r in arr]),
+            n=np.array([r["n"] for r in arr]), click=np.array([r["click"] for r in arr]),
+            pinch=np.array([r["pinch"] for r in arr]),
+            flags=np.array([r["flags"] for r in arr]),
+            angles=np.array([r["angles"] for r in arr]),
+            lm=np.array([r["lm"] for r in arr]),
+            lmw=np.array([r["lmw"] for r in arr]), z=np.array([r["z"] for r in arr]),
+            score=np.array([r["score"] for r in arr]),
+            hand=np.array([r["hand"] for r in arr]))
     except Exception as exc:                      # noqa: BLE001 - reporting only
-        np_ok, path = False, repr(exc)
+        np_ok, exc_text = False, repr(exc)
 
-    print(f"\n{'pose':30s} {'frames':>6s} {'count%':>6s} {'click%':>6s} {'worst run':>9s}  "
+    lo, hi = TRIM
+    print(f"\nHOLD window trimmed to {lo:.1f}-{GUIDED_SECS[1] - hi:.1f} s (raw count, "
+          f"no feature conditions)")
+    print(f"{'pose':48s} {'frames':>6s} {'count%':>6s} {'click%':>6s} {'worst':>7s}  "
           + "  ".join(f"{n:>15s}" for n in ("I deg", "M deg", "R deg", "P deg")))
-    for pose, want in GUIDED_POSES:
-        sel = [r for r in rows if r["pose"] == pose]
+    for i, (pose, want) in enumerate(GUIDED_V2):
+        sel = [r for r in rows if r["i"] == i and lo <= r["t"] <= GUIDED_SECS[1] - hi]
         if not sel:
-            print(f"{pose:30s}  (no frames)")
+            print(f"{pose:48s}  (no frames)")
             continue
         good = [r["n"] == want for r in sel]
         run = worst = 0
@@ -606,26 +725,17 @@ def guided_report(rows):
                 min(r["angles"][j] for r in sel),
                 max(r["angles"][j] for r in sel))
             for j in range(4))
-        print(f"{pose:30s} {len(sel):6d} {100.0 * sum(good) / len(sel):5.0f}% "
+        print(f"{pose:48s} {len(sel):6d} {100.0 * sum(good) / len(sel):5.0f}% "
               f"{100.0 * sum(r['click'] for r in sel) / len(sel):5.0f}% "
-              f"{worst:5d} fr  {ang}")
+              f"{worst / max(CAM_FPS, 1):6.1f}s  {ang}")
 
-    pinch = [r for r in rows if r["pose"] == GUIDED_POSES[5][0]]
-    if pinch:
-        on = 100.0 * sum(r["flags"][0] for r in pinch) / len(pinch)
-        print(f"\n(a) pinch: index ON in {on:.0f}% of frames "
-              f"(median PIP {statistics.median([r['angles'][0] for r in pinch]):.0f} deg, "
-              f"gate ANGLE_ON={ANGLE_ON:.0f}); click in "
-              f"{100.0 * sum(r['click'] for r in pinch) / len(pinch):.0f}% of frames")
-    tilt = [r for r in rows if r["pose"] == GUIDED_POSES[6][0]]
-    if tilt:
-        print(f"(b) tilted: {100.0 * sum(r['n'] == 2 for r in tilt) / len(tilt):.0f}% of "
-              f"frames at 2 contacts, {100.0 * sum(r['n'] == 0 for r in tilt) / len(tilt):.0f}% "
-              f"at 0, median contact count {statistics.median([r['n'] for r in tilt]):.0f}")
+    for i, (pose, _w) in enumerate(GUIDED_V2):
+        p = sheets[i] if i < len(sheets) else None
+        print(f"  sheet {i}: {p or '(no snapshots)'}")
     if np_ok:
-        print(f"\nraw frames -> {path}")
+        print(f"\nraw frames -> {os.path.join(outdir, 'frames.npz')}")
     else:
-        print(f"\nraw frames NOT saved: {path}")
+        print(f"\nraw frames NOT saved: {exc_text}")
 
 
 def main():
@@ -697,7 +807,7 @@ def main():
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             res = landmarker.detect_for_video(
                 mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
-            lm = pick_hand(res)
+            lm, _hi = pick_hand(res)
 
             contacts, click, info = engine.update(lm, now)
             pad.update(contacts, click)

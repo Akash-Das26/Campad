@@ -31,13 +31,21 @@ ASPECT = campad.CAM_W / campad.CAM_H
 RES = campad.PAD_RES                      # pad units per mm
 SLOW = [0.5, 0.8, 1.2, 2.0]
 
+SLOW2 = dict(min_cutoff=2.0, beta=0.0)
 VARIANTS = [
-    ("current (tip centroid, freeze)", False, False, "mean", None),
-    ("current + track", False, True, "mean", None),
-    ("anchor (palm), freeze", True, False, "mean", None),
-    ("anchor (palm) + track", True, True, "mean", None),
-] + [(f"anchor + track, offsets @ {f} Hz", True, True, "mean",
-      dict(min_cutoff=f, beta=0.0)) for f in SLOW]
+    ("current (tip centroid, freeze)", False, False, "mean", None, False),
+    ("current + track", False, True, "mean", None, False),
+    ("anchor (palm), freeze", True, False, "mean", None, False),
+    ("anchor (palm) + track", True, True, "mean", None, False),
+    ("anchor + track, offsets @ 2 Hz", True, True, "mean", SLOW2, False),
+    ("anchor + track, 2 Hz + zero-mean", True, True, "mean", SLOW2, True),
+]
+# same rules with the smoothing switched off: the clamp and the geometry on their own,
+# so filter lag can be separated from distortion of the group
+UNFILTERED = [
+    ("current, no filter", False, False, "mean", None, False),
+    ("anchor + track, 2 Hz + zero-mean, no filter", True, True, "mean", SLOW2, True),
+]
 
 
 def name_of(path):
@@ -55,13 +63,27 @@ def load(path):
                 det=[bool(x) for x in d["det"]])
 
 
-def run(data, decouple, track, ref, off):
+def run(data, decouple, track, ref, off, renorm=False, nofilter=False):
     campad.ANCHOR_DECOUPLE = decouple
     campad.TRACK_WHILE_UNDECIDED = track
     campad.ANCHOR_ONE = "tip"
     campad.SPREAD_REF = ref
     campad.OFFSET_FILTER = off
+    campad.OFFSET_RENORM = renorm
     eng = campad.GestureEngine(ASPECT)
+    if nofilter:
+        class _Plain:
+            def __init__(self, **_kw):
+                pass
+
+            def reset(self):
+                pass
+
+            def __call__(self, x, t):
+                return x
+        eng.filt = [(_Plain(), _Plain()) for _ in range(campad.MAX_CONTACTS)]
+        eng.off_filt = [(_Plain(), _Plain()) for _ in range(campad.MAX_CONTACTS)]
+        eng.anchor_filt = (_Plain(), _Plain())
     rows = []
     for i, t in enumerate(data["ts"]):
         frame_lm = None if not data["det"][i] else [(float(x), float(y))
@@ -140,13 +162,13 @@ def geometry(runs):
     lo_y, hi_y = m * (campad.PAD_H - 1), (1 - m) * (campad.PAD_H - 1)
 
     def at_edge(pts):
-        # to_pad() clips each contact on its own, and a clipped contact changes the
-        # spacing inside the group, so count those frames rather than hiding them
+        # the group parked against the pad margin: positions stall there, so those
+        # frames are counted rather than silently averaged in
         return any(x <= lo_x + 1 or x >= hi_x - 1 or y <= lo_y + 1 or y >= hi_y - 1
                    for x, y in pts)
 
     rows = []
-    for label, *_rest in VARIANTS:
+    for label, *_rest in VARIANTS + UNFILTERED:
         dev, ancor, nframes, nedge = [], [], 0, 0
         for clip in runs[label]:
             for r in clip:
@@ -178,14 +200,17 @@ def main():
         raise SystemExit("no recordings in /tmp")
     data = {f: load(f) for f in files}
     runs = {}
-    for label, dec, track, ref, off in VARIANTS:
-        runs[label] = [run(data[f], dec, track, ref, off) for f in files]
+    for label, dec, track, ref, off, ren in VARIANTS:
+        runs[label] = [run(data[f], dec, track, ref, off, ren) for f in files]
+    for label, dec, track, ref, off, ren in UNFILTERED:
+        runs[label] = [run(data[f], dec, track, ref, off, ren, nofilter=True)
+                       for f in files]
 
     print(f"{len(files)} clips, STABLE={campad.STABLE_FRAMES}, "
           f"SPREAD_GAIN={campad.SPREAD_GAIN}, pad {campad.PAD_RES} units/mm\n")
     print(f"{'variant':32s} {'usual p50':>9s} {'p95':>6s} {'spike p95':>9s} {'max':>6s} "
           f"{'ratio':>6s} {'local':>6s} {'n>=2 chg':>8s} {'ptr mm/fr':>9s} {'n=1 jump':>8s}")
-    for label, *_rest in VARIANTS:
+    for label, *_rest in VARIANTS + UNFILTERED:
         allm = dict(usual=[], spikes=[], excess=[], ptr=[], jumps1=[], changes=0)
         for r in runs[label]:
             m = metrics(r)

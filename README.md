@@ -183,13 +183,18 @@ tap and swipe logic is time based.
 - **Lighting.** Dim rooms reduce detection confidence; a missed frame streak lifts
   the contacts. Add light rather than lowering thresholds.
 - **Camera placement.** The hand should stay inside `ROI` at roughly arm's length,
-  at face/chest height with the palm towards the camera. Foreshortened poses (hand
-  pointing into the lens) are handled by the PIP bend angle, but a finger hidden
-  behind another is a guess for the landmark model and can flip the count.
+  at face/chest height with the palm towards the camera. The PIP bend angle handles
+  moderate foreshortening but is not projection-invariant: once a finger points into
+  the lens its distal segment collapses to a few pixels and the angle degrades (a
+  straight finger measured 40-78 degrees in the guided pose check), so a strongly
+  tilted hand can lose contacts. A finger hidden behind another is a guess for the
+  landmark model and can flip the count either way.
 - **`--preview` needs XWayland.** The script forces `QT_QPA_PLATFORM=xcb` because
   OpenCV's bundled Qt has no Wayland plugin. On a system without XWayland the debug
   window fails; the headless mode is unaffected.
-- **One hand.** `num_hands=1` by design.
+- **One hand.** The model is asked for two candidates and the one inside the ROI is
+  used, so a second hand or a foot in frame cannot steal the tracking; only one hand
+  drives the pad at a time.
 - **Single camera.** The camera is exclusive while campad runs, which is why it is
   better to start it on demand than to leave it running permanently.
 

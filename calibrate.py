@@ -120,7 +120,7 @@ def record(cap, landmarker, pose, label, seconds, out_path, preview=False, count
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         res = landmarker.detect_for_video(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ms)
-        picked = campad.pick_hand(res)
+        picked, _idx = campad.pick_hand(res)
         hand = picked is not None
         recording = now >= rec_start
         if recording:
