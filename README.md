@@ -101,12 +101,15 @@ The constants live at the top of `campad.py`.
 | `PAD_RES`                    | Units per mm for the evdev axes.                                                |
 | `PAD_MARGIN`                 | Keeps contacts away from the pad edges (palm-rejection zones).                  |
 | `SPREAD_GAIN`                | Exaggerates finger spacing so libinput sees touchpad-like 2/3/4-finger spreads. |
-| `EXT_RATIO`                  | Finger counts as extended when wrist→tip > ratio × wrist→PIP.                    |
+| `ANGLE_ON`, `ANGLE_OFF`      | PIP bend angle (degrees) that turns a finger extended at ≤ on, curled at ≥ off. |
+| `RATIO_FLOOR_ON`, `_OFF`     | Wrist→tip ÷ wrist→PIP floor, a weak veto against a closed fist.                 |
 | `IDX_MIN`                    | How curled the index may be and still start a pinch.                            |
 | `STABLE_FRAMES`              | Frames a new finger count must persist before it is applied.                    |
+| `MIN_CONTACT_S`              | Shortest life of a contact; its lift is deferred this long (kills taps).         |
 | `LOST_FRAMES`                | Frames without a hand before all contacts are lifted.                           |
 | `PINCH_ON`, `PINCH_OFF`      | Thumb→index distance (÷ palm length) that starts / ends a pinch.                |
 | `PINCH_HOLD_S`               | Freezes the pointer briefly around a pinch so a click does not drift.           |
+| `PINCH_QUIET_S`              | The pad must sit at ≤ 1 contact this long before a pinch may start.             |
 | `ONE_EURO`                   | One-euro filter tuning: smooths jitter at rest, stays responsive when moving.    |
 | `CAM_W`, `CAM_H`, `CAM_FPS`  | Requested camera format.                                                        |
 
@@ -126,13 +129,63 @@ The camera is exclusive while campad runs, so it is usually better to start it o
 demand than to `enable` it permanently. campad handles SIGTERM, so `stop` releases
 the camera and lifts all contacts cleanly.
 
+## Toggle keybind
+
+The camera is exclusive while campad runs, so start it on demand. The helper script
+starts or stops the user service and shows a notification:
+
+```bash
+install -m 755 scripts/campad-toggle.sh ~/.config/hypr/scripts/campad-toggle.sh
+```
+
+Then bind it (hyprlang, Hyprland 0.54 and older):
+
+```ini
+bindd = SUPER SHIFT, P, Toggle webcam touchpad, exec, $scriptsDir/campad-toggle.sh
+```
+
+`SUPER+P` is normally already bound to pseudo-tiling, hence the extra modifier.
+
+### Disable tap-to-click for the virtual pad only
+
+Clicks come from the thumb+index pinch, and a misdetected pose must not become a
+libinput tap-click. Taps are enabled globally by the compositor, so turn them off
+for this device only:
+
+```ini
+device[campad-virtual-touchpad]:tap-to-click = false
+```
+
+On Hyprland 0.53.x the bracketed device form is the one that exists; the
+`device:name:option` spelling is rejected as `no such option`.
+
+## Calibration tooling
+
+`calibrate.py` records hand poses and dynamic gestures and replays them through the
+same `GestureEngine` (and, with `--emit`, through a real `VirtualTouchpad`), so
+tuning decisions can be checked against measurements instead of feel:
+
+```bash
+.venv/bin/python calibrate.py --seconds 3 --preview   # record the static poses
+.venv/bin/python calibrate.py --replay                # per-pose accuracy table
+.venv/bin/python calibrate.py --dynamic --preview     # record gestures (3 reps each)
+.venv/bin/python calibrate.py --emit /tmp/campad_dyn_*.npz   # replay into uinput
+.venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
+.venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
+```
+
+Captures are written to `/tmp` as `.npz` (landmarks plus per-frame timestamps) and
+are never committed. `--emit` replays at the recorded timing, because libinput's
+tap and swipe logic is time based.
+
 ## Known limitations
 
 - **Lighting.** Dim rooms reduce detection confidence; a missed frame streak lifts
   the contacts. Add light rather than lowering thresholds.
 - **Camera placement.** The hand should stay inside `ROI` at roughly arm's length,
   at face/chest height with the palm towards the camera. Foreshortened poses (hand
-  pointing into the lens) flatten the extension ratios and confuse the finger count.
+  pointing into the lens) are handled by the PIP bend angle, but a finger hidden
+  behind another is a guess for the landmark model and can flip the count.
 - **`--preview` needs XWayland.** The script forces `QT_QPA_PLATFORM=xcb` because
   OpenCV's bundled Qt has no Wayland plugin. On a system without XWayland the debug
   window fails; the headless mode is unaffected.
