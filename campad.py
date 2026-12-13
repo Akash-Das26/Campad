@@ -62,9 +62,19 @@ ROI_SLACK = 0.02           # how far outside ROI a hand's centre may still be ac
 # Finger detection
 TIPS = (8, 12, 16, 20)     # index, middle, ring, pinky fingertips
 PIPS = (6, 10, 14, 18)
-EXT_RATIO = 1.18           # extended if wrist->tip > 1.18 * wrist->pip
-                           # measured on a real camera: bent fingers 0.74-0.88,
-                           # extended 1.25-1.70; the old 1.05 split the noise band
+DIPS = (7, 11, 15, 19)
+MCPS = (5, 9, 13, 17)
+
+# Fingers pointing at the camera (scroll, spread, any tilted pose) foreshorten the
+# wrist->tip / wrist->pip ratio to ~1.0-1.17, so a single 1.18 cut rejects fingers
+# that are demonstrably up. Worse, a curled finger folded across the palm *raises*
+# that ratio (measured p95 2.53), so the ratio alone cannot separate the two.
+# The bend angle at the PIP joint does not suffer from foreshortening: a straight
+# finger projects straight (measured idx/mid 7-18 deg while extended, ring/pinky
+# 42-46 deg while curled, 162-172 deg when folded hard).
+# Per-finger Schmitt trigger, values from those two populations:
+ANGLE_ON, ANGLE_OFF = 20.0, 35.0      # deg, 0 = straight
+RATIO_FLOOR_ON, RATIO_FLOOR_OFF = 0.85, 0.75   # veto against a hard fist
 IDX_MIN = 0.85             # index ratio needed to start a pinch. Measured on a real
                            # thumb-to-index tip pinch: p5/median = 0.89/0.91, while a
                            # fist sits at 0.74 - so 0.85 admits real pinches and still
@@ -111,6 +121,17 @@ def to_pad(u, v):
     m = PAD_MARGIN
     return ((m + clamp(u) * (1 - 2 * m)) * (PAD_W - 1),
             (m + clamp(v) * (1 - 2 * m)) * (PAD_H - 1))
+
+
+def bend(a, b, c):
+    """Angle in degrees at b between a->b and b->c (0 = straight finger)."""
+    v1 = (b[0] - a[0], b[1] - a[1])
+    v2 = (c[0] - b[0], c[1] - b[1])
+    n1, n2 = math.hypot(*v1), math.hypot(*v2)
+    if n1 < 1e-6 or n2 < 1e-6:
+        return 180.0
+    return math.degrees(math.acos(clamp(
+        (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2), -1.0, 1.0)))
 
 
 def in_roi(lm):
@@ -253,6 +274,8 @@ class GestureEngine:
         self.hold_until, self.hold_pos = 0.0, None
         self.hist = deque()                       # (t, pad_pos) of contact 0
         self.last_out = ([], False)
+        self.finger_on = [False] * 4              # per-finger Schmitt state
+        self.dbg = None                           # (ratios, flags, pinch) of last frame
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
@@ -260,10 +283,21 @@ class GestureEngine:
         wrist = pts[0]
         ratios = [dist(wrist, pts[t]) / max(dist(wrist, pts[p]), 1e-6)
                   for t, p in zip(TIPS, PIPS)]
-        flags = [r > EXT_RATIO for r in ratios]
+        angles = [bend(pts[m], pts[p], pts[d])
+                  for m, p, d in zip(MCPS, PIPS, DIPS)]
+        flags = [self._finger(j, ratios[j], angles[j]) for j in range(4)]
         palm = max(dist(wrist, pts[9]), 1e-6)
         pinch = dist(pts[4], pts[8]) / palm
         return ratios, flags, pinch
+
+    def _finger(self, j, ratio, angle):
+        """Per-finger Schmitt trigger: straight enough AND not a hard fist."""
+        if self.finger_on[j]:
+            on = angle <= ANGLE_OFF and ratio >= RATIO_FLOOR_OFF
+        else:
+            on = angle < ANGLE_ON and ratio >= RATIO_FLOOR_ON
+        self.finger_on[j] = on
+        return on
 
     def _set_pinch(self, state, t):
         if state == self.pinched:
@@ -306,6 +340,7 @@ class GestureEngine:
 
         self.lost = 0
         ratios, flags, pinch = self._analyse(lm)
+        self.dbg = (ratios, flags, pinch)
         self._update_pinch(ratios, flags, pinch, t)
         fingers = [0] if self.pinched else [i for i, f in enumerate(flags) if f]
         tips_uv = [to_uv(lm[TIPS[i]]) for i in fingers]

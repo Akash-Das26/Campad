@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Offline evaluator for campad recordings. No uinput, no camera.
+
+    python eval_offline.py            # per-clip table
+    python eval_offline.py --split    # extra fit (r1,r2) vs holdout (r3) rows
+
+Definitions (identical for every run so before/after is comparable):
+  in-gesture frames  detected frames minus the first 0.30 s and last 0.25 s.
+  count changes      applied-contact-count changes inside that window.
+  false press        a pinch press in a clip whose gesture never intends a pinch.
+  tap-like contact   contact sequence shorter than 180 ms, travel < 1.5 mm, no press.
+"""
+import argparse
+import glob
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import campad  # noqa: E402
+
+ASPECT = campad.CAM_W / campad.CAM_H
+LEAD, TAIL = 0.30, 0.25
+TAP_S, TAP_MM = 0.18, 1.5
+STABLE = campad.STABLE_FRAMES
+
+INTENDED = {
+    "swipe3_left": 3, "swipe3_right": 3, "swipe4_left": 4,
+    "scroll2_up": 2, "scroll2_down": 2, "spread2": 2, "pinchdrag": 1,
+    "pose_fist": 0, "pose_index": 1, "pose_two": 2, "pose_three": 3,
+    "pose_four": 4, "pose_pinch": 1, "pose_out": 0,
+}
+PINCH_CLIPS = {"pinchdrag", "pose_pinch"}
+REASONS = ["no_fingers_extended", "undecided_hold", "other_empty", "hand_missing"]
+
+
+class Tracer(campad.GestureEngine):
+    """Real engine plus the state needed to name why a frame emitted nothing."""
+
+    def update(self, lm, t):
+        out = super().update(lm, t)
+        self.last_reason = self._reason(lm, out[0])
+        return out
+
+    def _reason(self, lm, contacts):
+        if contacts:
+            return None
+        if lm is None:
+            return "hand_missing"
+        _r, flags, _p = self.dbg          # do not call _analyse: it advances hysteresis
+        want = 1 if self.pinched else sum(flags)
+        if want == 0:
+            return "no_fingers_extended"
+        if self.active == 0 and self.cand_frames < STABLE:
+            return "undecided_hold"
+        return "other_empty"
+
+
+def clip_name(path):
+    name = os.path.basename(path).replace(".npz", "")
+    if name.startswith("campad_dyn_"):
+        return name[len("campad_dyn_"):]
+    if name.startswith("campad_calib_"):
+        return "pose_" + name[len("campad_calib_"):]
+    return name
+
+
+def tight_count(lm):
+    """Strict, independent pose estimate: 0..4 confidently straight fingers.
+
+    Used only to decide whether the hand is actually holding the intended pose, so
+    the engine is not graded on frames where the pose is still forming.
+    """
+    pts = [(x * ASPECT, y) for x, y in lm]
+    wrist = pts[0]
+    n = 0
+    for mcp, pip, dip, tip in zip(campad.MCPS, campad.PIPS, campad.DIPS, campad.TIPS):
+        a = campad.bend(pts[mcp], pts[pip], pts[dip])
+        r = np.hypot(pts[tip][0] - wrist[0], pts[tip][1] - wrist[1]) / max(
+            np.hypot(pts[pip][0] - wrist[0], pts[pip][1] - wrist[1]), 1e-6)
+        n += 1 if (a < 18.0 and r > 1.05) else 0
+    return n
+
+
+def run_clip(path):
+    d = np.load(path)
+    ts, lm, det = d["ts"], d["lm"], d["det"]
+    eng = Tracer(ASPECT)
+    rec = []
+    for i in range(len(ts)):
+        frame_lm = None if not det[i] else [(float(x), float(y)) for x, y in lm[i]]
+        contacts, click, _info = eng.update(frame_lm, float(ts[i]))
+        rec.append(dict(t=float(ts[i]), n=len(contacts), click=bool(click),
+                        det=bool(det[i]), reason=eng.last_reason,
+                        ref=None if frame_lm is None else tight_count(frame_lm),
+                        pos=contacts[0] if contacts else None))
+    return clip_name(path), rec
+
+
+def walk(rec):
+    """Yield (index, record) for detected frames, as one continuous timeline."""
+    return [(i, r) for i, r in enumerate(rec) if r["det"]]
+
+
+def analyse(name, rec, intended):
+    det = [r for _i, r in walk(rec)]
+    t_end = det[-1]["t"] if det else 0.0
+    inside = [r for r in det if LEAD <= r["t"] <= t_end - TAIL] or det
+    ok = sum(1 for r in inside if r["n"] == intended)
+    changes = sum(1 for a, b in zip(inside, inside[1:]) if a["n"] != b["n"])
+    # settled frames: the strict estimate has said "intended" for 3 frames running
+    settled = []
+    run = 0
+    for r in inside:
+        run = run + 1 if r["ref"] == intended else 0
+        if run >= 3:
+            settled.append(r)
+    settled_ok = sum(1 for r in settled if r["n"] == intended)
+
+    presses, prev = [], False
+    for r in det:
+        if r["click"] and not prev:
+            presses.append(r["t"])
+        prev = r["click"]
+
+    seqs, cur = [], None
+    for r in det:
+        if r["n"] > 0:
+            if cur is None:
+                cur = dict(t0=r["t"], p0=None, moved=0.0, pinch=False)
+            if r["pos"] is not None:
+                x, y = r["pos"]
+                if cur["p0"] is None:
+                    cur["p0"] = (x, y)
+                else:
+                    cur["moved"] = max(cur["moved"],
+                                        float(np.hypot(x - cur["p0"][0], y - cur["p0"][1])))
+            cur["pinch"] = cur["pinch"] or r["click"]
+        elif cur is not None:
+            cur["dur"] = r["t"] - cur["t0"]
+            seqs.append(cur)
+            cur = None
+    if cur is not None:
+        cur["dur"] = (det[-1]["t"] if det else 0.0) - cur["t0"]
+        seqs.append(cur)
+    taps = [s for s in seqs if s["dur"] < TAP_S and s["moved"] < TAP_MM * campad.PAD_RES
+            and not s["pinch"]]
+
+    hist = {k: 0 for k in REASONS}
+    for r in det:
+        if r["n"] == 0 and r["reason"] in hist:
+            hist[r["reason"]] += 1
+    base = name.rsplit("_r", 1)[0] if "_r" in name else name
+    false_press = 0 if base in PINCH_CLIPS else len(presses)
+    return dict(clip=name, frames=len(rec), det=len(det), n_in=len(inside),
+                pct=100.0 * ok / max(len(inside), 1), changes=changes,
+                n_set=len(settled),
+                pct_set=100.0 * settled_ok / max(len(settled), 1),
+                presses=len(presses), false=false_press, taps=len(taps), hist=hist)
+
+
+def use_baseline():
+    """Restore the pre-C1 rule (extended iff wrist ratio > 1.18) in-process."""
+    def old_analyse(self, lm):
+        pts = [(x * self.aspect, y) for x, y in lm]
+        wrist = pts[0]
+        ratios = [np.hypot(wrist[0] - pts[t][0], wrist[1] - pts[t][1]) / max(
+            np.hypot(wrist[0] - pts[p][0], wrist[1] - pts[p][1]), 1e-6)
+            for t, p in zip(campad.TIPS, campad.PIPS)]
+        flags = [r > 1.18 for r in ratios]
+        palm = max(np.hypot(wrist[0] - pts[9][0], wrist[1] - pts[9][1]), 1e-6)
+        pinch = np.hypot(pts[4][0] - pts[8][0], pts[4][1] - pts[8][1]) / palm
+        return ratios, flags, pinch
+    campad.GestureEngine._analyse = old_analyse
+    campad.GestureEngine._finger = lambda self, j, r, a: r > 1.18
+    del campad.GestureEngine._finger
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--split", action="store_true")
+    ap.add_argument("--baseline", action="store_true")
+    args = ap.parse_args()
+    if args.baseline:
+        use_baseline()
+
+    files = (sorted(glob.glob("/tmp/campad_dyn_*.npz"))
+             + sorted(glob.glob("/tmp/campad_calib_*.npz")))
+    if not files:
+        raise SystemExit("no recordings in /tmp")
+
+    rows = []
+    for f in files:
+        name, rec = run_clip(f)
+        base = name.rsplit("_r", 1)[0] if "_r" in name else name
+        intended = INTENDED.get(base)
+        if intended is None:
+            continue
+        rows.append(analyse(name, rec, intended))
+
+    print(f"constants: ANGLE_ON={campad.ANGLE_ON} ANGLE_OFF={campad.ANGLE_OFF} "
+          f"RATIO_ON={campad.RATIO_FLOOR_ON} IDX_MIN={campad.IDX_MIN} "
+          f"PINCH_ON={campad.PINCH_ON} PINCH_OFF={campad.PINCH_OFF} "
+          f"STABLE={campad.STABLE_FRAMES} LOST={campad.LOST_FRAMES}")
+    print(f"in-gesture = detected frames minus {LEAD}s / {TAIL}s; "
+          f"tap-like < {TAP_S * 1000:.0f} ms and < {TAP_MM} mm\n")
+    print(f"{'clip':17s} {'fr':>4s} {'det':>4s} {'ing':>4s} {'@exp%':>6s} {'set':>4s} "
+          f"{'@set%':>6s} {'chg':>4s} {'prs':>4s} {'fals':>5s} {'tap':>4s}  reasons")
+    for r in rows:
+        h = " ".join(f"{k[:4]}={v}" for k, v in r["hist"].items() if v)
+        print(f"{r['clip']:17s} {r['frames']:4d} {r['det']:4d} {r['n_in']:4d} "
+              f"{r['pct']:6.0f} {r['n_set']:4d} {r['pct_set']:6.0f} "
+              f"{r['changes']:4d} {r['presses']:4d} {r['false']:5d} "
+              f"{r['taps']:4d}  {h}")
+
+    def agg(sel):
+        s = [r for r in rows if sel(r["clip"])]
+        if not s:
+            return None
+        w = sum(r["n_in"] for r in s)
+        ws = sum(r["n_set"] for r in s)
+        return dict(n=len(s), pct=sum(r["pct"] * r["n_in"] for r in s) / max(w, 1),
+                    setpct=sum(r["pct_set"] * r["n_set"] for r in s) / max(ws, 1),
+                    chg=float(np.mean([r["changes"] for r in s])),
+                    false=sum(r["false"] for r in s), taps=sum(r["taps"] for r in s),
+                    presses=sum(r["presses"] for r in s))
+
+    print(f"\n{'group':22s} {'clips':>5s} {'@exp%':>6s} {'@set%':>6s} {'chg/clip':>8s} "
+          f"{'false':>5s} {'taps':>4s} {'presses':>7s}")
+    groups = [("all", lambda c: True)]
+    if args.split:
+        groups = [("fit (r1+r2)", lambda c: c.endswith(("_r1", "_r2"))),
+                  ("holdout (r3)", lambda c: c.endswith("_r3")),
+                  ("all", lambda c: True)]
+    for label, sel in groups:
+        a = agg(sel)
+        if a:
+            print(f"{label:22s} {a['n']:5d} {a['pct']:6.0f} {a['setpct']:6.0f} "
+                  f"{a['chg']:8.1f} {a['false']:5d} {a['taps']:4d} {a['presses']:7d}")
+
+    print("\nper gesture (@exp% by rep):")
+    for gesture in INTENDED:
+        sel = [r for r in rows if r["clip"].rsplit("_r", 1)[0] == gesture]
+        if sel:
+            print(f"  {gesture:14s} " + " | ".join(
+                f"{r['clip'].rsplit('_r', 1)[-1]}:{r['pct']:.0f}%" for r in sel))
+
+
+if __name__ == "__main__":
+    main()

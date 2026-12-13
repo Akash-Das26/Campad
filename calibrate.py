@@ -34,6 +34,17 @@ POSES = [
     ("pinch", "thumb + index pinch", 1),
     ("out", "hand out of frame", 0),
 ]
+# Dynamic gestures, recorded for event-level testing (swipes, scroll, pinch, drag).
+DYNAMIC = [
+    ("swipe3_left", "3 fingers: swipe LEFT", 1.8),
+    ("swipe3_right", "3 fingers: swipe RIGHT", 1.8),
+    ("swipe4_left", "4 fingers: swipe LEFT", 1.8),
+    ("scroll2_up", "2 fingers: slide UP together", 1.8),
+    ("scroll2_down", "2 fingers: slide DOWN together", 1.8),
+    ("spread2", "2 fingers: spread apart, then close", 2.0),
+    ("pinchdrag", "pinch, hold, then drag sideways", 2.4),
+]
+
 OUT_DIR = "/tmp"
 PREFIX = "campad_calib_"
 ASPECT = campad.CAM_W / campad.CAM_H
@@ -170,8 +181,8 @@ def replay(out_dir=OUT_DIR, verbose=True):
             contacts, click, _info = eng.update(frame_lm, float(ts[i]))
             counts.append(len(contacts))
             clicks += 1 if click else 0
-            if frame_lm is not None:
-                r, _f, pc = eng._analyse(frame_lm)
+            if frame_lm is not None and eng.dbg is not None:
+                r, _f, pc = eng.dbg      # _analyse would advance the Schmitt state
                 ratios.append(r)
                 pinches.append(pc)
         dist = {k: counts.count(k) for k in range(campad.MAX_CONTACTS + 1)}
@@ -209,6 +220,54 @@ def replay(out_dir=OUT_DIR, verbose=True):
     return rows
 
 
+def record_dynamic(args):
+    """Record every dynamic gesture, args.reps times each."""
+    campad.ensure_model()
+    cap, landmarker = make_camera(), make_landmarker()
+    try:
+        for name, label, secs in DYNAMIC:
+            for rep in range(1, args.reps + 1):
+                out = os.path.join(args.out, f"campad_dyn_{name}_r{rep}.npz")
+                record(cap, landmarker, name, f"{label}  [rep {rep}/{args.reps}]",
+                       secs, out, preview=args.preview)
+    finally:
+        landmarker.close()
+        cap.release()
+        cv2.destroyAllWindows()
+    print("\nrecorded. now replay with:  python calibrate.py --emit /tmp/campad_dyn_*.npz")
+
+
+def emit(files, gap=1.2):
+    """Replay recordings through a real VirtualTouchpad, paced at recorded speed."""
+    pad = campad.VirtualTouchpad()
+    try:
+        for path in files:
+            d = np.load(path, allow_pickle=False)
+            ts, lm, det = d["ts"], d["lm"], d["det"]
+            eng = campad.GestureEngine(ASPECT)
+            name = os.path.basename(path).replace("campad_dyn_", "").replace(".npz", "")
+            counts, clicks = [], 0
+            t0 = time.monotonic()
+            for i in range(len(ts)):
+                target = t0 + float(ts[i])
+                now = time.monotonic()
+                if target > now:
+                    time.sleep(target - now)
+                frame_lm = None if not det[i] else [(float(x), float(y)) for x, y in lm[i]]
+                contacts, click, _info = eng.update(frame_lm, float(ts[i]))
+                pad.update(contacts, click)
+                counts.append(len(contacts))
+                clicks += 1 if click else 0
+            pad.update([], False)
+            print(f"EMIT {name:14s} frames={len(ts):3d} det={int(det.sum()):3d} "
+                  f"contact_set={sorted(set(counts))} click_frames={clicks}", flush=True)
+            time.sleep(gap)
+        pad.update([], False)          # nothing may stay touching or pressed
+        print("EMIT DONE: all contacts lifted, no buttons held", flush=True)
+    finally:
+        pad.close()
+
+
 def main():
     ap = argparse.ArgumentParser(description="record/replay campad hand poses")
     ap.add_argument("--pose", choices=[p for p, _, _ in POSES], help="record one pose only")
@@ -217,8 +276,19 @@ def main():
     ap.add_argument("--out", default=OUT_DIR, help="where to store .npz captures")
     ap.add_argument("--preview", action="store_true",
                     help="show the camera with pose hints (needs XWayland)")
+    ap.add_argument("--dynamic", action="store_true",
+                    help="record the dynamic gestures (swipes/scroll/pinch) instead of poses")
+    ap.add_argument("--reps", type=int, default=3, help="repetitions per dynamic gesture")
+    ap.add_argument("--emit", nargs="+", metavar="NPZ",
+                    help="replay recordings through a real VirtualTouchpad")
     args = ap.parse_args()
 
+    if args.emit:
+        emit(args.emit)
+        return
+    if args.dynamic:
+        record_dynamic(args)
+        return
     if args.replay:
         replay(args.out)
         return
