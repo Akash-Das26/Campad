@@ -118,6 +118,19 @@ def analyse(name, rec, intended):
             settled.append(r)
     settled_ok = sum(1 for r in settled if r["n"] == intended)
 
+    # lift latency: for every count drop, how long after the hand really left the
+    # pose did the pad lift the contact?
+    lifts = []
+    for i in range(1, len(inside)):
+        a, b = inside[i - 1]["n"], inside[i]["n"]
+        if b < a:
+            last_high = None
+            for r in inside[:i]:
+                if r["ref"] is not None and r["ref"] >= a:
+                    last_high = r["t"]
+            if last_high is not None:
+                lifts.append(inside[i]["t"] - last_high)
+
     presses, prev = [], False
     for r in det:
         if r["click"] and not prev:
@@ -141,9 +154,8 @@ def analyse(name, rec, intended):
             cur["dur"] = r["t"] - cur["t0"]
             seqs.append(cur)
             cur = None
-    if cur is not None:
-        cur["dur"] = (det[-1]["t"] if det else 0.0) - cur["t0"]
-        seqs.append(cur)
+    # a sequence still touching down when the clip ends has no observed lift, so it
+    # cannot be graded as a tap (its duration is unknown, not zero)
     taps = [s for s in seqs if s["dur"] < TAP_S and s["moved"] < TAP_MM * campad.PAD_RES
             and not s["pinch"]]
 
@@ -156,7 +168,7 @@ def analyse(name, rec, intended):
     return dict(clip=name, frames=len(rec), det=len(det), n_in=len(inside),
                 pct=100.0 * ok / max(len(inside), 1), changes=changes,
                 n_set=len(settled),
-                pct_set=100.0 * settled_ok / max(len(settled), 1),
+                pct_set=100.0 * settled_ok / max(len(settled), 1), lifts=lifts,
                 presses=len(presses), false=false_press, taps=len(taps), hist=hist)
 
 
@@ -220,14 +232,17 @@ def main():
             return None
         w = sum(r["n_in"] for r in s)
         ws = sum(r["n_set"] for r in s)
+        lifts = [d for r in s for d in r["lifts"]]
         return dict(n=len(s), pct=sum(r["pct"] * r["n_in"] for r in s) / max(w, 1),
                     setpct=sum(r["pct_set"] * r["n_set"] for r in s) / max(ws, 1),
                     chg=float(np.mean([r["changes"] for r in s])),
                     false=sum(r["false"] for r in s), taps=sum(r["taps"] for r in s),
-                    presses=sum(r["presses"] for r in s))
+                    presses=sum(r["presses"] for r in s),
+                    lift50=1000 * float(np.median(lifts)) if lifts else float("nan"),
+                    lift95=1000 * float(np.percentile(lifts, 95)) if lifts else float("nan"))
 
     print(f"\n{'group':22s} {'clips':>5s} {'@exp%':>6s} {'@set%':>6s} {'chg/clip':>8s} "
-          f"{'false':>5s} {'taps':>4s} {'presses':>7s}")
+          f"{'false':>5s} {'taps':>4s} {'presses':>7s} {'lift ms p50/p95':>15s}")
     groups = [("all", lambda c: True)]
     if args.split:
         groups = [("fit (r1+r2)", lambda c: c.endswith(("_r1", "_r2"))),
@@ -237,7 +252,8 @@ def main():
         a = agg(sel)
         if a:
             print(f"{label:22s} {a['n']:5d} {a['pct']:6.0f} {a['setpct']:6.0f} "
-                  f"{a['chg']:8.1f} {a['false']:5d} {a['taps']:4d} {a['presses']:7d}")
+                  f"{a['chg']:8.1f} {a['false']:5d} {a['taps']:4d} {a['presses']:7d} "
+                  f"{a['lift50']:7.0f}/{a['lift95']:.0f}")
 
     print("\nper gesture (@exp% by rep):")
     for gesture in INTENDED:

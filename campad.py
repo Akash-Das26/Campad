@@ -80,6 +80,8 @@ IDX_MIN = 0.85             # index ratio needed to start a pinch. Measured on a 
                            # fist sits at 0.74 - so 0.85 admits real pinches and still
                            # rejects the closed hand.
 STABLE_FRAMES = 3          # frames a new finger count must persist before applying
+MIN_CONTACT_S = 0.25       # a contact may not lift sooner than this after touching
+                           # down, so a < 180 ms tap cannot exist by construction
 LOST_FRAMES = 8            # frames without a hand before lifting all fingers
                            # (~250ms at 30fps; MediaPipe drops isolated frames, and a
                            # 4-frame lift used to cancel clicks/drags on a single miss)
@@ -342,6 +344,9 @@ class GestureEngine:
                 self._remember(t, self.last_out[0])
                 return (*self.last_out, info)             # brief dropout: keep holding
             self._set_pinch(False, t)
+            if self.active and t - self.last_add_t < MIN_CONTACT_S:
+                self._remember(t, self.last_out[0])
+                return (*self.last_out, info)             # too young to lift: hold it
             self._apply_count(0, t)
             self.cand, self.cand_frames = 0, STABLE_FRAMES
             self.hist.clear()
@@ -366,6 +371,8 @@ class GestureEngine:
         if self.cand != self.active:
             if self.cand_frames < STABLE_FRAMES:
                 return (*self.last_out, info)             # undecided: hold last output
+            if self.cand < self.active and t - self.last_add_t < MIN_CONTACT_S:
+                return (*self.last_out, info)             # too young to lift: hold it
             self._apply_count(self.cand, t)
 
         n = self.active
