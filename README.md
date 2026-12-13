@@ -126,4 +126,4 @@ The constants live at the top of `campad.py`.
 
 ## License
 
-To be decided.
+MIT — see [LICENSE](LICENSE).
