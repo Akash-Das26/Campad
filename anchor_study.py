@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """Offline comparison of contact-placement rules. No uinput, no camera.
 
-Question: a swipe spike may come from the *centroid* of the contacts moving when the
-flagged finger set flickers, not from the hand moving. The centroid is what libinput
-tracks, so centre the contacts on the palm (mean of MCPs 5/9/13/17) and let only the
-tip *offsets* be spread. This script measures, on the same recordings:
+libinput does not use contact 0 for multi-finger input: pointer motion, two-finger
+scroll and swipes are all computed from the *average* delta of every active touch
+(`tp_get_average_touches_delta`, src/evdev-mt-touchpad-gestures.c), and pinch scale
+from the distance between touches[0] and touches[1]. Contact 0 only drives the
+pointer while exactly one finger is down. So for n >= 2 the quantity to measure is
+the group centroid, and contact-0 numbers are only meaningful for n == 1.
 
-  motion/frame       pointer travel during the count debounce (undecided frames)
-  settle jump        contact-0 displacement on the frame the new count is applied
-  centroid spike     centroid displacement when the count changes between n>=2 counts
-  pinch drift        geometric motion of the placement reference (index tip, or the
-                     palm anchor) from 150 ms before the press to the press frame.
-                     Raw landmarks: at the press there is often no earlier contact to
-                     measure, and this is the quantity the anchor is meant to steady.
+Metrics
+  usual p50/p95      per-frame centroid motion in frames with no count change
+  spike              centroid motion on the frame a count change is applied
+  ratio              worst spike / usual p95  (target: <= 2)
+  pointer (n=1)      contact-0 per-frame motion and its jump on a change to/from 1
+  spacing            pairwise contact distances against the current rule
 
-Nothing here is written back to disk: the modes are set on the campad module for the
-duration of a run, and campad's own defaults stay as they are.
+Nothing here changes a default: modes are set on the campad module per run.
 """
 import glob
 import math
@@ -29,18 +29,15 @@ import campad  # noqa: E402
 
 ASPECT = campad.CAM_W / campad.CAM_H
 RES = campad.PAD_RES                      # pad units per mm
-PINCH_CLIPS = ("pinchdrag", "pose_pinch")
-DRIFT_S = 0.15
+SLOW = [0.5, 0.8, 1.2, 2.0]
 
 VARIANTS = [
-    ("current (tip centroid, freeze)", False, False, "tip", "mean"),
-    ("anchor, freeze", True, False, "tip", "mean"),
-    ("anchor, freeze, offsets from index", True, False, "tip", "index"),
-    ("current + track", False, True, "tip", "mean"),
-    ("anchor + track", True, True, "tip", "mean"),
-    ("anchor + track, offsets from index", True, True, "tip", "index"),
-    ("anchor + track, n=1 index MCP", True, True, "mcp", "mean"),
-]
+    ("current (tip centroid, freeze)", False, False, "mean", None),
+    ("current + track", False, True, "mean", None),
+    ("anchor (palm), freeze", True, False, "mean", None),
+    ("anchor (palm) + track", True, True, "mean", None),
+] + [(f"anchor + track, offsets @ {f} Hz", True, True, "mean",
+      dict(min_cutoff=f, beta=0.0)) for f in SLOW]
 
 
 def name_of(path):
@@ -54,28 +51,35 @@ def name_of(path):
 
 def load(path):
     d = np.load(path)
-    return [dict(ts=[float(x) for x in d["ts"]], lm=d["lm"],
-                 det=[bool(x) for x in d["det"]])][0]
+    return dict(ts=[float(x) for x in d["ts"]], lm=d["lm"],
+                det=[bool(x) for x in d["det"]])
 
 
-def run(data, decouple, track, one, ref):
+def run(data, decouple, track, ref, off):
     campad.ANCHOR_DECOUPLE = decouple
     campad.TRACK_WHILE_UNDECIDED = track
-    campad.ANCHOR_ONE = one
+    campad.ANCHOR_ONE = "tip"
     campad.SPREAD_REF = ref
+    campad.OFFSET_FILTER = off
     eng = campad.GestureEngine(ASPECT)
     rows = []
     for i, t in enumerate(data["ts"]):
         frame_lm = None if not data["det"][i] else [(float(x), float(y))
-                                                   for x, y in data["lm"][i]]
+                                                    for x, y in data["lm"][i]]
         contacts, click, _info = eng.update(frame_lm, t)
         cen = None
         if contacts:
             cen = (sum(c[0] for c in contacts) / len(contacts),
                    sum(c[1] for c in contacts) / len(contacts))
-        rows.append(dict(t=t, n=len(contacts), click=bool(click),
-                         det=data["det"][i], p0=contacts[0] if contacts else None,
-                         cen=cen,
+        anchor = None
+        if frame_lm is not None:
+            mp = [campad.to_uv(frame_lm[m]) for m in campad.MCPS]
+            anchor = campad.to_pad(sum(u for u, _v in mp) / 4.0,
+                                   sum(v for _u, v in mp) / 4.0)
+        rows.append(dict(t=t, n=len(contacts), click=bool(click), cen=cen,
+                         pts=[(float(a), float(b)) for a, b in contacts],
+                         tips=[campad.to_pad(u, v) for u, v in eng.slot_uv],
+                         anchor=anchor,
                          undec=bool(eng.active and eng.cand != eng.active
                                     and eng.cand_frames < campad.STABLE_FRAMES)))
     return rows
@@ -85,59 +89,86 @@ def mm(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1]) / RES if a and b else None
 
 
-def reference(data, i, kind):
-    """Pad position of the placement primitive on frame i (raw, unfiltered)."""
-    lm = data["lm"][i]
-    if kind == "tip":
-        p = lm[campad.TIPS[0]]
-    else:
-        ps = [lm[m] for m in campad.MCPS]
-        p = (sum(x for x, _y in ps) / 4.0, sum(y for _x, y in ps) / 4.0)
-    return campad.to_pad(*campad.to_uv((float(p[0]), float(p[1]))))
-
-
-def pinch_drift(data, t_press, kind):
-    idx = [i for i, t in enumerate(data["ts"]) if data["det"][i]]
-    if not idx:
-        return None
-    press = min(idx, key=lambda i: abs(data["ts"][i] - t_press))
-    before = [i for i in idx if data["ts"][i] <= data["ts"][press] - DRIFT_S]
-    if not before:
-        return None
-    return mm(reference(data, before[-1], kind), reference(data, press, kind))
-
-
-def metrics(rows, data, pinch_clip, kind):
-    moves, jumps, multi, spikes, normal = [], [], [], [], []
-    for a, b in zip(rows, rows[1:]):
-        if b["undec"]:
-            d = mm(a["p0"], b["p0"])
+def metrics(rows):
+    usual, spikes, excess, ptr, jumps1, changes = [], [], [], [], [], 0
+    for k, (a, b) in enumerate(zip(rows, rows[1:])):
+        same = a["n"] == b["n"]
+        if a["n"] >= 2 and same:
+            d = mm(a["cen"], b["cen"])
             if d is not None:
-                moves.append(d)
-        if a["n"] >= 2 and a["n"] == b["n"] and a["cen"] and b["cen"]:
-            normal.append(mm(a["cen"], b["cen"]))   # no count change: hand motion only
-        if b["n"] != a["n"]:
-            d = mm(a["p0"], b["p0"])
-            if d is not None:
-                jumps.append(d)
+                usual.append(d)
+        if a["n"] != b["n"]:
+            changes += 1
             if a["n"] >= 2 and b["n"] >= 2:
+                d = mm(a["cen"], b["cen"])
                 if d is not None:
-                    multi.append(d)
-                if a["cen"] and b["cen"]:
-                    spikes.append(mm(a["cen"], b["cen"]))
-    drift = []
-    if pinch_clip:
-        first = next((r for r in rows if r["click"]), None)
-        if first is not None:
-            d = pinch_drift(data, first["t"], kind)
+                    spikes.append(d)
+                    # local speed: the frames just either side of the change, so a
+                    # genuine fast swipe is not counted as an injected jump
+                    nb = [mm(rows[k - 1]["cen"], rows[k]["cen"]) if k else None,
+                          mm(rows[k + 1]["cen"], rows[k + 2]["cen"])
+                          if k + 2 < len(rows) else None]
+                    nb = [x for x in nb if x is not None]
+                    if nb and max(nb) > 0:
+                        excess.append(d / max(nb))
+        if a["n"] == 1 and b["n"] == 1:
+            d = mm(a["pts"][0], b["pts"][0])
             if d is not None:
-                drift.append(d)
-    return dict(moves=moves, jumps=jumps, multi=multi, spikes=spikes, drift=drift,
-                normal=normal)
+                ptr.append(d)
+        if a["n"] == 1 and b["n"] != 1:
+            d = mm(a["pts"][0], b["cen"] if b["cen"] else None)
+            if d is not None:
+                jumps1.append(d)
+    return dict(usual=usual, spikes=spikes, excess=excess, ptr=ptr, jumps1=jumps1,
+                changes=changes)
 
 
 def pct(vals, q):
     return float(np.percentile(vals, q)) if vals else float("nan")
+
+
+def geometry(runs):
+    """Spacing vs SPREAD_GAIN x tip spacing, and the motion floor set by the palm.
+
+    Every mean-offset rule emits anchor + gain*(tip_i - mean), so the distance between
+    contacts i and j is gain*|tip_i - tip_j| whatever the reference is: pinch scale,
+    which libinput reads from touches[0] to touches[1], cannot change. Anything left
+    is the one-euro filter acting on each contact separately.
+    """
+    m = campad.PAD_MARGIN
+    lo_x, hi_x = m * (campad.PAD_W - 1), (1 - m) * (campad.PAD_W - 1)
+    lo_y, hi_y = m * (campad.PAD_H - 1), (1 - m) * (campad.PAD_H - 1)
+
+    def at_edge(pts):
+        # to_pad() clips each contact on its own, and a clipped contact changes the
+        # spacing inside the group, so count those frames rather than hiding them
+        return any(x <= lo_x + 1 or x >= hi_x - 1 or y <= lo_y + 1 or y >= hi_y - 1
+                   for x, y in pts)
+
+    rows = []
+    for label, *_rest in VARIANTS:
+        dev, ancor, nframes, nedge = [], [], 0, 0
+        for clip in runs[label]:
+            for r in clip:
+                if len(r["pts"]) >= 2 and len(r["tips"]) == len(r["pts"]):
+                    nframes += 1
+                    nedge += at_edge(r["pts"])
+                    for i in range(len(r["pts"])):
+                        for j in range(i + 1, len(r["pts"])):
+                            d = math.hypot(r["pts"][i][0] - r["pts"][j][0],
+                                           r["pts"][i][1] - r["pts"][j][1])
+                            t = math.hypot(r["tips"][i][0] - r["tips"][j][0],
+                                           r["tips"][i][1] - r["tips"][j][1])
+                            dev.append(abs(d - campad.SPREAD_GAIN * t) / RES)
+            for a, b in zip(clip, clip[1:]):
+                if a["n"] >= 2 and b["n"] >= 2 and a["n"] != b["n"]:
+                    d = mm(a["anchor"], b["anchor"])
+                    if d is not None:
+                        ancor.append(d)
+        rows.append((label, len(dev), np.median(dev) if dev else float("nan"),
+                     pct(dev, 99), 100.0 * nedge / max(nframes, 1), pct(ancor, 95),
+                     max(ancor, default=float("nan"))))
+    return rows
 
 
 def main():
@@ -146,35 +177,42 @@ def main():
     if not files:
         raise SystemExit("no recordings in /tmp")
     data = {f: load(f) for f in files}
+    runs = {}
+    for label, dec, track, ref, off in VARIANTS:
+        runs[label] = [run(data[f], dec, track, ref, off) for f in files]
 
-    print(f"{len(files)} clips, DRIFT window {DRIFT_S * 1000:.0f} ms, "
-          f"STABLE={campad.STABLE_FRAMES}, SPREAD_GAIN={campad.SPREAD_GAIN}\n")
-    print(f"{'variant':38s} {'undec fr':>8s} {'mm/fr':>6s} "
-          f"{'jump n>=2 mean':>15s} {'p95':>6s} {'max':>6s} {'n':>3s} "
-          f"{'jump all mean':>14s} {'centroid spike':>16s} {'pinch drift':>17s}")
-    for label, decouple, track, one, ref in VARIANTS:
-        allm = dict(moves=[], jumps=[], multi=[], spikes=[], drift=[], normal=[])
-        for f in files:
-            m = metrics(run(data[f], decouple, track, one, ref), data[f],
-                        name_of(f).rsplit("_r", 1)[0] in PINCH_CLIPS, one)
-            for k in ("moves", "jumps", "multi", "spikes", "drift", "normal"):
+    print(f"{len(files)} clips, STABLE={campad.STABLE_FRAMES}, "
+          f"SPREAD_GAIN={campad.SPREAD_GAIN}, pad {campad.PAD_RES} units/mm\n")
+    print(f"{'variant':32s} {'usual p50':>9s} {'p95':>6s} {'spike p95':>9s} {'max':>6s} "
+          f"{'ratio':>6s} {'local':>6s} {'n>=2 chg':>8s} {'ptr mm/fr':>9s} {'n=1 jump':>8s}")
+    for label, *_rest in VARIANTS:
+        allm = dict(usual=[], spikes=[], excess=[], ptr=[], jumps1=[], changes=0)
+        for r in runs[label]:
+            m = metrics(r)
+            for k in ("usual", "spikes", "excess", "ptr", "jumps1"):
                 allm[k] += m[k]
-        mv, dr = allm["moves"], allm["drift"]
-        mu = allm["multi"]
-        print(f"{label:38s} {len(mv):8d} {np.mean(mv) if mv else 0:6.2f} "
-              f"{np.mean(mu) if mu else 0:15.2f} "
-              f"{pct(mu, 95):6.2f} {max(mu, default=0):6.2f} {len(mu):3d} "
-              f"{np.mean(allm['jumps']) if allm['jumps'] else 0:14.2f} "
-              f"{len(allm['spikes']):5d}/{max(allm['spikes'], default=0):7.2f} mm "
-              f"(usual p95 {pct(allm['normal'], 95) if allm['normal'] else 0:4.2f}) "
-              f"{np.mean(dr) if dr else float('nan'):8.2f}/{max(dr, default=0):6.2f} mm (n={len(dr)})")
+            allm["changes"] += m["changes"]
+        u = allm["usual"]
+        up95 = pct(u, 95)
+        ratio = max(allm["spikes"], default=0) / up95 if up95 else float("nan")
+        print(f"{label:32s} {pct(u, 50):9.2f} {up95:6.2f} {pct(allm['spikes'], 95):9.2f} "
+              f"{max(allm['spikes'], default=0):6.2f} {ratio:6.1f} "
+              f"{pct(allm['excess'], 95):6.1f} {allm['changes']:8d} "
+              f"{np.mean(allm['ptr']) if allm['ptr'] else 0:9.2f} "
+              f"{max(allm['jumps1'], default=0):8.2f}")
 
-    print("\nsettle jump = contact-0 (the pointer) motion on the frame a new count is "
-          "applied; the freeze rule parks that motion on one frame by design.")
-    print("centroid spike = centroid motion over a count change with n>=2 on both sides, "
-          "i.e. what a 3<->4 flicker does to a swipe.")
-    print("pinch drift = index tip vs palm anchor motion while the thumb closes "
-          "(raw landmarks, 150 ms before the press).")
+    print(f"\n{'spacing check':32s} {'pairs':>7s} {'med dev':>8s} {'p99':>7s} "
+          f"{'at edge':>8s} {'palm p95':>9s} {'palm max':>8s}   (mm; dev = "
+          f"|contact-contact| - {campad.SPREAD_GAIN:.0f} x |tip-tip|)")
+    for label, n, med, p99, edge, p95, pmax in geometry(runs):
+        print(f"{label:32s} {n:7d} {med:8.3f} {p99:7.2f} {edge:7.1f}% {p95:9.2f} {pmax:8.2f}")
+    print("palm p95/max = motion of the palm anchor itself on frames where the count "
+          "changes: the floor for any rule that re-centres the contacts on the anchor.")
+
+    print("\ntargets for n>=2: usual p95 <= 1.79 mm (anchor + track) and "
+          "max spike <= 2x usual p95.")
+    print("pinch scale is set by the distance between touches[0] and [1], so it "
+          "follows the spacing column; pinch drift is left out until the phased recording.")
     return 0
 
 

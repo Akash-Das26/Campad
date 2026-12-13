@@ -120,6 +120,10 @@ PINCH_QUIET_S = 0.30       # a pinch may only START after this long at <= 1 cont
 
 # One-euro filter (smooths jitter at rest, stays responsive when moving fast)
 ONE_EURO = dict(min_cutoff=1.2, beta=6.0)
+# Optional slower filter for the spread offsets when ANCHOR_DECOUPLE is on: the group
+# position may move fast, the rigid arrangement of the fingers should not. None keeps
+# ONE_EURO for both.
+OFFSET_FILTER = None       # e.g. dict(min_cutoff=1.0, beta=0.0)
 
 HAND_CONNECTIONS = [
     (0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9),
@@ -307,8 +311,8 @@ class GestureEngine:
         self.slot_uv = []                         # ROI-normalised position per slot
         self.angles = [0.0] * 4                   # last PIP bend angles, for the HUD
         self.anchor_filt = (OneEuro(**ONE_EURO), OneEuro(**ONE_EURO))
-        self.off_filt = [(OneEuro(**ONE_EURO), OneEuro(**ONE_EURO))
-                         for _ in range(MAX_CONTACTS)]
+        off = OFFSET_FILTER or ONE_EURO
+        self.off_filt = [(OneEuro(**off), OneEuro(**off)) for _ in range(MAX_CONTACTS)]
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
