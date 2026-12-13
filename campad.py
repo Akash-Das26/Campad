@@ -57,6 +57,7 @@ PAD_W, PAD_H = PAD_W_MM * PAD_RES, PAD_H_MM * PAD_RES
 PAD_MARGIN = 0.10          # stay away from pad edges (libinput palm-rejection zones)
 MAX_CONTACTS = 4
 SPREAD_GAIN = 3.0          # exaggerate finger spacing so libinput sees "real" touchpad spacing
+ROI_SLACK = 0.02           # how far outside ROI a hand's centre may still be accepted
 
 # Finger detection
 TIPS = (8, 12, 16, 20)     # index, middle, ring, pinky fingertips
@@ -64,17 +65,21 @@ PIPS = (6, 10, 14, 18)
 EXT_RATIO = 1.18           # extended if wrist->tip > 1.18 * wrist->pip
                            # measured on a real camera: bent fingers 0.74-0.88,
                            # extended 1.25-1.70; the old 1.05 split the noise band
-IDX_MIN = 0.50             # index may curl a lot while pinching: a real thumb-to-
-                           # index *tip* pinch drops the ratio to ~0.6, so the old
-                           # 0.90 gate ("index nearly straight") blocked every click.
-                           # Thumb-index distance alone separates a pinch from a fist.
+IDX_MIN = 0.85             # index ratio needed to start a pinch. Measured on a real
+                           # thumb-to-index tip pinch: p5/median = 0.89/0.91, while a
+                           # fist sits at 0.74 - so 0.85 admits real pinches and still
+                           # rejects the closed hand.
 STABLE_FRAMES = 3          # frames a new finger count must persist before applying
 LOST_FRAMES = 8            # frames without a hand before lifting all fingers
                            # (~250ms at 30fps; MediaPipe drops isolated frames, and a
                            # 4-frame lift used to cancel clicks/drags on a single miss)
 
 # Pinch-to-click (thumb tip to index tip distance / palm length)
-PINCH_ON, PINCH_OFF = 0.28, 0.45
+# Measured: pinch pose 0.14 / 0.17 / 0.20 (p5/med/p95); no other pose went below 0.48.
+# 0.24 leaves margin on both sides, and the 0.11 gap to PINCH_OFF gives hysteresis so a
+# click does not chatter at the boundary. (A fist can briefly drop to 0.08 while the thumb
+# rolls over the index, which is why 0.28 produced false clicks and 0.24 does not.)
+PINCH_ON, PINCH_OFF = 0.24, 0.35
 PINCH_HOLD_S = 0.12        # freeze the pointer briefly when pinch toggles (hand drifts)
 
 # One-euro filter (smooths jitter at rest, stays responsive when moving fast)
@@ -106,6 +111,37 @@ def to_pad(u, v):
     m = PAD_MARGIN
     return ((m + clamp(u) * (1 - 2 * m)) * (PAD_W - 1),
             (m + clamp(v) * (1 - 2 * m)) * (PAD_H - 1))
+
+
+def in_roi(lm):
+    """True when the hand's centre lies inside ROI (plus a little slack)."""
+    cu = sum(p[0] for p in lm) / len(lm)
+    cv = sum(p[1] for p in lm) / len(lm)
+    return (ROI[0] - ROI_SLACK <= cu <= ROI[2] + ROI_SLACK
+            and ROI[1] - ROI_SLACK <= cv <= ROI[3] + ROI_SLACK)
+
+
+def pick_hand(result):
+    """Best detected hand whose centre is inside the ROI, as [(x, y)] or None.
+
+    MediaPipe will happily label a foot, knee or phone as a hand and returns the
+    single highest-scoring one, so with num_hands=1 a hand held up in view can lose
+    to a foot at the bottom of the frame. Ask for two hands and keep the one that is
+    actually in the working area.
+    """
+    best, best_score = None, -1.0
+    for i, landmarks in enumerate(result.hand_landmarks):
+        lm = [(p.x, p.y) for p in landmarks]
+        if not in_roi(lm):
+            continue
+        score = 1.0
+        try:
+            score = result.handedness[i][0].score
+        except (IndexError, AttributeError, TypeError):
+            pass
+        if score > best_score:
+            best, best_score = lm, score
+    return best
 
 
 class OneEuro:
@@ -364,7 +400,7 @@ def main():
     landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
         base_options=mp_python.BaseOptions(model_asset_path=MODEL_PATH),
         running_mode=vision.RunningMode.VIDEO,
-        num_hands=1,
+        num_hands=2,                      # see pick_hand(): the ROI decides which one
         min_hand_detection_confidence=0.6,
         min_hand_presence_confidence=0.5,
         min_tracking_confidence=0.5,
@@ -397,7 +433,7 @@ def main():
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             res = landmarker.detect_for_video(
                 mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
-            lm = [(p.x, p.y) for p in res.hand_landmarks[0]] if res.hand_landmarks else None
+            lm = pick_hand(res)
 
             contacts, click, info = engine.update(lm, now)
             pad.update(contacts, click)
