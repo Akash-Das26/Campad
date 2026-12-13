@@ -1,0 +1,4 @@
+# Runtime dependencies, pinned to the versions this project was tested with.
+# OpenCV (opencv-contrib-python) is pulled in as a mediapipe dependency.
+mediapipe==1.4.0
+evdev==2.0.0

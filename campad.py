@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""
+campad - use your webcam as a touchpad (Wayland / Hyprland friendly).
+
+    webcam -> MediaPipe hand landmarks -> finger logic
+           -> virtual multitouch touchpad (uinput) -> libinput -> Hyprland
+
+The virtual device looks like a *real* touchpad to libinput, so everything a
+normal touchpad does (pointer acceleration, two-finger scroll, pinch, 3/4-finger
+swipes, tap-to-click, your Hyprland `gesture` binds) works with no extra code.
+
+Hand language (works with either hand):
+    fist ................. fingers lifted (use it as a clutch to reposition)
+    1 finger (index) ..... move pointer
+    thumb+index pinch .... left click (hold + move = drag)
+    2 fingers ............ scroll / pinch-zoom (spread or close the fingers)
+    3 fingers ............ 3-finger swipe
+    4 fingers ............ 4-finger swipe
+
+Usage:
+    python campad.py --dry-run --preview     # test tracking only, no uinput needed
+    python campad.py --preview               # real thing, with debug window
+    python campad.py                         # headless
+"""
+import argparse
+import math
+import os
+import signal
+import time
+import urllib.request
+from collections import deque
+
+# OpenCV's bundled Qt only ships the X11 plugin. Many Hyprland setups export
+# QT_QPA_PLATFORM=wayland, which breaks cv2.imshow, so force xcb (via XWayland).
+os.environ["QT_QPA_PLATFORM"] = "xcb"
+
+import cv2  # noqa: E402
+import mediapipe as mp  # noqa: E402
+from mediapipe.tasks import python as mp_python  # noqa: E402
+from mediapipe.tasks.python import vision  # noqa: E402
+
+# =============================== configuration ===============================
+MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
+             "hand_landmarker/float16/1/hand_landmarker.task")
+MODEL_PATH = os.path.expanduser("~/.cache/campad/hand_landmarker.task")
+
+CAM_W, CAM_H, CAM_FPS = 640, 480, 30
+
+# Part of the camera image (x0, y0, x1, y1 as fractions) that maps onto the whole
+# virtual touchpad. Smaller box = more sensitive, less arm movement.
+ROI = (0.15, 0.15, 0.85, 0.85)
+
+# Virtual touchpad. Its *physical* size matters: libinput scales pointer speed and
+# gesture thresholds by it. Keep the aspect ratio equal to the ROI's (4:3 here).
+PAD_W_MM, PAD_H_MM, PAD_RES = 100, 75, 20          # PAD_RES = units per mm
+PAD_W, PAD_H = PAD_W_MM * PAD_RES, PAD_H_MM * PAD_RES
+PAD_MARGIN = 0.10          # stay away from pad edges (libinput palm-rejection zones)
+MAX_CONTACTS = 4
+SPREAD_GAIN = 3.0          # exaggerate finger spacing so libinput sees "real" touchpad spacing
+
+# Finger detection
+TIPS = (8, 12, 16, 20)     # index, middle, ring, pinky fingertips
+PIPS = (6, 10, 14, 18)
+EXT_RATIO = 1.18           # extended if wrist->tip > 1.18 * wrist->pip
+                           # measured on a real camera: bent fingers 0.74-0.88,
+                           # extended 1.25-1.70; the old 1.05 split the noise band
+IDX_MIN = 0.50             # index may curl a lot while pinching: a real thumb-to-
+                           # index *tip* pinch drops the ratio to ~0.6, so the old
+                           # 0.90 gate ("index nearly straight") blocked every click.
+                           # Thumb-index distance alone separates a pinch from a fist.
+STABLE_FRAMES = 3          # frames a new finger count must persist before applying
+LOST_FRAMES = 8            # frames without a hand before lifting all fingers
+                           # (~250ms at 30fps; MediaPipe drops isolated frames, and a
+                           # 4-frame lift used to cancel clicks/drags on a single miss)
+
+# Pinch-to-click (thumb tip to index tip distance / palm length)
+PINCH_ON, PINCH_OFF = 0.28, 0.45
+PINCH_HOLD_S = 0.12        # freeze the pointer briefly when pinch toggles (hand drifts)
+
+# One-euro filter (smooths jitter at rest, stays responsive when moving fast)
+ONE_EURO = dict(min_cutoff=1.2, beta=6.0)
+
+HAND_CONNECTIONS = [
+    (0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9),
+    (9, 10), (10, 11), (11, 12), (9, 13), (13, 14), (14, 15), (15, 16),
+    (13, 17), (17, 18), (18, 19), (19, 20), (0, 17),
+]
+
+
+# ================================= helpers ===================================
+def dist(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def clamp(x, lo=0.0, hi=1.0):
+    return lo if x < lo else hi if x > hi else x
+
+
+def to_uv(p):
+    """Camera-normalised point -> ROI-normalised (0..1 inside the ROI)."""
+    return ((p[0] - ROI[0]) / (ROI[2] - ROI[0]), (p[1] - ROI[1]) / (ROI[3] - ROI[1]))
+
+
+def to_pad(u, v):
+    """ROI-normalised -> virtual touchpad units (with edge margin)."""
+    m = PAD_MARGIN
+    return ((m + clamp(u) * (1 - 2 * m)) * (PAD_W - 1),
+            (m + clamp(v) * (1 - 2 * m)) * (PAD_H - 1))
+
+
+class OneEuro:
+    def __init__(self, min_cutoff=1.0, beta=0.0, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.reset()
+
+    def reset(self):
+        self.x = self.dx = self.t = None
+
+    @staticmethod
+    def _alpha(dt, cutoff):
+        tau = 1.0 / (2 * math.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def __call__(self, x, t):
+        if self.t is None:
+            self.x, self.dx, self.t = x, 0.0, t
+            return x
+        dt = max(t - self.t, 1e-3)
+        self.dx += self._alpha(dt, self.d_cutoff) * ((x - self.x) / dt - self.dx)
+        a = self._alpha(dt, self.min_cutoff + self.beta * abs(self.dx))
+        self.x += a * (x - self.x)
+        self.t = t
+        return self.x
+
+
+# ============================ virtual touchpad ===============================
+class VirtualTouchpad:
+    """A uinput device that libinput classifies as a multitouch touchpad."""
+    TOOL_BTNS = ("BTN_TOOL_FINGER", "BTN_TOOL_DOUBLETAP", "BTN_TOOL_TRIPLETAP",
+                 "BTN_TOOL_QUADTAP", "BTN_TOOL_QUINTTAP")
+    SLOTS = 5
+
+    def __init__(self):
+        from evdev import AbsInfo, UInput, ecodes as e
+        self.e = e
+        self.tool_codes = [getattr(e, n) for n in self.TOOL_BTNS]
+        caps = {
+            e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_TOUCH] + self.tool_codes,
+            e.EV_ABS: [
+                (e.ABS_X, AbsInfo(0, 0, PAD_W, 0, 0, PAD_RES)),
+                (e.ABS_Y, AbsInfo(0, 0, PAD_H, 0, 0, PAD_RES)),
+                (e.ABS_MT_SLOT, AbsInfo(0, 0, self.SLOTS - 1, 0, 0, 0)),
+                (e.ABS_MT_TRACKING_ID, AbsInfo(0, 0, 65535, 0, 0, 0)),
+                (e.ABS_MT_POSITION_X, AbsInfo(0, 0, PAD_W, 0, 0, PAD_RES)),
+                (e.ABS_MT_POSITION_Y, AbsInfo(0, 0, PAD_H, 0, 0, PAD_RES)),
+            ],
+        }
+        self.ui = UInput(caps, name="CamPad Virtual Touchpad", vendor=0x1209,
+                         product=0xCA11, version=1,
+                         input_props=[e.INPUT_PROP_POINTER])
+        self.ids = [-1] * self.SLOTS
+        self.next_id = 0
+
+    def update(self, contacts, click=False):
+        e, w = self.e, self.ui.write
+        n = len(contacts)
+        for slot in range(self.SLOTS):
+            if slot < n:
+                if self.ids[slot] < 0:
+                    self.ids[slot] = self.next_id
+                    self.next_id = (self.next_id + 1) % 65535
+                x, y = int(contacts[slot][0]), int(contacts[slot][1])
+                w(e.EV_ABS, e.ABS_MT_SLOT, slot)
+                w(e.EV_ABS, e.ABS_MT_TRACKING_ID, self.ids[slot])
+                w(e.EV_ABS, e.ABS_MT_POSITION_X, x)
+                w(e.EV_ABS, e.ABS_MT_POSITION_Y, y)
+            elif self.ids[slot] >= 0:
+                w(e.EV_ABS, e.ABS_MT_SLOT, slot)
+                w(e.EV_ABS, e.ABS_MT_TRACKING_ID, -1)
+                self.ids[slot] = -1
+        if n:
+            w(e.EV_ABS, e.ABS_X, int(contacts[0][0]))
+            w(e.EV_ABS, e.ABS_Y, int(contacts[0][1]))
+        w(e.EV_KEY, e.BTN_TOUCH, 1 if n else 0)
+        for i, code in enumerate(self.tool_codes):
+            w(e.EV_KEY, code, 1 if n == i + 1 else 0)
+        w(e.EV_KEY, e.BTN_LEFT, 1 if click else 0)
+        self.ui.syn()
+
+    def close(self):
+        try:
+            self.update([], False)
+        finally:
+            self.ui.close()
+
+
+class DryPad:
+    """Same interface, does nothing (for testing tracking without uinput)."""
+    def update(self, contacts, click=False):
+        pass
+
+    def close(self):
+        pass
+
+
+# ============================== gesture engine ===============================
+class GestureEngine:
+    """Turns hand landmarks into touchpad contacts (+ a click flag)."""
+
+    def __init__(self, aspect):
+        self.aspect = aspect                      # frame width / height
+        self.filt = [(OneEuro(**ONE_EURO), OneEuro(**ONE_EURO)) for _ in range(MAX_CONTACTS)]
+        self.active = 0                           # contacts currently "on the pad"
+        self.cand, self.cand_frames = 0, 0        # debounce state for finger count
+        self.lost = 0
+        self.pinched, self.pinch_frames = False, 0
+        self.hold_until, self.hold_pos = 0.0, None
+        self.hist = deque()                       # (t, pad_pos) of contact 0
+        self.last_out = ([], False)
+
+    # -- hand analysis -------------------------------------------------------
+    def _analyse(self, lm):
+        pts = [(x * self.aspect, y) for x, y in lm]       # aspect-correct space
+        wrist = pts[0]
+        ratios = [dist(wrist, pts[t]) / max(dist(wrist, pts[p]), 1e-6)
+                  for t, p in zip(TIPS, PIPS)]
+        flags = [r > EXT_RATIO for r in ratios]
+        palm = max(dist(wrist, pts[9]), 1e-6)
+        pinch = dist(pts[4], pts[8]) / palm
+        return ratios, flags, pinch
+
+    def _set_pinch(self, state, t):
+        if state == self.pinched:
+            return
+        self.pinched = state
+        # Fingers drift while the thumb closes/opens: rewind to where the pointer was
+        # just before, and hold it there for a moment.
+        old = [p for ts, p in self.hist if ts <= t - PINCH_HOLD_S]
+        self.hold_pos = old[-1] if old else (self.hist[-1][1] if self.hist else None)
+        self.hold_until = t + PINCH_HOLD_S
+
+    def _update_pinch(self, ratios, flags, pinch, t):
+        others = any(flags[1:])
+        if self.pinched:
+            if others or pinch > PINCH_OFF:
+                self._set_pinch(False, t)
+            self.pinch_frames = 0
+        else:
+            ok = (not others) and ratios[0] > IDX_MIN and pinch < PINCH_ON
+            self.pinch_frames = self.pinch_frames + 1 if ok else 0
+            if self.pinch_frames >= 2:
+                self._set_pinch(True, t)
+
+    # -- main entry ----------------------------------------------------------
+    def update(self, lm, t):
+        """lm: 21 (x, y) camera-normalised landmarks (already mirrored) or None.
+        Returns (contacts_in_pad_units, click, info)."""
+        info = {"fingers": [], "pinch": 0.0}
+
+        if lm is None:
+            self.lost += 1
+            if self.lost < LOST_FRAMES and self.active:
+                return (*self.last_out, info)             # brief dropout: keep holding
+            self._set_pinch(False, t)
+            self._apply_count(0)
+            self.cand, self.cand_frames = 0, STABLE_FRAMES
+            self.hist.clear()
+            self.last_out = ([], False)
+            return ([], False, info)
+
+        self.lost = 0
+        ratios, flags, pinch = self._analyse(lm)
+        self._update_pinch(ratios, flags, pinch, t)
+        fingers = [0] if self.pinched else [i for i, f in enumerate(flags) if f]
+        tips_uv = [to_uv(lm[TIPS[i]]) for i in fingers]
+        info["fingers"], info["pinch"] = fingers, pinch
+        want = len(fingers)
+
+        # debounce the finger count
+        if want == self.cand:
+            self.cand_frames += 1
+        else:
+            self.cand, self.cand_frames = want, 1
+        if self.cand != self.active:
+            if self.cand_frames < STABLE_FRAMES:
+                return (*self.last_out, info)             # undecided: hold last output
+            self._apply_count(self.cand)
+
+        n = self.active
+        contacts = []
+        if n:
+            cu = sum(u for u, _ in tips_uv) / n
+            cv = sum(v for _, v in tips_uv) / n
+            for i, (u, v) in enumerate(tips_uv):
+                uu = self.filt[i][0](cu + SPREAD_GAIN * (u - cu), t)
+                vv = self.filt[i][1](cv + SPREAD_GAIN * (v - cv), t)
+                contacts.append(to_pad(uu, vv))
+            if n == 1:
+                self.hist.append((t, contacts[0]))
+                while self.hist and self.hist[0][0] < t - 0.6:
+                    self.hist.popleft()
+                if t < self.hold_until and self.hold_pos is not None:
+                    contacts[0] = self.hold_pos
+        else:
+            self.hist.clear()
+
+        click = self.pinched and n == 1
+        self.last_out = (contacts, click)
+        return contacts, click, info
+
+    def _apply_count(self, new):
+        for slot in range(self.active, new):              # newly touching slots
+            self.filt[slot][0].reset()
+            self.filt[slot][1].reset()
+        self.active = new
+
+
+# ================================== main =====================================
+def ensure_model():
+    if os.path.exists(MODEL_PATH):
+        return
+    os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
+    print(f"Downloading hand model to {MODEL_PATH} ...")
+    urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+
+
+def draw_preview(frame, lm, contacts, click, info, fps):
+    h, w = frame.shape[:2]
+    cv2.rectangle(frame, (int(ROI[0] * w), int(ROI[1] * h)),
+                  (int(ROI[2] * w), int(ROI[3] * h)), (255, 200, 0), 1)
+    if lm:
+        px = [(int(x * w), int(y * h)) for x, y in lm]
+        for a, b in HAND_CONNECTIONS:
+            cv2.line(frame, px[a], px[b], (120, 120, 120), 1)
+        for i in info["fingers"]:
+            cv2.circle(frame, px[TIPS[i]], 8, (0, 255, 0), -1)
+        if info["pinch"] and click:
+            cv2.line(frame, px[4], px[8], (0, 0, 255), 3)
+    text = f"contacts: {len(contacts)}   click: {'YES' if click else 'no'}   {fps:4.1f} fps"
+    cv2.putText(frame, text, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+    cv2.imshow("campad (q / Esc to quit)", frame)
+    return cv2.waitKey(1) & 0xFF in (27, ord("q"))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Webcam hand tracking -> virtual touchpad")
+    ap.add_argument("--camera", default="0", help="camera index or /dev/videoN")
+    ap.add_argument("--preview", action="store_true", help="show debug window")
+    ap.add_argument("--dry-run", action="store_true", help="don't create the uinput device")
+    args = ap.parse_args()
+
+    ensure_model()
+    pad = DryPad() if args.dry_run else VirtualTouchpad()
+
+    cam = int(args.camera) if args.camera.isdigit() else args.camera
+    cap = cv2.VideoCapture(cam, cv2.CAP_V4L2)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))   # more fps over USB
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAM_W)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAM_H)
+    cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
+    if not cap.isOpened():
+        raise SystemExit(f"Cannot open camera {args.camera}")
+
+    landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+        base_options=mp_python.BaseOptions(model_asset_path=MODEL_PATH),
+        running_mode=vision.RunningMode.VIDEO,
+        num_hands=1,
+        min_hand_detection_confidence=0.6,
+        min_hand_presence_confidence=0.5,
+        min_tracking_confidence=0.5,
+    ))
+
+    running = True
+
+    def stop(*_):
+        nonlocal running
+        running = False
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
+
+    engine = None
+    t0, last_ts, last_n, fps, last_t = time.monotonic(), -1, 0, 0.0, time.monotonic()
+    print("campad running. Ctrl-C to quit.")
+    try:
+        while running:
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            frame = cv2.flip(frame, 1)                       # mirror: moving right = right
+            h, w = frame.shape[:2]
+            if engine is None:
+                engine = GestureEngine(w / h)
+
+            now = time.monotonic()
+            ts = max(int((now - t0) * 1000), last_ts + 1)    # must strictly increase
+            last_ts = ts
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            res = landmarker.detect_for_video(
+                mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
+            lm = [(p.x, p.y) for p in res.hand_landmarks[0]] if res.hand_landmarks else None
+
+            contacts, click, info = engine.update(lm, now)
+            pad.update(contacts, click)
+
+            if len(contacts) != last_n:
+                last_n = len(contacts)
+                print(f"contacts: {last_n}")
+            fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
+            last_t = now
+            if args.preview and draw_preview(frame, lm, contacts, click, info, fps):
+                break
+    finally:
+        pad.close()
+        landmarker.close()
+        cap.release()
+        cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()
