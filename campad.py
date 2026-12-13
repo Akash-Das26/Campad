@@ -80,6 +80,9 @@ IDX_MIN = 0.85             # index ratio needed to start a pinch. Measured on a 
                            # fist sits at 0.74 - so 0.85 admits real pinches and still
                            # rejects the closed hand.
 STABLE_FRAMES = 3          # frames a new finger count must persist before applying
+TRACK_WHILE_UNDECIDED = False  # measure-only alternative to freezing the output:
+                           # keep the current count and keep following the fingertips
+                           # (missing ones stay where they were) during the debounce
 MIN_CONTACT_S = 0.25       # a contact may not lift sooner than this after touching
                            # down, so a < 180 ms tap cannot exist by construction
 LOST_FRAMES = 8            # frames without a hand before lifting all fingers
@@ -282,6 +285,8 @@ class GestureEngine:
         self.dbg = None                           # (ratios, flags, pinch) of last frame
         self.count_hist = deque()                 # (t, contacts) for the pinch guard
         self.last_add_t = -1e9                    # when a contact last touched down
+        self.slot_uv = []                         # ROI-normalised position per slot
+        self.angles = [0.0] * 4                   # last PIP bend angles, for the HUD
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
@@ -291,6 +296,7 @@ class GestureEngine:
                   for t, p in zip(TIPS, PIPS)]
         angles = [bend(pts[m], pts[p], pts[d])
                   for m, p, d in zip(MCPS, PIPS, DIPS)]
+        self.angles = angles
         flags = [self._finger(j, ratios[j], angles[j]) for j in range(4)]
         palm = max(dist(wrist, pts[9]), 1e-6)
         pinch = dist(pts[4], pts[8]) / palm
@@ -336,7 +342,7 @@ class GestureEngine:
     def update(self, lm, t):
         """lm: 21 (x, y) camera-normalised landmarks (already mirrored) or None.
         Returns (contacts_in_pad_units, click, info)."""
-        info = {"fingers": [], "pinch": 0.0}
+        info = {"fingers": [], "pinch": 0.0, "flags": [], "angles": []}
 
         if lm is None:
             self.lost += 1
@@ -361,6 +367,7 @@ class GestureEngine:
         fingers = [0] if self.pinched else [i for i, f in enumerate(flags) if f]
         tips_uv = [to_uv(lm[TIPS[i]]) for i in fingers]
         info["fingers"], info["pinch"] = fingers, pinch
+        info["flags"], info["angles"] = flags, self.angles
         want = len(fingers)
 
         # debounce the finger count
@@ -370,20 +377,27 @@ class GestureEngine:
             self.cand, self.cand_frames = want, 1
         if self.cand != self.active:
             if self.cand_frames < STABLE_FRAMES:
-                return (*self.last_out, info)             # undecided: hold last output
-            if self.cand < self.active and t - self.last_add_t < MIN_CONTACT_S:
+                if not TRACK_WHILE_UNDECIDED or not self.active:
+                    return (*self.last_out, info)         # undecided: hold last output
+            elif self.cand < self.active and t - self.last_add_t < MIN_CONTACT_S:
                 return (*self.last_out, info)             # too young to lift: hold it
-            self._apply_count(self.cand, t)
+            else:
+                self._apply_count(self.cand, t)
 
         n = self.active
         contacts = []
         if n:
-            cu = sum(u for u, _ in tips_uv) / n
-            cv = sum(v for _, v in tips_uv) / n
-            for i, (u, v) in enumerate(tips_uv):
+            uvs = list(tips_uv[:n])
+            while len(uvs) < n:              # undecided: keep the slots we had
+                uvs.append(self.slot_uv[len(uvs)] if len(uvs) < len(self.slot_uv)
+                           else uvs[-1])
+            cu = sum(u for u, _ in uvs) / n
+            cv = sum(v for _, v in uvs) / n
+            for i, (u, v) in enumerate(uvs):
                 uu = self.filt[i][0](cu + SPREAD_GAIN * (u - cu), t)
                 vv = self.filt[i][1](cv + SPREAD_GAIN * (v - cv), t)
                 contacts.append(to_pad(uu, vv))
+            self.slot_uv = uvs
             if n == 1:
                 self.hist.append((t, contacts[0]))
                 while self.hist and self.hist[0][0] < t - 0.6:
@@ -435,6 +449,11 @@ def draw_preview(frame, lm, contacts, click, info, fps):
             cv2.line(frame, px[4], px[8], (0, 0, 255), 3)
     text = f"contacts: {len(contacts)}   click: {'YES' if click else 'no'}   {fps:4.1f} fps"
     cv2.putText(frame, text, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+    if info.get("angles"):
+        line = "  ".join(f"{nm}:{'ON ' if on else 'off'} {a:3.0f}deg"
+                         for nm, on, a in zip(("I", "M", "R", "P"),
+                                              info["flags"], info["angles"]))
+        cv2.putText(frame, line, (10, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 2)
     cv2.imshow("campad (q / Esc to quit)", frame)
     return cv2.waitKey(1) & 0xFF in (27, ord("q"))
 

@@ -6,6 +6,10 @@
 
 Definitions (identical for every run so before/after is comparable):
   in-gesture frames  detected frames minus the first 0.30 s and last 0.25 s.
+  @intended          share of in-gesture frames whose count equals the label.
+  @stable            share of frames where the strict estimate has said "intended"
+                     for 3 frames running: this is self-consistency, not accuracy,
+                     because a clip can hold the wrong pose throughout.
   count changes      applied-contact-count changes inside that window.
   false press        a pinch press in a clip whose gesture never intends a pinch.
   tap-like contact   contact sequence shorter than 180 ms, travel < 1.5 mm, no press.
@@ -167,8 +171,8 @@ def analyse(name, rec, intended):
     false_press = 0 if base in PINCH_CLIPS else len(presses)
     return dict(clip=name, frames=len(rec), det=len(det), n_in=len(inside),
                 pct=100.0 * ok / max(len(inside), 1), changes=changes,
-                n_set=len(settled),
-                pct_set=100.0 * settled_ok / max(len(settled), 1), lifts=lifts,
+                n_stable=len(settled),
+                pct_stable=100.0 * settled_ok / max(len(settled), 1), lifts=lifts,
                 presses=len(presses), false=false_press, taps=len(taps), hist=hist)
 
 
@@ -218,11 +222,11 @@ def main():
     print(f"in-gesture = detected frames minus {LEAD}s / {TAIL}s; "
           f"tap-like < {TAP_S * 1000:.0f} ms and < {TAP_MM} mm\n")
     print(f"{'clip':17s} {'fr':>4s} {'det':>4s} {'ing':>4s} {'@exp%':>6s} {'set':>4s} "
-          f"{'@set%':>6s} {'chg':>4s} {'prs':>4s} {'fals':>5s} {'tap':>4s}  reasons")
+          f"{'@stab%':>6s} {'chg':>4s} {'prs':>4s} {'fals':>5s} {'tap':>4s}  reasons")
     for r in rows:
         h = " ".join(f"{k[:4]}={v}" for k, v in r["hist"].items() if v)
         print(f"{r['clip']:17s} {r['frames']:4d} {r['det']:4d} {r['n_in']:4d} "
-              f"{r['pct']:6.0f} {r['n_set']:4d} {r['pct_set']:6.0f} "
+              f"{r['pct']:6.0f} {r['n_stable']:4d} {r['pct_stable']:6.0f} "
               f"{r['changes']:4d} {r['presses']:4d} {r['false']:5d} "
               f"{r['taps']:4d}  {h}")
 
@@ -231,17 +235,17 @@ def main():
         if not s:
             return None
         w = sum(r["n_in"] for r in s)
-        ws = sum(r["n_set"] for r in s)
+        ws = sum(r["n_stable"] for r in s)
         lifts = [d for r in s for d in r["lifts"]]
         return dict(n=len(s), pct=sum(r["pct"] * r["n_in"] for r in s) / max(w, 1),
-                    setpct=sum(r["pct_set"] * r["n_set"] for r in s) / max(ws, 1),
+                    setpct=sum(r["pct_stable"] * r["n_stable"] for r in s) / max(ws, 1),
                     chg=float(np.mean([r["changes"] for r in s])),
                     false=sum(r["false"] for r in s), taps=sum(r["taps"] for r in s),
                     presses=sum(r["presses"] for r in s),
                     lift50=1000 * float(np.median(lifts)) if lifts else float("nan"),
                     lift95=1000 * float(np.percentile(lifts, 95)) if lifts else float("nan"))
 
-    print(f"\n{'group':22s} {'clips':>5s} {'@exp%':>6s} {'@set%':>6s} {'chg/clip':>8s} "
+    print(f"\n{'group':22s} {'clips':>5s} {'@exp%':>6s} {'@stab%':>6s} {'chg/clip':>8s} "
           f"{'false':>5s} {'taps':>4s} {'presses':>7s} {'lift ms p50/p95':>15s}")
     groups = [("all", lambda c: True)]
     if args.split:
