@@ -45,6 +45,83 @@ MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/1/hand_landmarker.task")
 MODEL_PATH = os.path.expanduser("~/.cache/campad/hand_landmarker.task")
 
+# ================================ data storage ================================
+# Recordings live outside the repo. The directory is 0700 because the snapshots
+# are camera frames (they can show your face and room). CAMPAD_DATA_DIR overrides
+# the base directory.
+DATA_DIR = os.path.abspath(os.environ.get("CAMPAD_DATA_DIR")
+                           or os.path.expanduser("~/.local/share/campad"))
+REC_DIR = os.path.join(DATA_DIR, "recordings")
+SNAP_SUBDIR = "snapshots"
+# Old recordings used /tmp; still look there in case some reappear.
+LEGACY_GLOBS = ("/tmp/campad_dyn_*.npz", "/tmp/campad_calib_*.npz")
+
+
+def ensure_private_dir(path):
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    return path
+
+
+def snapshots_dir(out_dir):
+    """The snapshots/ folder inside a recording folder (created mode 700)."""
+    return ensure_private_dir(os.path.join(out_dir, SNAP_SUBDIR))
+
+
+def new_run_dir(prefix):
+    """A fresh folder under REC_DIR named <prefix>_<epoch> (mode 700)."""
+    base = os.path.join(REC_DIR, f"{prefix}_{int(time.time())}")
+    path, k = base, 1
+    while os.path.exists(path):
+        path = f"{base}_{k}"
+        k += 1
+    return ensure_private_dir(path)
+
+
+def recording_files():
+    """Recording .npz files: data dir first, then the old /tmp fallback globs.
+
+    Partial files (saved from an aborted run) are skipped.
+    """
+    files = (sorted(glob.glob(os.path.join(REC_DIR, "campad_dyn_*.npz")))
+             + sorted(glob.glob(os.path.join(REC_DIR, "campad_calib_*.npz")))
+             + sorted(f for g in LEGACY_GLOBS for f in glob.glob(g)))
+    return [f for f in files if not f.endswith("_partial.npz")]
+
+
+def save_npz(path, partial=False, **arrays):
+    """Write an .npz atomically (temp file + rename), then verify it by loading it back.
+
+    A partial save gets `_partial` before the extension, and `partial=True` is
+    stored inside as well. Returns (ok, path_or_error).
+    """
+    import numpy as np
+    path = os.path.abspath(path)
+    if partial:
+        stem, ext = os.path.splitext(path)
+        path = f"{stem}_partial{ext}"
+    tmp = path + ".tmp.npz"
+    try:
+        ensure_private_dir(os.path.dirname(path))
+        np.savez_compressed(tmp, partial=np.bool_(partial), **arrays)
+        with np.load(tmp, allow_pickle=False) as d:
+            for k, v in arrays.items():
+                if k not in d.files:
+                    raise ValueError(f"key {k!r} missing after save")
+                if d[k].shape != np.asarray(v).shape:
+                    raise ValueError(f"{k!r}: shape {d[k].shape} != {np.asarray(v).shape}")
+        os.replace(tmp, path)
+    except Exception as exc:                      # noqa: BLE001 - reported to the user
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False, repr(exc)
+    return True, path
+
 CAM_W, CAM_H, CAM_FPS = 640, 480, 30
 
 # Part of the camera image (x0, y0, x1, y1 as fractions) that maps onto the whole
@@ -603,8 +680,8 @@ def save_snapshot(frame, lm, contacts, click, path):
     cv2.imwrite(path, img)
 
 
-def contact_sheet(outdir, idx, pose):
-    files = sorted(glob.glob(os.path.join(outdir, f"p{idx:02d}_*.png")))
+def contact_sheet(snapdir, idx, pose):
+    files = sorted(glob.glob(os.path.join(snapdir, f"p{idx:02d}_*.png")))
     if not files:
         return None
     imgs = [im for im in (cv2.imread(f) for f in files) if im is not None]
@@ -612,22 +689,46 @@ def contact_sheet(outdir, idx, pose):
     width = max(r.shape[1] for r in rows)
     rows = [cv2.copyMakeBorder(r, 0, 0, 0, width - r.shape[1], cv2.BORDER_CONSTANT,
                                value=(0, 0, 0)) for r in rows]
-    path = os.path.join(outdir, f"sheet_{idx:02d}.png")
+    path = os.path.join(snapdir, f"sheet_{idx:02d}.png")
     cv2.imwrite(path, cv2.vconcat(rows))
     return path
 
 
+class GuidedAbort(Exception):
+    """Raised when the user presses q/Esc during the guided check."""
+
+
 def run_guided(cap, landmarker):
-    """Hold each pose; record GUIDED_SECS[1] s of it, snapshots, and print a table."""
+    """Hold each pose; record GUIDED_SECS[1] s of it, snapshots, and print a table.
+
+    Partial results are saved if the run is aborted (q/Esc, Ctrl-C) or raises.
+    """
+    outdir = new_run_dir("guided")
+    snapdir = snapshots_dir(outdir)
+    print(f"Output directory: {outdir}")
+    print(f"Snapshots (delete after analysis): {snapdir}")
+    rows, sheets = [], []
+    partial = True
+    try:
+        _guided_loop(cap, landmarker, snapdir, rows, sheets)
+        partial = False
+    except (GuidedAbort, KeyboardInterrupt):
+        print("aborted: saving the frames recorded so far", flush=True)
+    except Exception as exc:                      # noqa: BLE001 - reported, then re-raised
+        print(f"error: {exc!r}: saving the frames recorded so far", flush=True)
+        raise
+    finally:
+        guided_report(rows, outdir, snapdir, sheets, partial)
+
+
+def _guided_loop(cap, landmarker, snapdir, rows, sheets):
     trans, rec_s = GUIDED_SECS
-    outdir = f"/tmp/campad_guided_{int(time.time())}"
-    os.makedirs(outdir, exist_ok=True)
     print(f"Guided static check: {trans:.0f} s to get into each pose (discarded), then "
           f"{rec_s:.0f} s recorded. {len(GUIDED_V2)} poses, ~"
           f"{len(GUIDED_V2) * (trans + rec_s):.0f} s total.")
     print("Keep the whole hand inside the blue box. 'q' or Esc aborts.")
     t0 = time.monotonic()
-    engine, rows, last_ts, sheets = None, [], -1, []
+    engine, last_ts = None, -1
     for i, (pose, want) in enumerate(GUIDED_V2):
         for phase, dur in (("GET READY", trans), ("HOLD", rec_s)):
             start = time.monotonic()
@@ -672,37 +773,35 @@ def run_guided(cap, landmarker):
                     if rel >= snap_at:
                         snap_at += SNAP_S
                         save_snapshot(frame, lm, contacts, click,
-                                       os.path.join(outdir, f"p{i:02d}_{rel:05.2f}.png"))
+                                       os.path.join(snapdir, f"p{i:02d}_{rel:05.2f}.png"))
                 draw_preview(frame, lm, contacts, click, info, 0.0)
                 draw_guided(frame, phase, pose, left)
                 if cv2.waitKey(1) & 0xFF in (27, ord("q")):
-                    print("aborted")
-                    return
+                    raise GuidedAbort
             if phase == "GET READY":
                 print(f"HOLD now: {pose}")
-        sheets.append(contact_sheet(outdir, i, pose))
-    guided_report(rows, outdir, sheets)
+        sheets.append(contact_sheet(snapdir, i, pose))
 
 
-def guided_report(rows, outdir, sheets):
+def guided_report(rows, outdir, snapdir, sheets, partial=False):
     import statistics
-    np_ok, exc_text = True, ""
-    try:
-        import numpy as np
-        arr = rows
-        np.savez_compressed(
-            os.path.join(outdir, "frames.npz"),
-            t=np.array([r["t"] for r in arr]), pose_ix=np.array([r["i"] for r in arr]),
-            n=np.array([r["n"] for r in arr]), click=np.array([r["click"] for r in arr]),
-            pinch=np.array([r["pinch"] for r in arr]),
-            flags=np.array([r["flags"] for r in arr]),
-            angles=np.array([r["angles"] for r in arr]),
-            lm=np.array([r["lm"] for r in arr]),
-            lmw=np.array([r["lmw"] for r in arr]), z=np.array([r["z"] for r in arr]),
-            score=np.array([r["score"] for r in arr]),
-            hand=np.array([r["hand"] for r in arr]))
-    except Exception as exc:                      # noqa: BLE001 - reporting only
-        np_ok, exc_text = False, repr(exc)
+    import numpy as np
+    arr = rows
+    npz_path = os.path.join(outdir, "frames.npz")
+    ok, msg = save_npz(npz_path, partial,
+                       t=np.array([r["t"] for r in arr], dtype=float),
+                       pose_ix=np.array([r["i"] for r in arr], dtype=int),
+                       want=np.array([r["want"] for r in arr], dtype=int),
+                       n=np.array([r["n"] for r in arr], dtype=int),
+                       click=np.array([r["click"] for r in arr], dtype=bool),
+                       pinch=np.array([r["pinch"] for r in arr], dtype=float),
+                       flags=np.array([r["flags"] for r in arr], dtype=bool),
+                       angles=np.array([r["angles"] for r in arr], dtype=float),
+                       lm=np.array([r["lm"] for r in arr], dtype=float),
+                       lmw=np.array([r["lmw"] for r in arr], dtype=float),
+                       z=np.array([r["z"] for r in arr], dtype=float),
+                       score=np.array([r["score"] for r in arr], dtype=float),
+                       hand=np.array([r["hand"] for r in arr], dtype=str))
 
     lo, hi = TRIM
     print(f"\nHOLD window trimmed to {lo:.1f}-{GUIDED_SECS[1] - hi:.1f} s (raw count, "
@@ -732,10 +831,14 @@ def guided_report(rows, outdir, sheets):
     for i, (pose, _w) in enumerate(GUIDED_V2):
         p = sheets[i] if i < len(sheets) else None
         print(f"  sheet {i}: {p or '(no snapshots)'}")
-    if np_ok:
-        print(f"\nraw frames -> {os.path.join(outdir, 'frames.npz')}")
+    poses = len({r["i"] for r in rows})
+    if ok:
+        print(f"\nsaved {len(rows)} frames, {poses} poses"
+              f"{' (partial)' if partial else ''} -> {msg}")
     else:
-        print(f"\nraw frames NOT saved: {exc_text}")
+        print(f"\nraw frames NOT saved: {msg}")
+    print(f"snapshots -> {snapdir}")
+    print(f"folder -> {outdir}")
 
 
 def main():
@@ -772,6 +875,17 @@ def main():
         min_tracking_confidence=0.5,
     ))
 
+    if args.guided:
+        # No SIGINT handler here: Ctrl-C must raise KeyboardInterrupt so the guided
+        # run can save its partial frames instead of looping on with running=False.
+        try:
+            run_guided(cap, landmarker)
+        finally:
+            landmarker.close()
+            cap.release()
+            cv2.destroyAllWindows()
+        return
+
     running = True
 
     def stop(*_):
@@ -782,14 +896,6 @@ def main():
 
     engine = None
     t0, last_ts, last_n, fps, last_t = time.monotonic(), -1, 0, 0.0, time.monotonic()
-    if args.guided:
-        try:
-            run_guided(cap, landmarker)
-        finally:
-            landmarker.close()
-            cap.release()
-            cv2.destroyAllWindows()
-        return
     print("campad running. Ctrl-C to quit.")
     try:
         while running:

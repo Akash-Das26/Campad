@@ -9,10 +9,10 @@ numbers instead of guesswork.
     .venv/bin/python calibrate.py --pose fist # record a single pose
     .venv/bin/python calibrate.py --replay    # offline table from what was recorded
 
-Captures are written to /tmp/campad_calib_<pose>.npz (outside the repo).
+Captures are written to ~/.local/share/campad/recordings/ (outside the repo;
+override the base with CAMPAD_DATA_DIR). Camera stills go to snapshots/ inside it.
 """
 import argparse
-import glob
 import os
 import sys
 import time
@@ -45,8 +45,12 @@ DYNAMIC = [
     ("pinchdrag", "pinch, hold, then drag sideways", 2.4),
 ]
 
-OUT_DIR = "/tmp"
+OUT_DIR = campad.REC_DIR
 PREFIX = "campad_calib_"
+
+
+class _Abort(Exception):
+    pass
 ASPECT = campad.CAM_W / campad.CAM_H
 
 # detect_for_video() requires strictly increasing timestamps for the lifetime of
@@ -99,65 +103,89 @@ def _overlay(frame, pose, label, recording, remaining, hand, total):
     return img
 
 
-def record(cap, landmarker, pose, label, seconds, out_path, preview=False, countdown=2):
+def record(cap, landmarker, pose, label, seconds, out_path, preview=False, countdown=2,
+           extra=None):
+    """Record one clip. Saves partial data on Esc, Ctrl-C or an exception."""
+    out_path = os.path.abspath(out_path)
+    rec_dir = os.path.dirname(out_path)
+    campad.ensure_private_dir(rec_dir)
+    snap_dir = os.path.join(rec_dir, campad.SNAP_SUBDIR)
+    snap_path = os.path.join(snap_dir,
+                             os.path.splitext(os.path.basename(out_path))[0] + ".jpg")
     print(f"\n>>> {pose}: {label}", flush=True)
+    print(f"    -> {out_path}", flush=True)
     ts, lms, det = [], [], []
     snap_taken = False
     rec_start = time.monotonic() + countdown
     rec_end = rec_start + seconds
-    while True:
-        now = time.monotonic()
-        if now >= rec_end:
-            break
-        ok, frame = cap.read()
-        if not ok:
-            continue
-        frame = cv2.flip(frame, 1)                     # same as campad
-        ms = int(now * 1000)                           # process-wide, always increasing
-        if ms <= _CLOCK[0]:
-            ms = _CLOCK[0] + 1
-        _CLOCK[0] = ms
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        res = landmarker.detect_for_video(
-            mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ms)
-        picked, _idx = campad.pick_hand(res)
-        hand = picked is not None
-        recording = now >= rec_start
-        if recording:
-            ts.append(now - rec_start)
-            if hand:
-                lms.append(picked)
-                det.append(True)
-            else:
-                lms.append([(np.nan, np.nan)] * 21)
-                det.append(False)
-        if recording and not snap_taken and (now - rec_start) >= seconds * 0.5:
-            # one annotated still per pose: lets the labels be checked against reality
-            snap = frame.copy()
-            if hand:
-                px = [(int(p[0] * snap.shape[1]), int(p[1] * snap.shape[0]))
-                      for p in picked]
-                for a, b in campad.HAND_CONNECTIONS:
-                    cv2.line(snap, px[a], px[b], (0, 255, 0), 1)
-                for i in campad.TIPS:
-                    cv2.circle(snap, px[i], 4, (0, 0, 255), -1)
-            cv2.putText(snap, f"{pose} / {time.strftime('%H:%M:%S')}", (10, 26),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-            cv2.imwrite(out_path.replace(".npz", ".jpg"), snap,
-                        [cv2.IMWRITE_JPEG_QUALITY, 88])
-            snap_taken = True
-        if preview:
-            remaining = (rec_end - now) if recording else (rec_start - now)
-            cv2.imshow("campad calibrate (Esc to abort)",
-                       _overlay(frame, pose, label, recording, remaining, hand, seconds))
-            if cv2.waitKey(1) & 0xFF == 27:
-                raise SystemExit("aborted by user")
-
-    np.savez_compressed(out_path, ts=np.asarray(ts, dtype=np.float64),
-                        lm=np.asarray(lms, dtype=np.float32),
-                        det=np.asarray(det, dtype=bool), pose=pose)
-    rate = 100 * sum(det) / max(len(ts), 1)
-    print(f"    saved {len(ts)} frames, hand in {rate:.0f}% -> {out_path}", flush=True)
+    partial, aborted = True, False
+    try:
+        while True:
+            now = time.monotonic()
+            if now >= rec_end:
+                break
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            frame = cv2.flip(frame, 1)                     # same as campad
+            ms = int(now * 1000)                           # process-wide, always increasing
+            if ms <= _CLOCK[0]:
+                ms = _CLOCK[0] + 1
+            _CLOCK[0] = ms
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            res = landmarker.detect_for_video(
+                mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ms)
+            picked, _idx = campad.pick_hand(res)
+            hand = picked is not None
+            recording = now >= rec_start
+            if recording:
+                ts.append(now - rec_start)
+                if hand:
+                    lms.append(picked)
+                    det.append(True)
+                else:
+                    lms.append([(np.nan, np.nan)] * 21)
+                    det.append(False)
+            if recording and not snap_taken and (now - rec_start) >= seconds * 0.5:
+                # one annotated still per pose: lets the labels be checked against reality
+                snap = frame.copy()
+                if hand:
+                    px = [(int(p[0] * snap.shape[1]), int(p[1] * snap.shape[0]))
+                          for p in picked]
+                    for a, b in campad.HAND_CONNECTIONS:
+                        cv2.line(snap, px[a], px[b], (0, 255, 0), 1)
+                    for j in campad.TIPS:
+                        cv2.circle(snap, px[j], 4, (0, 0, 255), -1)
+                cv2.putText(snap, f"{pose} / {time.strftime('%H:%M:%S')}", (10, 26),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+                campad.ensure_private_dir(snap_dir)
+                cv2.imwrite(snap_path, snap, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                snap_taken = True
+            if preview:
+                remaining = (rec_end - now) if recording else (rec_start - now)
+                cv2.imshow("campad calibrate (Esc to abort)",
+                           _overlay(frame, pose, label, recording, remaining, hand, seconds))
+                if cv2.waitKey(1) & 0xFF == 27:
+                    raise _Abort
+        partial = False
+    except (_Abort, KeyboardInterrupt):
+        aborted = True
+        print("    aborted: saving the frames recorded so far", flush=True)
+    finally:
+        arrays = dict(ts=np.asarray(ts, dtype=np.float64),
+                      lm=np.asarray(lms, dtype=np.float32),
+                      det=np.asarray(det, dtype=bool), pose=pose)
+        if extra:
+            arrays.update({k: np.asarray(v) for k, v in extra.items()})
+        saved, msg = campad.save_npz(out_path, partial, **arrays)
+        rate = 100 * sum(det) / max(len(ts), 1)
+        if saved:
+            print(f"    saved {len(ts)} frames, hand in {rate:.0f}%"
+                  f"{' (partial)' if partial else ''} -> {msg}", flush=True)
+        else:
+            print(f"    NOT saved: {msg}", flush=True)
+    if aborted:
+        raise SystemExit("aborted by user; partial data saved")
     if rate < 50:
         print("    WARNING: the hand was detected in fewer than half the frames; "
               "re-record this pose", flush=True)
@@ -222,19 +250,23 @@ def replay(out_dir=OUT_DIR, verbose=True):
 
 def record_dynamic(args):
     """Record every dynamic gesture, args.reps times each."""
+    out_dir = os.path.abspath(args.out)
+    campad.ensure_private_dir(out_dir)
+    print(f"Recordings folder: {out_dir}")
     campad.ensure_model()
     cap, landmarker = make_camera(), make_landmarker()
     try:
         for name, label, secs in DYNAMIC:
             for rep in range(1, args.reps + 1):
-                out = os.path.join(args.out, f"campad_dyn_{name}_r{rep}.npz")
+                out = os.path.join(out_dir, f"campad_dyn_{name}_r{rep}.npz")
                 record(cap, landmarker, name, f"{label}  [rep {rep}/{args.reps}]",
                        secs, out, preview=args.preview)
     finally:
         landmarker.close()
         cap.release()
         cv2.destroyAllWindows()
-    print("\nrecorded. now replay with:  python calibrate.py --emit /tmp/campad_dyn_*.npz")
+    print(f"\nrecorded into {out_dir}. now replay with:  "
+          f"python calibrate.py --emit {out_dir}/campad_dyn_*.npz")
 
 
 def emit(files, gap=1.2):
@@ -273,7 +305,8 @@ def main():
     ap.add_argument("--pose", choices=[p for p, _, _ in POSES], help="record one pose only")
     ap.add_argument("--replay", action="store_true", help="replay recorded poses")
     ap.add_argument("--seconds", type=float, default=4.0, help="record length per pose")
-    ap.add_argument("--out", default=OUT_DIR, help="where to store .npz captures")
+    ap.add_argument("--out", default=OUT_DIR,
+                    help=f"where to store .npz captures (default {campad.REC_DIR})")
     ap.add_argument("--preview", action="store_true",
                     help="show the camera with pose hints (needs XWayland)")
     ap.add_argument("--dynamic", action="store_true",
@@ -290,21 +323,25 @@ def main():
         record_dynamic(args)
         return
     if args.replay:
+        print(f"Recordings folder: {os.path.abspath(args.out)}")
         replay(args.out)
         return
 
+    out_dir = os.path.abspath(args.out)
+    campad.ensure_private_dir(out_dir)
+    print(f"Recordings folder: {out_dir}")
     campad.ensure_model()
     cap, landmarker = make_camera(), make_landmarker()
     todo = [(p, l, e) for p, l, e in POSES if args.pose in (None, p)]
     try:
         for pose, label, _exp in todo:
-            record(cap, landmarker, pose, label, args.seconds, paths(args.out)[pose],
+            record(cap, landmarker, pose, label, args.seconds, paths(out_dir)[pose],
                    preview=args.preview)
     finally:
         landmarker.close()
         cap.release()
         cv2.destroyAllWindows()
-    print("\nrecorded. now run:  python calibrate.py --replay")
+    print(f"\nrecorded into {out_dir}. now run:  python calibrate.py --replay")
 
 
 if __name__ == "__main__":

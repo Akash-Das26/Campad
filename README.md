@@ -169,14 +169,23 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python calibrate.py --seconds 3 --preview   # record the static poses
 .venv/bin/python calibrate.py --replay                # per-pose accuracy table
 .venv/bin/python calibrate.py --dynamic --preview     # record gestures (3 reps each)
-.venv/bin/python calibrate.py --emit /tmp/campad_dyn_*.npz   # replay into uinput
+.venv/bin/python calibrate.py --emit ~/.local/share/campad/recordings/campad_dyn_*.npz   # replay into uinput
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
 ```
 
-Captures are written to `/tmp` as `.npz` (landmarks plus per-frame timestamps) and
-are never committed. `--emit` replays at the recorded timing, because libinput's
-tap and swipe logic is time based.
+Captures are written to `~/.local/share/campad/recordings/` as `.npz` (landmarks
+plus per-frame timestamps) and are never committed; set `CAMPAD_DATA_DIR` to use
+another base folder. The folder is created with mode 700. Camera snapshots (PNG/JPEG
+stills from the webcam) go to a `snapshots/` subfolder inside the recording folder,
+never into the repo, and are deleted after analysis; only the numeric `.npz` files
+are kept. `--emit` replays at the recorded timing, because libinput's tap and swipe
+logic is time based.
+
+**Lost data.** The measurement numbers quoted earlier in this project — the
+`@intended` figures, the anchor-study tables in commit messages, and the 40–78°
+angle range below — were measured on a recording set that is now lost; they cannot
+be re-verified and will be re-measured with the new recorder.
 
 ## Known limitations
 

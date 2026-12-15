@@ -19,7 +19,6 @@ Definitions (identical for every run so before/after is comparable):
   tap-like contact   contact sequence shorter than 180 ms, travel < 1.5 mm, no press.
 """
 import argparse
-import glob
 import os
 import sys
 
@@ -216,10 +215,9 @@ def main():
     if args.baseline:
         use_baseline()
 
-    files = (sorted(glob.glob("/tmp/campad_dyn_*.npz"))
-             + sorted(glob.glob("/tmp/campad_calib_*.npz")))
+    files = campad.recording_files()
     if not files:
-        raise SystemExit("no recordings in /tmp")
+        raise SystemExit(f"no recordings in {campad.REC_DIR} (or the old /tmp globs)")
 
     rows = []
     for f in files:

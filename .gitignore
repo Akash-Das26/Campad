@@ -14,3 +14,7 @@ __pycache__/
 *.csv
 *.npz
 *.log
+
+# recordings and snapshots (campad keeps these outside the repo; extra protection)
+data/
+recordings/

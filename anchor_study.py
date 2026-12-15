@@ -17,7 +17,6 @@ Metrics
 
 Nothing here changes a default: modes are set on the campad module per run.
 """
-import glob
 import math
 import os
 import sys
@@ -194,10 +193,9 @@ def geometry(runs):
 
 
 def main():
-    files = (sorted(glob.glob("/tmp/campad_dyn_*.npz"))
-             + sorted(glob.glob("/tmp/campad_calib_*.npz")))
+    files = campad.recording_files()
     if not files:
-        raise SystemExit("no recordings in /tmp")
+        raise SystemExit(f"no recordings in {campad.REC_DIR} (or the old /tmp globs)")
     data = {f: load(f) for f in files}
     runs = {}
     for label, dec, track, ref, off, ren in VARIANTS:
