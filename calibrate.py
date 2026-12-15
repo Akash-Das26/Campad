@@ -13,6 +13,7 @@ Captures are written to ~/.local/share/campad/recordings/ (outside the repo;
 override the base with CAMPAD_DATA_DIR). Camera stills go to snapshots/ inside it.
 """
 import argparse
+import glob
 import os
 import sys
 import time
@@ -269,6 +270,236 @@ def record_dynamic(args):
           f"python calibrate.py --emit {out_dir}/campad_dyn_*.npz")
 
 
+# ------------------------- phased dynamic recorder -------------------------
+# Each rep: REST (1 s) -> RAISE (raise and hold, 1 s) -> MOVE (1.2 s) ->
+# HOLD (0.5 s) -> LOWER (1 s). Phase markers are saved next to the timestamps.
+# The recorder runs no engine and never creates a VirtualTouchpad; the user
+# presses 'r' after a fumbled rep to record it again.
+PHASES = [("REST", 1.0), ("RAISE", 1.0), ("MOVE", 1.2), ("HOLD", 0.5), ("LOWER", 1.0)]
+PHASED = [
+    # gesture, title, intended count, raise hint, move hint
+    ("swipe3_left", "SWIPE3 LEFT - 3 fingers", 3, "raise 3 fingers and hold", "move hand LEFT"),
+    ("swipe3_right", "SWIPE3 RIGHT - 3 fingers", 3, "raise 3 fingers and hold", "move hand RIGHT"),
+    ("swipe4_left", "SWIPE4 LEFT - 4 fingers", 4, "raise 4 fingers and hold", "move hand LEFT"),
+    ("scroll2_up", "SCROLL2 UP - 2 fingers", 2, "raise 2 fingers and hold", "slide both fingers UP"),
+    ("scroll2_down", "SCROLL2 DOWN - 2 fingers", 2, "raise 2 fingers and hold", "slide both fingers DOWN"),
+    ("spread2", "SPREAD2 - 2 fingers", 2, "raise 2 fingers and hold", "spread apart, then close"),
+    ("pinchdrag", "PINCHDRAG - thumb + index", 1, "form the thumb-index pinch",
+     "drag sideways, keep pinching"),
+]
+SNAP_EVERY_S = 0.5         # snapshot cadence during MOVE + HOLD
+REVIEW_S = 2.5             # window after a rep in which 'r' re-records it
+
+
+class _Redo(Exception):
+    pass
+
+
+def _skeleton_snapshot(frame, lm, path):
+    """320x240 frame with the hand skeleton only: no count, no click, no text."""
+    img = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)
+    fx, fy = 320.0 / frame.shape[1], 240.0 / frame.shape[0]
+    if lm:
+        px = [(int(x * frame.shape[1] * fx), int(y * frame.shape[0] * fy)) for x, y in lm]
+        for a, b in campad.HAND_CONNECTIONS:
+            cv2.line(img, px[a], px[b], (130, 130, 130), 1)
+        for t in campad.TIPS:
+            cv2.circle(img, px[t], 3, (0, 255, 0), -1)
+    cv2.imwrite(path, img)
+
+
+def _write_sheet(files, path, cols=4):
+    imgs = [im for im in (cv2.imread(f) for f in files) if im is not None]
+    if not imgs:
+        return None
+    rows = [cv2.hconcat(imgs[k:k + cols]) for k in range(0, len(imgs), cols)]
+    width = max(r.shape[1] for r in rows)
+    rows = [cv2.copyMakeBorder(r, 0, 0, 0, width - r.shape[1], cv2.BORDER_CONSTANT,
+                               value=(0, 0, 0)) for r in rows]
+    cv2.imwrite(path, cv2.vconcat(rows))
+    return path
+
+
+def _draw_phased(frame, phase, title, left, hint, want):
+    h, w = frame.shape[:2]
+    cv2.rectangle(frame, (0, h - 156), (w, h), (0, 0, 0), -1)
+    colour = {"REST": (200, 200, 200), "RAISE": (255, 255, 0), "MOVE": (0, 255, 255),
+              "HOLD": (0, 255, 0), "LOWER": (200, 200, 200)}.get(phase, (200, 200, 200))
+    cv2.putText(frame, f"{phase}  {max(left, 0):4.1f} s", (12, h - 128),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, colour, 2)
+    cv2.putText(frame, title, (12, h - 86), cv2.FONT_HERSHEY_SIMPLEX, 1.0,
+                (255, 255, 255), 2)
+    cv2.putText(frame, hint, (12, h - 50), cv2.FONT_HERSHEY_SIMPLEX, 0.75,
+                (220, 220, 220), 2)
+    cv2.putText(frame, f"{want} finger{'s' if want != 1 else ''}", (12, h - 16),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (180, 255, 180), 1)
+    cv2.putText(frame, f"{max(int(-(-left // 1)), 0)}", (w - 80, 90),
+                cv2.FONT_HERSHEY_SIMPLEX, 2.4, colour, 5)
+
+
+def _draw_review(frame, title, rep, reps, secs_left):
+    h, w = frame.shape[:2]
+    cv2.rectangle(frame, (0, h - 110), (w, h), (0, 0, 0), -1)
+    cv2.putText(frame, f"SAVED  {title}  rep {rep}/{reps}", (12, h - 72),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+    cv2.putText(frame, f"press R to redo this rep   (auto next in {max(secs_left, 0):.1f} s)",
+                (12, h - 34), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 215, 255), 2)
+
+
+def record_phased(cap, landmarker, gesture, title, want, raise_hint, move_hint, rep, reps,
+                  out_dir, review_s=REVIEW_S):
+    """Record one phased rep. Returns True when saved, False when redone with 'r'."""
+    out_dir = os.path.abspath(out_dir)
+    campad.ensure_private_dir(out_dir)
+    out_path = os.path.join(out_dir, f"campad_dyn_{gesture}_r{rep}.npz")
+    snap_dir = os.path.join(out_dir, campad.SNAP_SUBDIR)
+    snap_prefix = f"dyn_{gesture}_r{rep}_"
+    sheet_path = os.path.join(snap_dir, f"sheet_dyn_{gesture}_r{rep}.png")
+    for old in glob.glob(os.path.join(snap_dir, snap_prefix + "*.png")):
+        os.remove(old)
+    if os.path.exists(sheet_path):
+        os.remove(sheet_path)
+    print(f"\n>>> {gesture} rep {rep}/{reps}: {title}", flush=True)
+    print(f"    -> {out_path}", flush=True)
+    ts, lms, lms3, det, phase_ix = [], [], [], [], []
+    phase_names = [p for p, _ in PHASES]
+    partial, redone, aborted, error = True, False, False, None
+    snap_at = None
+    try:
+        t0 = time.monotonic()
+        start = t0
+        for pi, (pname, dur) in enumerate(PHASES):
+            p_end = start + dur
+            while True:
+                now = time.monotonic()
+                if now >= p_end:
+                    break
+                ok, frame = cap.read()
+                if not ok:
+                    continue
+                frame = cv2.flip(frame, 1)
+                ms = int(now * 1000)
+                if ms <= _CLOCK[0]:
+                    ms = _CLOCK[0] + 1
+                _CLOCK[0] = ms
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                res = landmarker.detect_for_video(
+                    mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ms)
+                picked, hi = campad.pick_hand(res)
+                hand = picked is not None
+                rel = now - t0
+                ts.append(rel)
+                phase_ix.append(pi)
+                det.append(hand)
+                if hand:
+                    world = (res.hand_world_landmarks[hi] if hi is not None else [])
+                    lms.append(picked)
+                    lms3.append([(float(p.x), float(p.y), float(p.z)) for p in world]
+                                if world else [(float("nan"),) * 3] * 21)
+                else:
+                    lms.append([(float("nan"), float("nan"))] * 21)
+                    lms3.append([(float("nan"), float("nan"), float("nan"))] * 21)
+                if pname in ("MOVE", "HOLD"):
+                    if snap_at is None:
+                        snap_at = rel
+                    if rel >= snap_at:
+                        snap_at += SNAP_EVERY_S
+                        campad.ensure_private_dir(snap_dir)
+                        _skeleton_snapshot(frame, picked,
+                                           os.path.join(snap_dir, f"{snap_prefix}{rel:05.2f}.png"))
+                left = p_end - now
+                hint = {"REST": f"hand down - next: {title}",
+                        "RAISE": raise_hint, "MOVE": move_hint,
+                        "HOLD": "hold still", "LOWER": "lower your hand"}[pname]
+                _draw_phased(frame, pname, title, left, hint, want)
+                cv2.imshow("campad record (r = redo, q = quit)", frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (27, ord("q")):
+                    raise _Abort
+                if key == ord("r"):
+                    raise _Redo
+            start = p_end
+        # review window: 'r' redoes this rep, 'q'/Esc aborts
+        rv0 = time.monotonic()
+        while time.monotonic() - rv0 < review_s:
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            frame = cv2.flip(frame, 1)
+            _draw_review(frame, title, rep, reps, review_s - (time.monotonic() - rv0))
+            cv2.imshow("campad record (r = redo, q = quit)", frame)
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord("r"):
+                raise _Redo
+            if key in (27, ord("q")):
+                raise _Abort
+        partial = False
+    except _Redo:
+        redone = True
+    except (KeyboardInterrupt, _Abort):
+        aborted = True
+        print("    aborted: saving the frames recorded so far", flush=True)
+    except Exception as exc:                      # noqa: BLE001 - saved, then raised
+        error = exc
+        print(f"    error: {exc!r}: saving the frames recorded so far", flush=True)
+
+    if redone:
+        for old in glob.glob(os.path.join(snap_dir, snap_prefix + "*.png")):
+            os.remove(old)
+        print("    r pressed: this rep is discarded and recorded again", flush=True)
+        return False
+
+    saved, msg = campad.save_npz(
+        out_path, partial,
+        ts=np.asarray(ts, dtype=np.float64), lm=np.asarray(lms, dtype=np.float32),
+        lmw=np.asarray(lms3, dtype=np.float32), det=np.asarray(det, dtype=bool),
+        phase=np.asarray(phase_ix, dtype=np.int8),
+        phase_names=np.asarray(phase_names), gesture=gesture, want=want, rep=rep)
+    rate = 100.0 * sum(det) / max(len(ts), 1)
+    if saved:
+        print(f"    saved {len(ts)} frames, hand in {rate:.0f}%"
+              f"{' (partial)' if partial else ''} -> {msg}", flush=True)
+    else:
+        print(f"    NOT saved: {msg}", flush=True)
+    if error is not None:
+        raise error
+    if aborted:
+        raise SystemExit("aborted by user; partial data saved")
+    files = sorted(glob.glob(os.path.join(snap_dir, snap_prefix + "*.png")))
+    sheet = _write_sheet(files, sheet_path)
+    print(f"    sheet: {sheet or '(no snapshots)'}", flush=True)
+    if rate < 50:
+        print("    WARNING: the hand was detected in fewer than half the frames; "
+              "press r to redo this rep", flush=True)
+    return True
+
+
+def record_phased_all(args):
+    """Record every phased gesture, args.reps kept reps each ('r' redoes a rep)."""
+    out_dir = os.path.abspath(args.out)
+    campad.ensure_private_dir(out_dir)
+    snap_dir = campad.snapshots_dir(out_dir)
+    print(f"Recordings folder: {out_dir}")
+    print(f"Snapshots (delete after analysis): {snap_dir}")
+    print("Phases: " + " -> ".join(f"{p} {d:.1f}s" for p, d in PHASES))
+    print("After each rep press r to redo it (or q to abort).")
+    campad.ensure_model()
+    cap, landmarker = make_camera(), make_landmarker()
+    try:
+        for gesture, title, want, raise_hint, move_hint in PHASED:
+            rep = 1
+            while rep <= args.reps:
+                ok = record_phased(cap, landmarker, gesture, title, want, raise_hint,
+                                   move_hint, rep, args.reps, out_dir)
+                if ok:
+                    rep += 1
+    finally:
+        landmarker.close()
+        cap.release()
+        cv2.destroyAllWindows()
+    print(f"\nrecorded into {out_dir}. evaluate with:  python eval_offline.py")
+
+
 def emit(files, gap=1.2):
     """Replay recordings through a real VirtualTouchpad, paced at recorded speed."""
     pad = campad.VirtualTouchpad()
@@ -312,12 +543,19 @@ def main():
     ap.add_argument("--dynamic", action="store_true",
                     help="record the dynamic gestures (swipes/scroll/pinch) instead of poses")
     ap.add_argument("--reps", type=int, default=3, help="repetitions per dynamic gesture")
+    ap.add_argument("--phased", action="store_true",
+                    help="record the phased dynamic gestures (REST/RAISE/MOVE/HOLD/LOWER); "
+                         "press r after a rep to redo it")
     ap.add_argument("--emit", nargs="+", metavar="NPZ",
                     help="replay recordings through a real VirtualTouchpad")
     args = ap.parse_args()
 
     if args.emit:
         emit(args.emit)
+        return
+    if args.phased:
+        args.preview = True
+        record_phased_all(args)
         return
     if args.dynamic:
         record_dynamic(args)

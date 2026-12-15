@@ -110,6 +110,7 @@ The constants live at the top of `campad.py`.
 | `PINCH_ON`, `PINCH_OFF`      | Thumb→index distance (÷ palm length) that starts / ends a pinch.                |
 | `PINCH_HOLD_S`               | Freezes the pointer briefly around a pinch so a click does not drift.           |
 | `PINCH_QUIET_S`              | The pad must sit at ≤ 1 contact this long before a pinch may start.             |
+| `FORESHORTEN_GATE`, `FORESHORTEN_MIN` | Off by default. When on, a pinch may not start while 2D palm length ÷ palm width is below the minimum (blocks a strongly tilted hand). |
 | `ONE_EURO`                   | One-euro filter tuning: smooths jitter at rest, stays responsive when moving.    |
 | `CAM_W`, `CAM_H`, `CAM_FPS`  | Requested camera format.                                                        |
 
@@ -166,13 +167,23 @@ same `GestureEngine` (and, with `--emit`, through a real `VirtualTouchpad`), so
 tuning decisions can be checked against measurements instead of feel:
 
 ```bash
+.venv/bin/python campad.py --dry-run --guided         # static pose check (8 poses)
+.venv/bin/python campad.py --dry-run --guided --only fist,index   # only those poses
 .venv/bin/python calibrate.py --seconds 3 --preview   # record the static poses
 .venv/bin/python calibrate.py --replay                # per-pose accuracy table
-.venv/bin/python calibrate.py --dynamic --preview     # record gestures (3 reps each)
+.venv/bin/python calibrate.py --phased --preview      # phased dynamic clips (press r to redo a rep)
+.venv/bin/python calibrate.py --dynamic --preview     # old flat gesture clips (3 reps each)
 .venv/bin/python calibrate.py --emit ~/.local/share/campad/recordings/campad_dyn_*.npz   # replay into uinput
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
 ```
+
+Guided pose keys: `fist`, `index`, `two`, `three`, `four`, `pinch`, `tilt`, `lens`.
+Each phased rep is REST (1 s) -> RAISE (1 s) -> MOVE (1.2 s) -> HOLD (0.5 s) -> LOWER
+(1 s), with the phase saved next to every timestamp; `eval_offline.py` scores only
+the MOVE and HOLD phases. Every rep is recorded (nothing is auto-rejected); press
+`r` during or right after a rep to record it again. The recorder never creates a
+virtual touchpad.
 
 Captures are written to `~/.local/share/campad/recordings/` as `.npz` (landmarks
 plus per-frame timestamps) and are never committed; set `CAMPAD_DATA_DIR` to use
@@ -198,6 +209,13 @@ be re-verified and will be re-measured with the new recorder.
   straight finger measured 40-78 degrees in the guided pose check), so a strongly
   tilted hand can lose contacts. A finger hidden behind another is a guess for the
   landmark model and can flip the count either way.
+- **Pointing the fingers straight at the lens is not supported.** Keep fingers up
+  with the palm facing the camera. In one session the fingers held pointing at the
+  lens were lost after about 1 s and only about half the hold had a detected hand.
+  A 3D PIP angle from the world landmarks separated extended-at-lens from curled
+  in that session at about 45° with 1 error in 788 samples, but that threshold was
+  picked on the same 60 samples (one 1 s hold), so it is in-sample and no 3D rule is
+  implemented.
 - **`--preview` needs XWayland.** The script forces `QT_QPA_PLATFORM=xcb` because
   OpenCV's bundled Qt has no Wayland plugin. On a system without XWayland the debug
   window fails; the headless mode is unaffected.

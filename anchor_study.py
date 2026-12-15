@@ -17,6 +17,7 @@ Metrics
 
 Nothing here changes a default: modes are set on the campad module per run.
 """
+import glob
 import math
 import os
 import sys
@@ -46,6 +47,18 @@ UNFILTERED = [
     ("anchor + track, 2 Hz + zero-mean, no filter", True, True, "mean", SLOW2, True),
 ]
 
+# Rigid-body model: filter only the palm anchor; contacts are anchor + zero-mean
+# offsets of the selected tips. A = offsets raw (spacing = gain x tip spacing),
+# B = offsets through ONE shared one-euro state, reset for all contacts when the
+# finger count changes. Compared against the current rule (tip centroid, one
+# filter per contact).
+RIGID = [
+    ("current rule (tip centroid)", dict(decouple=False, track=False, ref="mean",
+                                         off=None, renorm=False, rigid="off")),
+    ("rigid A (anchor only, raw offsets)", dict(rigid="A")),
+    ("rigid B (anchor + shared offset filter)", dict(rigid="B")),
+]
+
 
 def name_of(path):
     n = os.path.basename(path).replace(".npz", "")
@@ -58,17 +71,40 @@ def name_of(path):
 
 def load(path):
     d = np.load(path)
+    pnames = [str(x) for x in d["phase_names"]] if "phase_names" in d.files else None
+    phase = [int(x) for x in d["phase"]] if "phase" in d.files else None
     return dict(ts=[float(x) for x in d["ts"]], lm=d["lm"],
-                det=[bool(x) for x in d["det"]])
+                det=[bool(x) for x in d["det"]], phase=phase, phase_names=pnames)
 
 
-def run(data, decouple, track, ref, off, renorm=False, nofilter=False):
+def discover():
+    """All clips as (key, data): recordings plus each pose of every guided run."""
+    items = [(name_of(f), load(f)) for f in campad.recording_files()]
+    for g in sorted(glob.glob(os.path.join(campad.REC_DIR, "guided_*", "frames.npz"))):
+        try:
+            z = np.load(g, allow_pickle=False)
+        except Exception:                         # noqa: BLE001 - not a guided file
+            continue
+        if "pose_ix" not in z.files:
+            continue
+        tag = os.path.basename(os.path.dirname(g))
+        for i in sorted(set(int(x) for x in z["pose_ix"].tolist())):
+            m = z["pose_ix"] == i
+            items.append((f"{tag}_p{i}", dict(
+                ts=[float(x) for x in z["t"][m]], lm=z["lm"][m],
+                det=[True] * int(m.sum()), phase=None, phase_names=None)))
+    return items
+
+
+def run(data, decouple=False, track=False, ref="mean", off=None, renorm=False,
+        nofilter=False, rigid="off"):
     campad.ANCHOR_DECOUPLE = decouple
     campad.TRACK_WHILE_UNDECIDED = track
     campad.ANCHOR_ONE = "tip"
     campad.SPREAD_REF = ref
     campad.OFFSET_FILTER = off
     campad.OFFSET_RENORM = renorm
+    campad.RIGID_BODY = rigid
     eng = campad.GestureEngine(ASPECT)
     if nofilter:
         class _Plain:
@@ -97,10 +133,13 @@ def run(data, decouple, track, ref, off, renorm=False, nofilter=False):
             mp = [campad.to_uv(frame_lm[m]) for m in campad.MCPS]
             anchor = campad.to_pad(sum(u for u, _v in mp) / 4.0,
                                    sum(v for _u, v in mp) / 4.0)
+        pnames = data.get("phase_names")
+        pname = (pnames[int(data["phase"][i])]
+                 if pnames and data.get("phase") is not None else None)
         rows.append(dict(t=t, n=len(contacts), click=bool(click), cen=cen,
                          pts=[(float(a), float(b)) for a, b in contacts],
                          tips=[campad.to_pad(u, v) for u, v in eng.slot_uv],
-                         anchor=anchor,
+                         anchor=anchor, pname=pname,
                          undec=bool(eng.active and eng.cand != eng.active
                                     and eng.cand_frames < campad.STABLE_FRAMES)))
     return rows
@@ -192,17 +231,112 @@ def geometry(runs):
     return rows
 
 
+
+def _rigid_metrics(clips):
+    """clips: list of (key, rows) for one variant. Returns the rigid-model table row."""
+    usual, spikes = [], []
+    dev, noise_rel, noise_std = [], [], []
+    spread = []
+    gain = campad.SPREAD_GAIN
+    for key, rows in clips:
+        phased = any(r["pname"] for r in rows)
+        win = [r for r in rows if r["pname"] in ("MOVE", "HOLD")] if phased else rows
+
+        for a, b in zip(win, win[1:]):
+            same = a["n"] == b["n"]
+            if a["n"] >= 2 and same:
+                d = mm(a["cen"], b["cen"])
+                if d is not None:
+                    usual.append(d)
+            if a["n"] != b["n"] and a["n"] >= 2 and b["n"] >= 2:
+                d = mm(a["cen"], b["cen"])
+                if d is not None:
+                    spikes.append(d)
+            if a["n"] >= 2 and same and len(a["pts"]) == a["n"] and len(a["tips"]) == a["n"]:
+                for i in range(a["n"]):
+                    for j in range(i + 1, a["n"]):
+                        dc = math.hypot(a["pts"][i][0] - a["pts"][j][0],
+                                        a["pts"][i][1] - a["pts"][j][1])
+                        dt = math.hypot(a["tips"][i][0] - a["tips"][j][0],
+                                        a["tips"][i][1] - a["tips"][j][1])
+                        dev.append(abs(dc - gain * dt) / RES)
+        # spacing noise: constant-n segments (>= 10 frames); HOLD only when phases exist
+        hold_rows = ([r for r in win if r["pname"] == "HOLD"] if phased else win)
+        segs, cur = [], []
+        for r in hold_rows:
+            if cur and r["n"] != cur[-1]["n"]:
+                segs.append(cur)
+                cur = []
+            cur.append(r)
+        if cur:
+            segs.append(cur)
+        for seg in segs:
+            if len(seg) < 10 or seg[0]["n"] < 2 or seg[0]["n"] != seg[-1]["n"]:
+                continue
+            n = seg[0]["n"]
+            if not all(len(r["pts"]) == n and len(r["tips"]) == n for r in seg):
+                continue
+            for i in range(n):
+                for j in range(i + 1, n):
+                    ds = [math.hypot(r["pts"][i][0] - r["pts"][j][0],
+                                     r["pts"][i][1] - r["pts"][j][1]) for r in seg]
+                    noise_rel.append(float(np.std(ds)))
+                    noise_std.append(float(np.std(np.array(ds) / RES)))
+        if "spread2" in key:
+            for r in win:
+                if r["n"] >= 2 and len(r["tips"]) == r["n"] and len(r["pts"]) == r["n"]:
+                    dc = math.hypot(r["pts"][0][0] - r["pts"][1][0],
+                                    r["pts"][0][1] - r["pts"][1][1]) / RES
+                    dt = math.hypot(r["tips"][0][0] - r["tips"][1][0],
+                                    r["tips"][0][1] - r["tips"][1][1]) / RES
+                    want = gain * dt
+                    if want > 1e-6:
+                        spread.append(abs(dc - want) / want * 100.0)
+    u = usual
+    up95 = pct(u, 95)
+    return dict(usual=u, spikes=spikes, dev=dev, noise=noise_std, spread=spread,
+                up95=up95, ratio=(max(spikes, default=0) / up95 if up95 else float("nan")))
+
+
+def rigid_table(items, runs_by_label):
+    print(f"\nrigid-body model (mm; spacing err = |contact-contact| - {campad.SPREAD_GAIN:.0f} x "
+          f"|tip-tip| on steady frames; noise = std of a pairwise distance inside a steady "
+          f"hold; spread2 = pinch-scale error 0-1 vs gain x tip spacing)")
+    print(f"{'rule':32s} {'usual p50':>9s} {'p95':>6s} {'spike p95':>9s} {'max':>6s} "
+          f"{'ratio':>6s} {'sp err med':>10s} {'p99':>7s} {'noise med':>9s} {'p95':>6s} "
+          f"{'spread2':>9s} {'med%':>6s} {'max%':>6s}")
+    for label, *_r in RIGID:
+        clips = list(zip([k for k, _d in items], runs_by_label[label]))
+        m = _rigid_metrics(clips)
+        sp = m["spread"]
+        if sp:
+            sp_txt = f"{len(sp):9d} {np.median(sp):6.2f} {max(sp):6.2f}"
+        else:
+            sp_txt = f"{'no clips':>9s} {'-':>6s} {'-':>6s}"
+        print(f"{label:32s} {pct(m['usual'], 50):9.2f} {m['up95']:6.2f} "
+              f"{pct(m['spikes'], 95):9.2f} {max(m['spikes'], default=0):6.2f} {m['ratio']:6.1f} "
+              f"{np.median(m['dev']) if m['dev'] else float('nan'):10.3f} {pct(m['dev'], 99):7.2f} "
+              f"{pct(m['noise'], 50):9.3f} {pct(m['noise'], 95):6.3f} {sp_txt}")
+    if not any("spread2" in k for k, _d in items):
+        print("spread2 clips are not recorded yet; that column fills in after the phased recording.")
+
+
 def main():
-    files = campad.recording_files()
-    if not files:
+    items = discover()
+    if not items:
         raise SystemExit(f"no recordings in {campad.REC_DIR} (or the old /tmp globs)")
-    data = {f: load(f) for f in files}
+    files = [k for k, _d in items]
+    data = {k: d for k, d in items}
     runs = {}
     for label, dec, track, ref, off, ren in VARIANTS:
         runs[label] = [run(data[f], dec, track, ref, off, ren) for f in files]
     for label, dec, track, ref, off, ren in UNFILTERED:
         runs[label] = [run(data[f], dec, track, ref, off, ren, nofilter=True)
                        for f in files]
+    rigid_runs = {}
+    for label, kw in RIGID:
+        kw = dict(kw)
+        rigid_runs[label] = [run(data[f], **kw) for f in files]
 
     print(f"{len(files)} clips, STABLE={campad.STABLE_FRAMES}, "
           f"SPREAD_GAIN={campad.SPREAD_GAIN}, pad {campad.PAD_RES} units/mm\n")
@@ -231,6 +365,8 @@ def main():
         print(f"{label:32s} {n:7d} {med:8.3f} {p99:7.2f} {edge:7.1f}% {p95:9.2f} {pmax:8.2f}")
     print("palm p95/max = motion of the palm anchor itself on frames where the count "
           "changes: the floor for any rule that re-centres the contacts on the anchor.")
+
+    rigid_table(items, rigid_runs)
 
     print("\ntargets for n>=2: usual p95 <= 1.79 mm (anchor + track) and "
           "max spike <= 2x usual p95.")

@@ -5,7 +5,8 @@
     python eval_offline.py --split    # extra fit (r1,r2) vs holdout (r3) rows
 
 Definitions (identical for every run so before/after is comparable):
-  in-gesture frames  detected frames minus the first 0.30 s and last 0.25 s.
+  in-gesture frames  phased clips: only the MOVE and HOLD phases. Old flat clips:
+                     detected frames minus the first 0.30 s and last 0.25 s.
   lift latency       only between frames that are consecutive *detected* frames. A
                      drop separated by an undetected frame is counted in "gap" and
                      left out of p50/p95: with no landmarks in between, the gap is
@@ -93,6 +94,8 @@ def tight_count(lm):
 def run_clip(path):
     d = np.load(path)
     ts, lm, det = d["ts"], d["lm"], d["det"]
+    pnames = [str(x) for x in d["phase_names"]] if "phase_names" in d.files else None
+    phase = d["phase"] if "phase" in d.files else None
     eng = Tracer(ASPECT)
     rec = []
     for i in range(len(ts)):
@@ -100,6 +103,8 @@ def run_clip(path):
         contacts, click, _info = eng.update(frame_lm, float(ts[i]))
         rec.append(dict(t=float(ts[i]), n=len(contacts), click=bool(click),
                         det=bool(det[i]), reason=eng.last_reason,
+                        pname=(pnames[int(phase[i])]
+                               if pnames is not None and phase is not None else None),
                         ref=None if frame_lm is None else tight_count(frame_lm),
                         pos=contacts[0] if contacts else None))
     return clip_name(path), rec
@@ -113,8 +118,11 @@ def walk(rec):
 def analyse(name, rec, intended):
     pairs = walk(rec)
     det = [r for _i, r in pairs]
-    t_end = det[-1]["t"] if det else 0.0
-    inside = [(i, r) for i, r in pairs if LEAD <= r["t"] <= t_end - TAIL] or pairs
+    if any(r["pname"] for _i, r in pairs):
+        inside = [(i, r) for i, r in pairs if r["pname"] in ("MOVE", "HOLD")] or pairs
+    else:
+        t_end = det[-1]["t"] if det else 0.0
+        inside = [(i, r) for i, r in pairs if LEAD <= r["t"] <= t_end - TAIL] or pairs
     ok = sum(1 for _i, r in inside if r["n"] == intended)
     changes = sum(1 for a, b in zip(inside, inside[1:]) if a[1]["n"] != b[1]["n"])
     # settled frames: the strict estimate has said "intended" for 3 frames running
@@ -232,8 +240,8 @@ def main():
           f"RATIO_ON={campad.RATIO_FLOOR_ON} IDX_MIN={campad.IDX_MIN} "
           f"PINCH_ON={campad.PINCH_ON} PINCH_OFF={campad.PINCH_OFF} "
           f"STABLE={campad.STABLE_FRAMES} LOST={campad.LOST_FRAMES}")
-    print(f"in-gesture = detected frames minus {LEAD}s / {TAIL}s; "
-          f"tap-like < {TAP_S * 1000:.0f} ms and < {TAP_MM} mm\n")
+    print(f"in-gesture = MOVE+HOLD phases for phased clips, else detected frames "
+          f"minus {LEAD}s / {TAIL}s; tap-like < {TAP_S * 1000:.0f} ms and < {TAP_MM} mm\n")
     print(f"{'clip':17s} {'fr':>4s} {'det':>4s} {'ing':>4s} {'@exp%':>6s} {'set':>4s} "
           f"{'@stab%':>6s} {'chg':>4s} {'prs':>4s} {'fals':>5s} {'tap':>4s}  reasons")
     for r in rows:
