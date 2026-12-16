@@ -18,6 +18,11 @@ Definitions (identical for every run so before/after is comparable):
   count changes      applied-contact-count changes inside that window.
   false press        a pinch press in a clip whose gesture never intends a pinch.
   tap-like contact   contact sequence shorter than 180 ms, travel < 1.5 mm, no press.
+  stray press        non-pinch clip: any press. Pinch clip: any press after the first
+                     release (the intended release).
+  broken drag        release then re-press within 1 s while the hand stays tracked
+                     (no dropout of LOST_FRAMES or more between them).
+  end down           the click is still pressed on the last detected frame.
 """
 import argparse
 import os
@@ -117,6 +122,7 @@ def walk(rec):
 
 def analyse(name, rec, intended):
     pairs = walk(rec)
+    det_all = pairs
     det = [r for _i, r in pairs]
     if any(r["pname"] for _i, r in pairs):
         inside = [(i, r) for i, r in pairs if r["pname"] in ("MOVE", "HOLD")] or pairs
@@ -156,11 +162,17 @@ def analyse(name, rec, intended):
             else:
                 lifts.append(inside[k][1]["t"] - inside[last_high][1]["t"])
 
-    presses, prev = [], False
-    for r in det:
+    presses, releases, prev = [], [], False
+    ev = []                       # (t, "press"|"release", record index), detected frames
+    for i, r in det_all:
         if r["click"] and not prev:
             presses.append(r["t"])
+            ev.append((r["t"], "press", i))
+        elif prev and not r["click"]:
+            releases.append(r["t"])
+            ev.append((r["t"], "release", i))
         prev = r["click"]
+    end_down = bool(det and det[-1]["click"])
 
     seqs, cur = [], None
     for r in det:
@@ -189,13 +201,32 @@ def analyse(name, rec, intended):
         if r["n"] == 0 and r["reason"] in hist:
             hist[r["reason"]] += 1
     base = name.rsplit("_r", 1)[0] if "_r" in name else name
-    false_press = 0 if base in PINCH_CLIPS else len(presses)
+    pinch_clip = base in PINCH_CLIPS
+    false_press = 0 if pinch_clip else len(presses)
+    first_release = releases[0] if releases else None
+    if pinch_clip:
+        stray = sum(1 for tp in presses if first_release is not None and tp > first_release)
+    else:
+        stray = len(presses)
+    # broken drag: release then re-press within 1 s while the hand stays tracked
+    broken = 0
+    for k in range(1, len(ev)):
+        if ev[k - 1][1] == "release" and ev[k][1] == "press" and ev[k][0] - ev[k - 1][0] <= 1.0:
+            a, b = ev[k - 1][2], ev[k][2]
+            run = longest = 0
+            for m in range(a + 1, b):
+                run = 0 if rec[m]["det"] else run + 1
+                longest = max(longest, run)
+            if longest < campad.LOST_FRAMES:
+                broken += 1
     return dict(clip=name, frames=len(rec), det=len(det), n_in=len(inside),
                 pct=100.0 * ok / max(len(inside), 1), changes=changes,
                 n_stable=len(settled),
                 pct_stable=100.0 * settled_ok / max(len(settled), 1), lifts=lifts,
                 lift_gaps=lift_gaps,
-                presses=len(presses), false=false_press, taps=len(taps), hist=hist)
+                presses=len(presses), releases=len(releases), false=false_press,
+                stray=stray, broken=broken, end_down=int(end_down), taps=len(taps),
+                hist=hist)
 
 
 def use_baseline():
@@ -243,13 +274,15 @@ def main():
     print(f"in-gesture = MOVE+HOLD phases for phased clips, else detected frames "
           f"minus {LEAD}s / {TAIL}s; tap-like < {TAP_S * 1000:.0f} ms and < {TAP_MM} mm\n")
     print(f"{'clip':17s} {'fr':>4s} {'det':>4s} {'ing':>4s} {'@exp%':>6s} {'set':>4s} "
-          f"{'@stab%':>6s} {'chg':>4s} {'prs':>4s} {'fals':>5s} {'tap':>4s}  reasons")
+          f"{'@stab%':>6s} {'chg':>4s} {'prs':>4s} {'fals':>5s} {'tap':>4s} | "
+          f"{'rel':>3s} {'str':>3s} {'brk':>3s} {'end':>3s}  reasons")
     for r in rows:
         h = " ".join(f"{k[:4]}={v}" for k, v in r["hist"].items() if v)
         print(f"{r['clip']:17s} {r['frames']:4d} {r['det']:4d} {r['n_in']:4d} "
               f"{r['pct']:6.0f} {r['n_stable']:4d} {r['pct_stable']:6.0f} "
               f"{r['changes']:4d} {r['presses']:4d} {r['false']:5d} "
-              f"{r['taps']:4d}  {h}")
+              f"{r['taps']:4d} | {r['releases']:3d} {r['stray']:3d} {r['broken']:3d} "
+              f"{r['end_down']:3d}  {h}")
 
     def agg(sel):
         s = [r for r in rows if sel(r["clip"])]
@@ -263,6 +296,10 @@ def main():
                     chg=float(np.mean([r["changes"] for r in s])),
                     false=sum(r["false"] for r in s), taps=sum(r["taps"] for r in s),
                     presses=sum(r["presses"] for r in s),
+                    releases=sum(r["releases"] for r in s),
+                    stray=sum(r["stray"] for r in s),
+                    broken=sum(r["broken"] for r in s),
+                    end_down=sum(r["end_down"] for r in s),
                     lift_gap=sum(r["lift_gaps"] for r in s),
                     lift50=1000 * float(np.median(lifts)) if lifts else float("nan"),
                     lift95=1000 * float(np.percentile(lifts, 95)) if lifts else float("nan"))
@@ -271,6 +308,8 @@ def main():
           f"{'false':>5s} {'taps':>4s} {'presses':>7s} {'lift ms p50/p95':>15s} {'gap':>4s}")
     print("(lift latency is timed only between consecutive detected frames; drops with a "
           "tracking gap in between are counted under gap and excluded)")
+    print("press accounting (old columns: false/taps/presses; new: rel=releases, "
+          "str=stray presses, brk=broken drags, end=press still down at clip end)")
     groups = [("all", lambda c: True)]
     if args.split:
         groups = [("fit (r1+r2)", lambda c: c.endswith(("_r1", "_r2"))),
@@ -283,7 +322,8 @@ def main():
                     else "              -")
             print(f"{label:22s} {a['n']:5d} {a['pct']:6.0f} {a['setpct']:6.0f} "
                   f"{a['chg']:8.1f} {a['false']:5d} {a['taps']:4d} {a['presses']:7d} "
-                  f"{lift:>15s} {a['lift_gap']:4d}")
+                  f"{lift:>15s} {a['lift_gap']:4d} | rel={a['releases']} str={a['stray']} "
+                  f"brk={a['broken']} end={a['end_down']}")
 
     print("\nper gesture (@exp% by rep):")
     for gesture in INTENDED:
