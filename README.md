@@ -67,14 +67,18 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 | four fingers               | 4-finger swipe                         |
 
 Live logging: `--log` writes every frame (timestamps, 2D and world landmarks,
-flags, angles, pinch ratio, palm ratio, engine count, click, contact positions; no
-images) to `~/.local/share/campad/recordings/live_<epoch>.npz`. It flushes every
-10 s and on exit, using the same temp-file/rename, load-back check and partial-file
-rules as the recorders. `--log-events` prints only count changes, presses and
-releases with timestamps.
+flags, angles, pinch ratio, palm ratio, engine count, click, contact positions, and
+the engine constants as metadata; no images) to
+`~/.local/share/campad/recordings/live_<epoch>.npz`. Frames go into preallocated
+numpy buffers. The periodic flush every 10 s runs on a background thread without
+the load-back check, so the camera loop does not wait for the write; the save at
+exit is synchronous and does the load-back check. Saves use the same
+temp-file/rename and partial-file rules as the recorders. `--log-events` prints
+only count changes, presses and releases with timestamps.
 
 ```bash
 .venv/bin/python campad.py --dry-run --log --log-events
+.venv/bin/python analyse_live.py            # newest live_*.npz (offline only)
 ```
 
 ## Hyprland configuration
@@ -127,14 +131,15 @@ The constants live at the top of `campad.py`.
 | `SWIPE_LATCH`, `SWIPE_LATCH_FRAMES`, `SWIPE_MOVE_SPEED` | Off by default. When on, while 3 or more contacts are active and the hand moves faster than the speed, a ±1 count change must persist the latch frames before it is applied. |
 | `INDEX_REQUIRED_TOUCHDOWN`   | On by default. A touch-down from 0 contacts needs the index finger flag ON (or the pinch latch), so ring + pinky flags alone cannot touch down. |
 | `PREFIX_ONLY`                | Off by default. When on, outside a pinch count > 0 only when the ON flags form a contiguous prefix from the index (I, IM, IMR, IMRP); any other pattern holds the previous output. |
+| `TOUCHDOWN_SETTLE`, `TOUCHDOWN_SETTLE_SPEED`, `TOUCHDOWN_SETTLE_S` | Off by default. When on, a touch-down from 0 contacts also needs the hand-centre speed to stay below the speed (ROI units/s, default 0.20) for the settle time (default 0.15 s). |
 | `ONE_EURO`                   | One-euro filter tuning: smooths jitter at rest, stays responsive when moving.    |
 | `CAM_W`, `CAM_H`, `CAM_FPS`  | Requested camera format.                                                        |
 
 ### Option inventory
 
-Every option added during tuning. Default is OFF unless stated. "Adopt" means a
-candidate worth enabling after more data; "keep off" means kept in the code, default
-off, evidence thin; "reject" means the code was removed. Nothing is enabled.
+Every option added during tuning. Default is OFF except `INDEX_REQUIRED_TOUCHDOWN`.
+"Adopt" means a candidate worth enabling after more data; "keep off" means kept in
+the code, default off, evidence thin; "reject" means the code was removed.
 
 | Option (constants) | Default | What it fixes | Evidence (clips / frames) | Status |
 | ------------------ | ------- | ------------- | ------------------------- | ------ |
@@ -143,6 +148,7 @@ off, evidence thin; "reject" means the code was removed. Nothing is enabled.
 | `PREFIX_ONLY` | OFF | any non-prefix flag pattern (e.g. 0001, 0110, 1101) creating or changing a count; holds the previous output instead | same measured result as `INDEX_REQUIRED_TOUCHDOWN` on all clips (0 changed phased frames, both fist windows → 0); no real pose used a non-prefix pattern in MOVE+HOLD (0 frames in all 7 gestures); index flicker OFF during a 3-finger swipe did not appear (0 non-prefix frames in the swipe clips) | keep off |
 | `SWIPE_LATCH`, `SWIPE_LATCH_FRAMES`, `SWIPE_MOVE_SPEED` | OFF / 8 / 0.10 | ±1 count change during a fast 3/4-finger move | swipe3_right_r2 74 → 76%, changed frames 3 → 2; r3 unchanged; all 83.9 → 84.0%; intended 3 → 4 cost +5 frames ≈ 167 ms | keep off |
 | `PINCH_RELEASE_FRAMES`, `PINCH_OTHERS_MIN` | 1 / 1 | threshold chatter: a held pinch spikes to 0.36 for one frame (> `PINCH_OFF` 0.35), the click releases and re-presses | N = 2/3/4 with others ≥ 2 identical on 3 clips: presses 2 → 1, releases → 0, broken drags 3 → 0, scroll2_down_r3 `@intended` 82 → 100%, integrity 47 → 100%, click held to clip end (`end` = 3); guided pinch pose 5 count 99.1%, click 90.7% (off 1.0–1.34 s) unchanged | adopt candidate |
+| `TOUCHDOWN_SETTLE`, `TOUCHDOWN_SETTLE_SPEED`, `TOUCHDOWN_SETTLE_S` | OFF / 0.20 / 0.15 s | touch-down from 0 contacts while the hand is still moving (RAISE, REST); entry starts before MOVE | tuned on the 21 clips: RAISE contact frames 504 → 487 (−17); entry misclassifications 11 → 8 (fixes scroll2_down_r3, spread2_r2, swipe3_right_r1, swipe3_left_r1; breaks swipe3_left_r2); `@intended` 83.9 → 83.3% (swipe3_left_r1 18 → 12); guided new "index" pose touch-down delay 69 → 200 ms, count% 97.2 → 93.4, other guided poses unchanged. X = 0.50 keeps `@intended` and poses, but changes almost nothing (entry mis 11 → 11, RAISE 504 → 502) | keep off |
 | `PINCH_START_FRAMES` (pinch-start dwell) | — | candidate: pinch must hold N frames before it starts | N = 2/3/4/5: no fix; static pinch pose count 99.1% and click 90.7% unchanged | reject (removed) |
 | `PINCH_DOWN_SPEED_MAX` | — | candidate: block pinch start while the hand moves down fast | 0.10 ROI units/s: no effect; 0.05 delays r1 press by 0.07 s | reject (removed) |
 | `PINCH_ARMED`, `PINCH_ARM_WINDOW_S`, `PINCH_ARM_SPEED_MAX` | — | candidate: pinch may start only if index was ON, pinch open and hand slow recently | r3 0 presses; `@intended` 79.8% (worse) | reject (removed) |
@@ -210,7 +216,7 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python calibrate.py --emit ~/.local/share/campad/recordings/campad_dyn_*.npz   # replay into uinput
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
-.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite test_candidates test_live_log
+.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live
 ```
 
 Guided pose keys: `fist`, `index`, `two`, `three`, `four`, `pinch`, `tilt`, `lens`.

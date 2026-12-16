@@ -24,6 +24,7 @@ Usage:
 """
 import argparse
 import glob
+import json
 import math
 import os
 import signal
@@ -92,11 +93,12 @@ def recording_files():
     return [f for f in files if not f.endswith("_partial.npz")]
 
 
-def save_npz(path, partial=False, **arrays):
+def save_npz(path, partial=False, verify=True, **arrays):
     """Write an .npz atomically (temp file + rename), then verify it by loading it back.
 
     A partial save gets `_partial` before the extension, and `partial=True` is
-    stored inside as well. Returns (ok, path_or_error).
+    stored inside as well. Returns (ok, path_or_error). With verify=False the
+    load-back check is skipped (the live logger checks only at exit).
     """
     import numpy as np
     path = os.path.abspath(path)
@@ -107,12 +109,13 @@ def save_npz(path, partial=False, **arrays):
     try:
         ensure_private_dir(os.path.dirname(path))
         np.savez_compressed(tmp, partial=np.bool_(partial), **arrays)
-        with np.load(tmp, allow_pickle=False) as d:
-            for k, v in arrays.items():
-                if k not in d.files:
-                    raise ValueError(f"key {k!r} missing after save")
-                if d[k].shape != np.asarray(v).shape:
-                    raise ValueError(f"{k!r}: shape {d[k].shape} != {np.asarray(v).shape}")
+        if verify:
+            with np.load(tmp, allow_pickle=False) as d:
+                for k, v in arrays.items():
+                    if k not in d.files:
+                        raise ValueError(f"key {k!r} missing after save")
+                    if d[k].shape != np.asarray(v).shape:
+                        raise ValueError(f"{k!r}: shape {d[k].shape} != {np.asarray(v).shape}")
         os.replace(tmp, path)
     except Exception as exc:                      # noqa: BLE001 - reported to the user
         try:
@@ -241,6 +244,11 @@ INDEX_REQUIRED_TOUCHDOWN = True
 # contiguous prefix from the index (1000, 1100, 1110, 1111). Other patterns hold the
 # previous output (no count change, no touch-down).
 PREFIX_ONLY = False
+# TOUCHDOWN_SETTLE: a touch-down from 0 contacts also needs the hand centre to stay
+# slower than TOUCHDOWN_SETTLE_SPEED (ROI units/s) for TOUCHDOWN_SETTLE_S seconds.
+TOUCHDOWN_SETTLE = False
+TOUCHDOWN_SETTLE_SPEED = 0.20
+TOUCHDOWN_SETTLE_S = 0.15
 
 # One-euro filter (smooths jitter at rest, stays responsive when moving fast)
 ONE_EURO = dict(min_cutoff=1.2, beta=6.0)
@@ -513,6 +521,7 @@ class GestureEngine:
         self.hand_speed = 0.0                     # ROI units / s
         self._hand_prev = None                    # (t, u, v) of the hand centre
         self.cur_flags = [False] * 4              # ON flags of the last analysed frame
+        self.slow_since = None                    # t when the hand became slow (settle)
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
@@ -555,6 +564,11 @@ class GestureEngine:
     def _foreshort_ok(self):
         """False when the pinch gate is on and the hand is too foreshortened."""
         return (not FORESHORTEN_GATE) or self.palm_ratio >= FORESHORTEN_MIN
+
+    def _settled(self, t):
+        """True when the settle gate is off or the hand has been slow long enough."""
+        return ((not TOUCHDOWN_SETTLE) or (self.slow_since is not None
+                                           and t - self.slow_since >= TOUCHDOWN_SETTLE_S))
 
     def _hand_motion(self, lm, t):
         """Hand-centre speed (ROI units/s) from the mean of all landmarks."""
@@ -602,6 +616,7 @@ class GestureEngine:
         if lm is None:
             self.lost += 1
             self._hand_prev = None
+            self.slow_since = None
             if self.lost < LOST_FRAMES and self.active:
                 self._remember(t, self.last_out[0])
                 return (*self.last_out, info)             # brief dropout: keep holding
@@ -619,6 +634,11 @@ class GestureEngine:
         self.lost = 0
         ratios, flags, pinch = self._analyse(lm)
         self._hand_motion(lm, t)
+        if self.hand_speed < TOUCHDOWN_SETTLE_SPEED:
+            if self.slow_since is None:
+                self.slow_since = t
+        else:
+            self.slow_since = None
         self.dbg = (ratios, flags, pinch)
         self.cur_flags = list(flags)
         self._update_pinch(ratios, flags, pinch, t)
@@ -653,6 +673,9 @@ class GestureEngine:
             elif (INDEX_REQUIRED_TOUCHDOWN and self.active == 0 and self.cand > 0
                   and not self.pinched and not self.cur_flags[0]):
                 return (*self.last_out, info)             # no index: no touch-down
+            elif (TOUCHDOWN_SETTLE and self.active == 0 and self.cand > 0
+                  and not self._settled(t)):
+                return (*self.last_out, info)             # hand still moving: wait
             else:
                 self._apply_count(self.cand, t)
 
@@ -745,87 +768,170 @@ class GestureEngine:
 
 # ============================== live logging =================================
 class LiveLogger:
-    """Per-frame log of a live session (no images). Flushed every FLUSH_S seconds.
+    """Per-frame log of a live session (no images).
 
-    Same rules as the recorders: temp file + rename, load-back check (save_npz),
-    and a _partial.npz name when the session did not end cleanly.
+    Frames go into preallocated numpy buffers. Periodic flushes run on a
+    background thread without the load-back check, so the camera loop does not
+    wait for the write. The load-back check and the atomic temp+rename happen
+    on every save; the final save at exit runs synchronously with the check
+    (same partial-file rules as the recorders).
     """
 
-    def __init__(self, path, flush_s=10.0, clock=time.monotonic):
+    def __init__(self, path, flush_s=10.0, clock=time.monotonic, background=True):
+        import threading
         import numpy as np
         self._np = np
+        self._threading = threading
         self.path = path
         self.flush_s = flush_s
         self.clock = clock
-        self.rows = []
+        self.background = background
         self.started = float(time.time())
         self.t_start = None
         self.last_flush = None
         self.last_result = None
+        self.n = 0
+        self.cap = 0
+        self.bufs = {}
+        self._grow(256)
+        self._lock = threading.Lock()
+        self._worker = None
+        self.flush_ms = []                       # (frames, ms) of background flushes
+
+    _SHAPES = {"ts": (), "lm": (21, 2), "lmw": (21, 3), "det": (), "flags": (4,),
+               "angles": (4,), "pinch": (), "palm": (), "count": (), "click": (),
+               "contacts": (MAX_CONTACTS, 2)}
+    _DTYPES = {"ts": "float64", "lm": "float32", "lmw": "float32", "det": "bool",
+               "flags": "bool", "angles": "float32", "pinch": "float32",
+               "palm": "float32", "count": "int16", "click": "bool",
+               "contacts": "float32"}
+
+    def _grow(self, need):
+        np = self._np
+        cap = 256
+        while cap < need:
+            cap *= 2
+        old = self.bufs
+        bufs = {}
+        for k, shape in self._SHAPES.items():
+            a = np.empty((cap,) + shape, np.dtype(self._DTYPES[k]))
+            if self.n and old:
+                a[:self.n] = old[k][:self.n]
+            bufs[k] = a
+        self.bufs = bufs
+        self.cap = cap
 
     def add(self, t, lm, lmw, flags, angles, pinch, palm, count, click, contacts):
         np = self._np
         if self.t_start is None:
             self.t_start = t
             self.last_flush = t
+        if self.n >= self.cap:
+            self._grow(self.cap + 1)
+        i = self.n
+        self.n += 1
+        b = self.bufs
+        b["ts"][i] = t - self.t_start
         if lm is None:
-            lm_a = np.full((21, 2), np.nan, np.float32)
-            flags_a = [False] * 4
-            ang_a = [np.nan] * 4
-            pinch_a = palm_a = np.nan
+            b["lm"][i] = np.nan
+            b["det"][i] = False
+            b["flags"][i] = flags
+            b["angles"][i] = angles
+            b["pinch"][i] = np.nan
+            b["palm"][i] = np.nan
         else:
-            lm_a = np.asarray(lm, np.float32).reshape(21, 2)
-            flags_a = [bool(x) for x in flags]
-            ang_a = [float(x) for x in angles]
-            pinch_a = float(pinch)
-            palm_a = float(palm)
+            b["lm"][i] = lm
+            b["det"][i] = True
+            b["flags"][i] = flags
+            b["angles"][i] = angles
+            b["pinch"][i] = pinch
+            b["palm"][i] = palm
         if lmw is None:
-            lmw_a = np.full((21, 3), np.nan, np.float32)
+            b["lmw"][i] = np.nan
         else:
-            lmw_a = np.asarray(lmw, np.float32).reshape(21, 3)
-        c = np.full((MAX_CONTACTS, 2), np.nan, np.float32)
-        for i, (x, y) in enumerate(list(contacts)[:MAX_CONTACTS]):
-            c[i] = (float(x), float(y))
-        self.rows.append((float(t - self.t_start), lm_a, lmw_a, flags_a, ang_a,
-                          pinch_a, palm_a, int(count), bool(click), c))
+            b["lmw"][i] = lmw
+        c = b["contacts"][i]
+        c[:] = np.nan
+        for j, (x, y) in enumerate(list(contacts)[:MAX_CONTACTS]):
+            c[j] = (float(x), float(y))
+        b["count"][i] = int(count)
+        b["click"][i] = bool(click)
 
-    def arrays(self):
-        np = self._np
-        n = len(self.rows)
-        def col(i, dtype, shape):
-            if not n:
-                return np.zeros((0,) + shape, dtype)
-            return np.asarray([r[i] for r in self.rows], dtype)
-        return dict(
-            ts=col(0, np.float64, ()),
-            lm=col(1, np.float32, (21, 2)),
-            lmw=col(2, np.float32, (21, 3)),
-            det=np.asarray([r[1] is not None and not np.all(np.isnan(r[1])) for r in self.rows], bool)
-                if n else np.zeros((0,), bool),
-            flags=col(3, bool, (4,)),
-            angles=col(4, np.float32, (4,)),
-            pinch=col(5, np.float32, ()),
-            palm=col(6, np.float32, ()),
-            count=col(7, np.int16, ()),
-            click=col(8, bool, ()),
-            contacts=col(9, np.float32, (MAX_CONTACTS, 2)),
-        )
+    def arrays(self, n=None, bufs=None):
+        n = self.n if n is None else n
+        b = self.bufs if bufs is None else bufs
+        return {k: b[k][:n] for k in self._SHAPES}
 
-    def flush(self, partial=True):
-        arr = self.arrays()
+    def _write(self, bufs, n, partial, verify):
+        arr = self.arrays(n, bufs)
         arr["started"] = self._np.float64(self.started)
-        ok, info = save_npz(self.path, partial=partial, **arr)
+        arr["constants"] = self._np.array(json.dumps(engine_constants()))
+        return save_npz(self.path, partial=partial, verify=verify, **arr)
+
+    def _wait_worker(self):
+        w = self._worker
+        if w is not None and w.is_alive():
+            w.join()
+
+    def flush(self, partial=True, verify=True):
+        """Synchronous flush (with the load-back check by default)."""
+        self._wait_worker()
+        with self._lock:
+            bufs, n = self.bufs, self.n
+            self._worker = None
+        ok, info = self._write(bufs, n, partial, verify)
         self.last_result = (ok, info)
         self.last_flush = self.clock()
         return self.last_result
 
+    def _bg_flush(self, bufs, n):
+        t0 = time.perf_counter()
+        try:
+            res = self._write(bufs, n, True, False)
+        except Exception as exc:                 # noqa: BLE001 - reported at close
+            res = (False, repr(exc))
+        self.flush_ms.append((n, (time.perf_counter() - t0) * 1000.0))
+        self.last_result = res
+        with self._lock:
+            if self._worker is self._threading.current_thread():
+                self._worker = None
+
     def maybe_flush(self):
-        if self.t_start is not None and self.clock() - self.last_flush >= self.flush_s:
+        """Start a background flush when the interval has passed. Does not wait."""
+        if self.t_start is None or self.clock() - self.last_flush < self.flush_s:
+            return None
+        self.last_flush = self.clock()
+        if not self.background:
             return self.flush(partial=True)
-        return None
+        with self._lock:
+            if self._worker is not None and self._worker.is_alive():
+                return None                      # previous flush still running: skip
+            bufs, n = self.bufs, self.n         # old buffers stay alive in the worker
+            t = self._threading.Thread(target=self._bg_flush, args=(bufs, n), daemon=True)
+            self._worker = t
+            t.start()
+        return ("queued", self.path)
 
     def close(self, ok=True):
-        return self.flush(partial=not ok)
+        """Wait for any background flush, then save once with the load-back check."""
+        return self.flush(partial=not ok, verify=True)
+
+
+def engine_constants():
+    """Tuning constants of this build, for the live-log metadata."""
+    skip = {"MODEL_URL", "MODEL_PATH", "DATA_DIR", "REC_DIR", "SNAP_SUBDIR", "LEGACY_GLOBS"}
+    out = {}
+    for name, val in list(globals().items()):
+        if not name.isupper() or name in skip or name.startswith("_"):
+            continue
+        if isinstance(val, (bool, int, float, str)) or val is None:
+            out[name] = val
+        elif isinstance(val, (tuple, list)) and all(isinstance(x, (int, float, str)) for x in val):
+            out[name] = list(val)
+        elif isinstance(val, dict) and all(
+                isinstance(x, (int, float, str, bool)) or x is None for x in val.values()):
+            out[name] = dict(val)
+    return out
 
 
 def live_log_path():

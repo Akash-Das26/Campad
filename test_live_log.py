@@ -86,7 +86,7 @@ class TestLiveLog(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "live_123_partial.npz")))
         with np.load(path, allow_pickle=False) as d:
             for k in ("ts", "lm", "lmw", "det", "flags", "angles", "pinch", "palm",
-                      "count", "click", "contacts", "started", "partial"):
+                      "count", "click", "contacts", "started", "partial", "constants"):
                 self.assertIn(k, d.files)
             self.assertEqual(len(d["ts"]), 12)
             self.assertFalse(bool(d["partial"]))
@@ -107,6 +107,11 @@ class TestLiveLog(unittest.TestCase):
             self.assertTrue(np.isnan(d["contacts"][0, 0, 0]))
             self.assertAlmostEqual(float(d["pinch"][3]), 0.5)
             self.assertAlmostEqual(float(d["palm"][3]), 1.5)
+            import json
+            cst = json.loads(str(d["constants"]))
+            self.assertEqual(cst["ANGLE_OFF"], campad.ANGLE_OFF)
+            self.assertEqual(cst["TOUCHDOWN_SETTLE"], campad.TOUCHDOWN_SETTLE)
+            self.assertTrue(cst["INDEX_REQUIRED_TOUCHDOWN"])
         txt = out.getvalue()
         self.assertIn("count 0 -> 2", txt)
         self.assertIn("press", txt)
@@ -144,16 +149,53 @@ class TestLiveLog(unittest.TestCase):
         self.assertIsNone(log.maybe_flush())
         now[0] = 10.1
         log.add(10.1, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
-        ok, info = log.maybe_flush()
-        self.assertTrue(ok, info)
+        res = log.maybe_flush()
+        self.assertEqual(res, ("queued", path))
+        log.add(10.2, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
+        log._wait_worker()
         self.assertTrue(os.path.exists(part))
         with np.load(part, allow_pickle=False) as d:
-            self.assertEqual(len(d["ts"]), 3)
+            self.assertTrue(bool(d["partial"]))
+            self.assertEqual(len(d["ts"]), 3, "background flush saves the frame snapshot")
+        self.assertEqual(len(log.flush_ms), 1)
         now[0] = 20.5
         log.add(20.5, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
-        log.maybe_flush()
+        res = log.maybe_flush()
+        self.assertEqual(res, ("queued", path))
+        log._wait_worker()
         with np.load(part, allow_pickle=False) as d:
-            self.assertEqual(len(d["ts"]), 4)
+            self.assertEqual(len(d["ts"]), 5)
+        ok, info = log.close(ok=True)
+        self.assertTrue(ok, info)
+        self.assertTrue(os.path.exists(path))
+        with np.load(path, allow_pickle=False) as d:
+            self.assertEqual(len(d["ts"]), 5)
+            self.assertFalse(bool(d["partial"]))
+
+    def test_background_flush_does_not_wait_for_the_write(self):
+        path = os.path.join(self.tmp.name, "live_8.npz")
+        now = [0.0]
+        log = campad.LiveLogger(path, flush_s=10.0, clock=lambda: now[0])
+        log.add(0.0, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
+        now[0] = 11.0
+        log.add(11.0, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
+        t0 = time.perf_counter()
+        res = log.maybe_flush()
+        dt = time.perf_counter() - t0
+        self.assertEqual(res, ("queued", path))
+        self.assertLess(dt, 0.020, "maybe_flush only starts a thread")
+        log._wait_worker()
+        ok, info = log.close(ok=True)
+        self.assertTrue(ok, info)
+
+    def test_close_saves_with_load_back_check(self):
+        path = os.path.join(self.tmp.name, "live_6.npz")
+        log = campad.LiveLogger(path)
+        log.add(0.0, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
+        ok, info = log.close(ok=True)
+        self.assertTrue(ok, info)
+        self.assertEqual(info, path)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "live_6_save_failed.npz")))
 
     def test_with_hand_landmarks_and_world(self):
         path = os.path.join(self.tmp.name, "live_5.npz")

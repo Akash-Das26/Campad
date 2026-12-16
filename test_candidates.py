@@ -19,7 +19,8 @@ def frame(lm, dy=0.0):
 
 class Base(unittest.TestCase):
     KEYS = ("TOUCHDOWN_GATE", "PINCH_RELEASE_FRAMES", "PINCH_OTHERS_MIN",
-            "SWIPE_LATCH", "INDEX_REQUIRED_TOUCHDOWN", "PREFIX_ONLY")
+            "SWIPE_LATCH", "INDEX_REQUIRED_TOUCHDOWN", "PREFIX_ONLY",
+            "TOUCHDOWN_SETTLE", "TOUCHDOWN_SETTLE_SPEED", "TOUCHDOWN_SETTLE_S")
 
     def setUp(self):
         self._saved = {k: getattr(campad, k) for k in self.KEYS}
@@ -48,6 +49,9 @@ class TestDefaults(Base):
         self.assertEqual(campad.SWIPE_LATCH_FRAMES, 8)
         self.assertTrue(campad.INDEX_REQUIRED_TOUCHDOWN)     # on by default
         self.assertFalse(campad.PREFIX_ONLY)
+        self.assertFalse(campad.TOUCHDOWN_SETTLE)
+        self.assertEqual(campad.TOUCHDOWN_SETTLE_SPEED, 0.20)
+        self.assertEqual(campad.TOUCHDOWN_SETTLE_S, 0.15)
 
 
 class TestTouchdownGate(Base):
@@ -231,6 +235,67 @@ class TestSwipeLatch(Base):
         for k in range(3):
             eng.update(frame(LM), 0.2 + 0.033 * k)      # no motion
         self.assertEqual(eng.active, 4)
+
+
+class TestTouchdownSettle(Base):
+    def _run(self, eng, st, ts, dy=0.0):
+        out = []
+        for k, t in enumerate(ts):
+            st["flags"] = [True, False, False, False]
+            c, _click, _info = eng.update(frame(LM, dy * k), t)
+            out.append(len(c))
+        return out
+
+    def test_off_by_default_does_not_delay_fast_hand(self):
+        ts = [0.1 + 0.033 * k for k in range(6)]
+        eng, st = self.engine([True, False, False, False])
+        # hand moves fast every frame (0.08 image y per 0.033 s)
+        n = self._run(eng, st, ts, dy=0.08)
+        self.assertEqual(n[-1], 1)
+
+    def test_moving_hand_blocks_touchdown(self):
+        campad.TOUCHDOWN_SETTLE = True
+        ts = [0.1 + 0.033 * k for k in range(8)]
+        eng, st = self.engine([True, False, False, False])
+        n = self._run(eng, st, ts, dy=0.08)
+        self.assertEqual(max(n), 0, "hand moves above the speed limit: no touch-down")
+
+    def test_still_hand_touches_down_after_the_settle_time(self):
+        campad.TOUCHDOWN_SETTLE = True
+        ts = [0.1 + 0.03 * k for k in range(8)]      # 0, 30, 60 ... ms
+        eng, st = self.engine([True, False, False, False])
+        n = self._run(eng, st, ts, dy=0.0)
+        # slow from the first frame; settle needs 150 ms; cand needs 3 frames
+        self.assertEqual(n[3], 0)                    # t = 0.19, 90 ms slow
+        self.assertEqual(n[4], 0)                    # t = 0.22, 120 ms slow
+        self.assertEqual(n[5], 1)                    # t = 0.25, 150 ms slow: allowed
+
+    def test_absence_resets_settle(self):
+        campad.TOUCHDOWN_SETTLE = True
+        ts = [0.1 + 0.03 * k for k in range(8)]
+        eng, st = self.engine([True, False, False, False])
+        for k in range(4):                           # hand still in view for 90 ms
+            eng.update(frame(LM), ts[k])
+        eng.update(None, ts[4])                      # hand gone
+        self.assertIsNone(eng.slow_since)
+        n = []
+        for k in range(5, 8):
+            c, _click, _info = eng.update(frame(LM), ts[k])
+            n.append(len(c))
+        self.assertEqual(n, [0, 0, 0])               # only 60 ms slow since return
+
+    def test_non_zero_touchdowns_are_not_delayed(self):
+        campad.TOUCHDOWN_SETTLE = True
+        ts = [0.1 + 0.03 * k for k in range(14)]
+        eng, st = self.engine([True, True, False, False])
+        for k in range(8):                           # still hand: settled at t = 0.25
+            c, _click, _info = eng.update(frame(LM), ts[k])
+        self.assertEqual(len(c), 2)
+        # grow from 2 to 3 while the hand moves fast: no settle check
+        for k in range(8, 14):
+            st["flags"] = [True, True, True, False]
+            c, _click, _info = eng.update(frame(LM, 0.08 * k), ts[k])
+        self.assertEqual(len(c), 3)
 
 
 if __name__ == "__main__":
