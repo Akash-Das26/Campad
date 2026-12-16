@@ -111,6 +111,12 @@ The constants live at the top of `campad.py`.
 | `PINCH_HOLD_S`               | Freezes the pointer briefly around a pinch so a click does not drift.           |
 | `PINCH_QUIET_S`              | The pad must sit at ≤ 1 contact this long before a pinch may start.             |
 | `FORESHORTEN_GATE`, `FORESHORTEN_MIN` | Off by default. When on, a pinch may not start while 2D palm length ÷ palm width is below the minimum (blocks a strongly tilted hand). |
+| `TOUCHDOWN_GATE`, `TOUCHDOWN_RATIO_MIN` | Off by default. When on, no touch-down from 0 contacts, and no pinch start, while 2D palm length ÷ width is below the minimum (hand edge-on). It also blocks pointing at the lens. |
+| `PINCH_RELEASE_FRAMES`, `PINCH_OTHERS_MIN` | Release persistence. Default 1 / 1 = release at once when pinch > `PINCH_OFF` or any other finger is ON. With N and 2, a release needs N release frames in a row and 2 other fingers ON. |
+| `PINCH_START_FRAMES` | Frames the pinch start condition must hold (default 2). |
+| `PINCH_DOWN_SPEED_MAX` | Off by default (`None`). When set, a pinch may not start while the hand moves down faster than this (ROI units/s). |
+| `PINCH_ARMED`, `PINCH_ARM_WINDOW_S`, `PINCH_ARM_SPEED_MAX` | Off by default. When on, a pinch may only start if the index was ON, the pinch was open and the hand was slow within the last window. |
+| `SWIPE_LATCH`, `SWIPE_LATCH_FRAMES`, `SWIPE_MOVE_SPEED` | Off by default. When on, while 3 or more contacts are active and the hand moves faster than the speed, a ±1 count change must persist the latch frames before it is applied. |
 | `ONE_EURO`                   | One-euro filter tuning: smooths jitter at rest, stays responsive when moving.    |
 | `CAM_W`, `CAM_H`, `CAM_FPS`  | Requested camera format.                                                        |
 
@@ -172,10 +178,12 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python calibrate.py --seconds 3 --preview   # record the static poses
 .venv/bin/python calibrate.py --replay                # per-pose accuracy table
 .venv/bin/python calibrate.py --phased --preview      # phased dynamic clips (press r to redo a rep)
+.venv/bin/python calibrate.py --phased --only scroll2_down   # only the listed gestures (comma list)
 .venv/bin/python calibrate.py --dynamic --preview     # old flat gesture clips (3 reps each)
 .venv/bin/python calibrate.py --emit ~/.local/share/campad/recordings/campad_dyn_*.npz   # replay into uinput
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
+.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite test_candidates
 ```
 
 Guided pose keys: `fist`, `index`, `two`, `three`, `four`, `pinch`, `tilt`, `lens`.
@@ -183,7 +191,27 @@ Each phased rep is REST (1 s) -> RAISE (1 s) -> MOVE (1.2 s) -> HOLD (0.5 s) -> 
 (1 s), with the phase saved next to every timestamp; `eval_offline.py` scores only
 the MOVE and HOLD phases. Every rep is recorded (nothing is auto-rejected); press
 `r` during or right after a rep to record it again. The recorder never creates a
-virtual touchpad.
+virtual touchpad. A recording never overwrites an existing clip: the phased
+recorder writes the whole set into a new `set_<YYYYmmdd_HHMMSS>` folder under the
+recordings folder when a target clip already exists (the other recorders add a
+`_2`, `_3` … suffix). `--phased --only <gesture,...>` records only the listed
+gestures of the phased set.
+
+`eval_offline.py` press accounting per clip: `prs` = presses, `fals` = old false
+presses (presses in a non-pinch clip), `tap` = tap-like contacts, `rel` = releases,
+`str` = stray presses (any press in a non-pinch clip; in a pinch clip any press
+after the first release), `brk` = broken drags (release then re-press within 1 s
+while the hand stays tracked), `end` = press still down on the last frame. A recording never overwrites an existing clip: the phased
+recorder writes the whole set into a new `set_<YYYYmmdd_HHMMSS>` folder under the
+recordings folder when a target clip already exists (the other recorders add a
+`_2`, `_3` … suffix). `--phased --only <gesture,...>` records only the listed
+gestures of the phased set.
+
+`eval_offline.py` press accounting per clip: `prs` = presses, `fals` = old false
+presses (presses in a non-pinch clip), `tap` = tap-like contacts, `rel` = releases,
+`str` = stray presses (any press in a non-pinch clip; in a pinch clip any press
+after the first release), `brk` = broken drags (release then re-press within 1 s
+while the hand stays tracked), `end` = press still down on the last frame.
 
 Captures are written to `~/.local/share/campad/recordings/` as `.npz` (landmarks
 plus per-frame timestamps) and are never committed; set `CAMPAD_DATA_DIR` to use
