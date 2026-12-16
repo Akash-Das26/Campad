@@ -1,0 +1,142 @@
+"""End-to-end smoke test for main() with a fake camera and landmarker."""
+import contextlib
+import io
+import os
+import signal
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import campad
+
+
+class FakeCap:
+    """Fake camera. Signals 'action' (signal number or 'raise') after `at` frames."""
+
+    def __init__(self, action=None, at=0):
+        self.action = action
+        self.at = at
+        self.n = 0
+        self.released = False
+
+    def set(self, *a, **k):
+        return True
+
+    def isOpened(self):
+        return True
+
+    def read(self):
+        self.n += 1
+        if self.action is not None and self.n >= self.at:
+            act, self.action = self.action, None
+            if act == "raise":
+                raise KeyboardInterrupt
+            os.kill(os.getpid(), act)
+        return True, np.zeros((480, 640, 3), np.uint8)
+
+    def release(self):
+        self.released = True
+
+
+class FakeLandmarker:
+    closed = False
+
+    def detect_for_video(self, img, ts):
+        return types.SimpleNamespace(hand_landmarks=[], hand_world_landmarks=[],
+                                     handedness=[])
+
+    def close(self):
+        self.closed = True
+
+
+class FakePad:
+    closed = False
+
+    def __init__(self):
+        self.closed = False
+
+    def update(self, contacts, click=False):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+class TestMainSmoke(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._rec = campad.REC_DIR
+        campad.REC_DIR = self.tmp.name
+        self.addCleanup(lambda: setattr(campad, "REC_DIR", self._rec))
+
+    def _run(self, argv, cap, kmi=None, clean_exit=True, name="live"):
+        pad = FakePad()
+        lm = FakeLandmarker()
+        self._cap = cap
+        self._pad = pad
+        self._lm = lm
+        real_loop = campad.run_loop
+
+        def loop(*a, **kw):
+            kw.setdefault("max_frames", 300)
+            if kmi:
+                kw["clock"] = kmi
+            return real_loop(*a, **kw)
+
+        out = io.StringIO()
+        with mock.patch.object(campad, "ensure_model", lambda: None), \
+             mock.patch.object(campad, "VirtualTouchpad", lambda: pad), \
+             mock.patch.object(campad, "DryPad", lambda: pad), \
+             mock.patch.object(campad.cv2, "VideoCapture", lambda *a, **k: cap), \
+             mock.patch.object(campad.vision.HandLandmarker, "create_from_options",
+                               lambda *a, **k: lm), \
+             mock.patch.object(campad.cv2, "destroyAllWindows", lambda: None), \
+             mock.patch.object(campad, "run_loop", loop), \
+             mock.patch.object(sys, "argv", ["campad.py"] + argv), \
+             contextlib.redirect_stdout(out):
+            if clean_exit:
+                campad.main()
+            else:
+                with self.assertRaises(KeyboardInterrupt):
+                    campad.main()
+        text = out.getvalue()
+        self.assertIn("log saved:", text)
+        self.assertNotIn("Traceback", text)
+        self.assertTrue(cap.released, "camera not released")
+        self.assertTrue(lm.closed, "landmarker not closed")
+        self.assertTrue(pad.closed, "pad not closed")
+        files = [f for f in os.listdir(self.tmp.name) if f.startswith("live_")]
+        self.assertEqual(len(files), 1, files)
+        path = os.path.join(self.tmp.name, files[0])
+        if clean_exit:
+            self.assertFalse(files[0].endswith("_partial.npz"), files[0])
+        data = np.load(path, allow_pickle=False)
+        self.assertIn("ts", data)
+        self.assertGreater(len(data["ts"]), 0)
+        self.assertIn("constants", data)
+        return path
+
+    def test_normal_end(self):
+        self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True)
+
+    def test_sigterm(self):
+        self._run(["--dry-run", "--log"],
+                  FakeCap(action=signal.SIGTERM, at=100), clean_exit=True)
+
+    def test_sigint(self):
+        self._run(["--dry-run", "--log"],
+                  FakeCap(action=signal.SIGINT, at=100), clean_exit=True)
+
+    def test_keyboard_interrupt_is_partial_and_cleans_up(self):
+        self._run(["--dry-run", "--log"],
+                  FakeCap(action="raise", at=100), clean_exit=False)
+
+
+if __name__ == "__main__":
+    unittest.main()

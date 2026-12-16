@@ -1349,21 +1349,37 @@ def main():
         print(f"log -> {log.path}")
     print("campad running. Ctrl-C to quit.")
     clean = False
+    log_result = None
     try:
         run_loop(cap, landmarker, pad, preview=args.preview, log=log,
                  log_events=args.log_events, should_run=lambda: running)
         clean = True
     finally:
+        # Always release every resource, even when one close() raises.
+        errs = []
+        for name, fn in (("pad", pad.close), ("landmarker", landmarker.close),
+                         ("camera", cap.release), ("windows", cv2.destroyAllWindows)):
+            try:
+                fn()
+            except Exception as exc:             # noqa: BLE001
+                errs.append((name, exc))
         if log is not None:
-            ok, info = log.close(ok=clean)
-            if ok:
-                print(f"log saved: {info} ({len(log.rows)} frames)")
-            else:
-                print(f"log save FAILED: {info}")
-        pad.close()
-        landmarker.close()
-        cap.release()
-        cv2.destroyAllWindows()
+            try:
+                log_result = log.close(ok=clean)
+            except Exception as exc:             # noqa: BLE001
+                log_result = (False, repr(exc))
+        # Summary printing runs after cleanup; it can never skip cleanup.
+        try:
+            if log is not None:
+                ok, info = log_result
+                if ok:
+                    print(f"log saved: {info} ({log.n} frames)")
+                else:
+                    print(f"log save FAILED: {info}")
+            for name, exc in errs:
+                print(f"cleanup {name} FAILED: {exc}")
+        except Exception as exc:                 # noqa: BLE001
+            print(f"summary print FAILED: {exc}")
 
 
 if __name__ == "__main__":
