@@ -234,8 +234,9 @@ SWIPE_LATCH_FRAMES = 8
 SWIPE_MOVE_SPEED = 0.10        # ROI units/s above which the hand counts as moving
 # Index-only hand patterns: the hand language uses I, IM, IMR, IMRP and the pinch.
 # INDEX_REQUIRED_TOUCHDOWN: no touch-down from 0 contacts unless the index flag is ON
-# (or the pinch latch is on).
-INDEX_REQUIRED_TOUCHDOWN = False
+# (or the pinch latch is on). On by default: the two fist stretches touched down with
+# ring + pinky flags only (0011, 0001) and the index flag OFF.
+INDEX_REQUIRED_TOUCHDOWN = True
 # PREFIX_ONLY: outside a pinch, a count > 0 is only accepted when the ON flags are a
 # contiguous prefix from the index (1000, 1100, 1110, 1111). Other patterns hold the
 # previous output (no count change, no touch-down).

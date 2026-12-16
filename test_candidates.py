@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Unit tests for the candidate fixes (all default OFF). Offline, synthetic.
+"""Unit tests for the candidate fixes. Offline, synthetic.
+
+All candidates are OFF by default except INDEX_REQUIRED_TOUCHDOWN.
 
     .venv/bin/python -m unittest test_candidates -v
 """
@@ -38,13 +40,13 @@ class Base(unittest.TestCase):
 
 
 class TestDefaults(Base):
-    def test_all_candidates_are_off(self):
+    def test_candidate_defaults(self):
         self.assertFalse(campad.TOUCHDOWN_GATE)
         self.assertEqual(campad.PINCH_RELEASE_FRAMES, 1)
         self.assertEqual(campad.PINCH_OTHERS_MIN, 1)
         self.assertFalse(campad.SWIPE_LATCH)
         self.assertEqual(campad.SWIPE_LATCH_FRAMES, 8)
-        self.assertFalse(campad.INDEX_REQUIRED_TOUCHDOWN)
+        self.assertTrue(campad.INDEX_REQUIRED_TOUCHDOWN)     # on by default
         self.assertFalse(campad.PREFIX_ONLY)
 
 
@@ -131,10 +133,11 @@ class TestPinchReleasePersistence(Base):
 
 class TestIndexPatterns(Base):
     def test_index_required_touchdown(self):
+        campad.INDEX_REQUIRED_TOUCHDOWN = False                 # old rule, for comparison
         eng, st = self.engine([False, False, True, True])        # 0011: ring + pinky
         for k in range(5):
             c, _click, _info = eng.update(frame(LM), 0.1 + 0.033 * k)
-        self.assertEqual(len(c), 2, "default: 0011 touches down (2 contacts)")
+        self.assertEqual(len(c), 2, "old rule: 0011 touches down (2 contacts)")
         campad.INDEX_REQUIRED_TOUCHDOWN = True
         eng, st = self.engine([False, False, True, True])
         for k in range(6):
