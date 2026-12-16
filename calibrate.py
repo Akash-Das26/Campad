@@ -85,6 +85,27 @@ def make_landmarker():
         min_tracking_confidence=0.5))
 
 
+def unique_path(path):
+    """Never overwrite a recording: return path, or path_2, path_3 ... if it exists."""
+    if not os.path.exists(path):
+        return path
+    stem, ext = os.path.splitext(path)
+    k = 2
+    while os.path.exists(f"{stem}_{k}{ext}") or os.path.exists(f"{stem}_{k}_partial{ext}"):
+        k += 1
+    return f"{stem}_{k}{ext}"
+
+
+def new_set_dir(base_dir):
+    """A fresh set folder under base_dir: set_<YYYYmmdd_HHMMSS>[_k] (mode 700)."""
+    base = os.path.join(os.path.abspath(base_dir), time.strftime("set_%Y%m%d_%H%M%S"))
+    path, k = base, 1
+    while os.path.exists(path):
+        path = f"{base}_{k}"
+        k += 1
+    return campad.ensure_private_dir(path)
+
+
 def _overlay(frame, pose, label, recording, remaining, hand, total):
     img = frame.copy()
     h, w = img.shape[:2]
@@ -108,6 +129,10 @@ def record(cap, landmarker, pose, label, seconds, out_path, preview=False, count
            extra=None):
     """Record one clip. Saves partial data on Esc, Ctrl-C or an exception."""
     out_path = os.path.abspath(out_path)
+    fresh = unique_path(out_path)
+    if fresh != out_path:
+        print(f"    clip exists, not overwriting -> {fresh}", flush=True)
+        out_path = fresh
     rec_dir = os.path.dirname(out_path)
     campad.ensure_private_dir(rec_dir)
     snap_dir = os.path.join(rec_dir, campad.SNAP_SUBDIR)
@@ -351,14 +376,15 @@ def record_phased(cap, landmarker, gesture, title, want, raise_hint, move_hint, 
     """Record one phased rep. Returns True when saved, False when redone with 'r'."""
     out_dir = os.path.abspath(out_dir)
     campad.ensure_private_dir(out_dir)
+    # never overwrite an existing clip: move this rep into a new set folder
+    if glob.glob(os.path.join(out_dir, f"campad_dyn_{gesture}_r{rep}*.npz")):
+        new_dir = new_set_dir(out_dir)
+        print(f"    clip exists, not overwriting: new set folder -> {new_dir}", flush=True)
+        out_dir = new_dir
     out_path = os.path.join(out_dir, f"campad_dyn_{gesture}_r{rep}.npz")
     snap_dir = os.path.join(out_dir, campad.SNAP_SUBDIR)
     snap_prefix = f"dyn_{gesture}_r{rep}_"
     sheet_path = os.path.join(snap_dir, f"sheet_dyn_{gesture}_r{rep}.png")
-    for old in glob.glob(os.path.join(snap_dir, snap_prefix + "*.png")):
-        os.remove(old)
-    if os.path.exists(sheet_path):
-        os.remove(sheet_path)
     print(f"\n>>> {gesture} rep {rep}/{reps}: {title}", flush=True)
     print(f"    -> {out_path}", flush=True)
     ts, lms, lms3, det, phase_ix = [], [], [], [], []
@@ -474,10 +500,32 @@ def record_phased(cap, landmarker, gesture, title, want, raise_hint, move_hint, 
     return True
 
 
+def phased_todo(only=None):
+    """The phased gestures to record: all, or the comma-separated keys in `only`."""
+    if not only:
+        return list(PHASED)
+    keys = [k.strip() for k in (only.split(",") if isinstance(only, str) else only) if k.strip()]
+    valid = [g[0] for g in PHASED]
+    unknown = [k for k in keys if k not in valid]
+    if unknown:
+        raise SystemExit(f"unknown gesture(s): {', '.join(unknown)}; valid: {', '.join(valid)}")
+    return [t for t in PHASED if t[0] in keys]
+
+
 def record_phased_all(args):
     """Record every phased gesture, args.reps kept reps each ('r' redoes a rep)."""
+    todo = phased_todo(getattr(args, "only", None))
     out_dir = os.path.abspath(args.out)
     campad.ensure_private_dir(out_dir)
+    # never overwrite: if any target clip already exists, write the whole set
+    # into a new set folder
+    taken = [f"campad_dyn_{g}_r{r}" for g, *_ in todo for r in range(1, args.reps + 1)
+             if glob.glob(os.path.join(out_dir, f"campad_dyn_{g}_r{r}*.npz"))]
+    if taken:
+        new_dir = new_set_dir(out_dir)
+        print(f"Existing clips in {out_dir} ({len(taken)}); not overwriting: "
+              f"new set folder -> {new_dir}")
+        out_dir = new_dir
     snap_dir = campad.snapshots_dir(out_dir)
     print(f"Recordings folder: {out_dir}")
     print(f"Snapshots (delete after analysis): {snap_dir}")
@@ -486,7 +534,7 @@ def record_phased_all(args):
     campad.ensure_model()
     cap, landmarker = make_camera(), make_landmarker()
     try:
-        for gesture, title, want, raise_hint, move_hint in PHASED:
+        for gesture, title, want, raise_hint, move_hint in todo:
             rep = 1
             while rep <= args.reps:
                 ok = record_phased(cap, landmarker, gesture, title, want, raise_hint,
@@ -546,6 +594,9 @@ def main():
     ap.add_argument("--phased", action="store_true",
                     help="record the phased dynamic gestures (REST/RAISE/MOVE/HOLD/LOWER); "
                          "press r after a rep to redo it")
+    ap.add_argument("--only", default="",
+                    help="with --phased: comma-separated gesture keys to record ("
+                         + ", ".join(g[0] for g in PHASED) + ")")
     ap.add_argument("--emit", nargs="+", metavar="NPZ",
                     help="replay recordings through a real VirtualTouchpad")
     args = ap.parse_args()
