@@ -255,6 +255,13 @@ TOUCHDOWN_SETTLE_S = 0.15
 # this many contacts. 1 = all touch-downs (default). 3 = only 3/4-finger swipes,
 # so pointer (1) and 2-finger scroll touch-downs are not delayed.
 SETTLE_MIN_CONTACTS = 1
+# OUTLIER_REJECT: hold the previous contact position for one frame when the
+# contact centroid jumps more than OUTLIER_REJECT_MM while the previous hand
+# speed was below OUTLIER_REJECT_SPEED (ROI units/s). Off by default. Tuned on
+# thin data: one 178.7 s live session.
+OUTLIER_REJECT = False
+OUTLIER_REJECT_MM = 2.0
+OUTLIER_REJECT_SPEED = 0.05
 
 # One-euro filter (smooths jitter at rest, stays responsive when moving fast)
 ONE_EURO = dict(min_cutoff=1.2, beta=6.0)
@@ -340,6 +347,27 @@ def bend(a, b, c):
         return 180.0
     return math.degrees(math.acos(clamp(
         (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2), -1.0, 1.0)))
+
+
+def reject_outlier_contacts(contacts, prev_contacts, speed, was_held):
+    """Hold the previous position for one frame on a sudden contact jump.
+
+    Returns (contacts_to_emit, held_this_frame). At most one held frame in a
+    row; only when the count matches and the previous hand speed was small.
+    """
+    if (not OUTLIER_REJECT) or was_held or not contacts or not prev_contacts:
+        return contacts, False
+    if len(contacts) != len(prev_contacts):
+        return contacts, False
+    if speed is None or speed >= OUTLIER_REJECT_SPEED:
+        return contacts, False
+    n = float(len(contacts))
+    cx = sum(c[0] for c in contacts) / n - sum(c[0] for c in prev_contacts) / n
+    cy = sum(c[1] for c in contacts) / n - sum(c[1] for c in prev_contacts) / n
+    jump_mm = math.hypot(cx, cy) / float(PAD_RES)
+    if jump_mm > OUTLIER_REJECT_MM:
+        return list(prev_contacts), True
+    return contacts, False
 
 
 def in_roi(lm):
@@ -957,6 +985,7 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
     """The per-frame loop of the live tool. Returns the GestureEngine."""
     t0, last_ts, last_n, last_click = clock(), -1, 0, False
     fps, last_t, rel0, frames = 0.0, t0, None, 0
+    prev_contacts, held_last = [], False
     while (should_run() if should_run else True):
         if max_frames is not None and frames >= max_frames:
             break
@@ -988,6 +1017,10 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
         contacts, click, info = engine.update(lm, now)
         if len(contacts) > max_contacts:
             contacts = contacts[:max_contacts]           # cap emitted contacts
+        if OUTLIER_REJECT:
+            contacts, held_last = reject_outlier_contacts(
+                contacts, prev_contacts, engine.hand_speed, held_last)
+        prev_contacts = [tuple(c) for c in contacts]
         pad.update(contacts, click)
 
         if log is not None:

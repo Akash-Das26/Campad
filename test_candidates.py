@@ -21,7 +21,8 @@ class Base(unittest.TestCase):
     KEYS = ("TOUCHDOWN_GATE", "PINCH_RELEASE_FRAMES", "PINCH_OTHERS_MIN",
             "SWIPE_LATCH", "INDEX_REQUIRED_TOUCHDOWN", "PREFIX_ONLY",
             "TOUCHDOWN_SETTLE", "TOUCHDOWN_SETTLE_SPEED", "TOUCHDOWN_SETTLE_S",
-            "SETTLE_MIN_CONTACTS")
+            "SETTLE_MIN_CONTACTS", "OUTLIER_REJECT", "OUTLIER_REJECT_MM",
+            "OUTLIER_REJECT_SPEED")
 
     def setUp(self):
         self._saved = {k: getattr(campad, k) for k in self.KEYS}
@@ -54,6 +55,9 @@ class TestDefaults(Base):
         self.assertEqual(campad.TOUCHDOWN_SETTLE_SPEED, 0.20)
         self.assertEqual(campad.TOUCHDOWN_SETTLE_S, 0.15)
         self.assertEqual(campad.SETTLE_MIN_CONTACTS, 1)
+        self.assertFalse(campad.OUTLIER_REJECT)
+        self.assertEqual(campad.OUTLIER_REJECT_MM, 2.0)
+        self.assertEqual(campad.OUTLIER_REJECT_SPEED, 0.05)
 
 
 class TestTouchdownGate(Base):
@@ -320,6 +324,34 @@ class TestTouchdownSettle(Base):
             n = [len(eng.update(frame(LM, 0.08 * k), t)[0])
                  for k, t in enumerate(ts)]
             self.assertEqual(max(n), 0, f"flags {flags}")
+
+
+class TestOutlierReject(Base):
+    def test_holds_previous_position_for_one_frame(self):
+        campad.OUTLIER_REJECT = True
+        prev = [(100.0, 100.0)]
+        jump = [(100.0 + 3.0 * campad.PAD_RES, 100.0)]      # 3 mm jump
+        got, held = campad.reject_outlier_contacts(jump, prev, 0.01, False)
+        self.assertTrue(held)
+        self.assertEqual(got, prev)
+        # next frame is accepted even when the new position persists
+        got, held = campad.reject_outlier_contacts(jump, prev, 0.01, True)
+        self.assertFalse(held)
+        self.assertEqual(got, jump)
+        # fast hand motion: not rejected
+        got, held = campad.reject_outlier_contacts(jump, prev, 0.50, False)
+        self.assertFalse(held)
+        self.assertEqual(got, jump)
+        # small step: not rejected
+        small = [(100.0 + 0.5 * campad.PAD_RES, 100.0)]
+        got, held = campad.reject_outlier_contacts(small, prev, 0.01, False)
+        self.assertFalse(held)
+        self.assertEqual(got, small)
+        # default OFF: untouched
+        campad.OUTLIER_REJECT = False
+        got, held = campad.reject_outlier_contacts(jump, prev, 0.01, False)
+        self.assertFalse(held)
+        self.assertEqual(got, jump)
 
 
 if __name__ == "__main__":

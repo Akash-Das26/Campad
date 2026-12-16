@@ -1,0 +1,96 @@
+"""Offline tests for trial_cues.py using a fake clock (no waiting)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import trial_cues
+
+
+class TestTrialCues(unittest.TestCase):
+    def test_script_a_plan(self):
+        cues = trial_cues.script_a()
+        types = [c["type"] for c in cues]
+        self.assertEqual(types[0], "OUT")
+        self.assertEqual(types[-1], "OUT")
+        self.assertEqual(types.count("ENTER"), 3)
+        self.assertEqual(types.count("HOLD STILL"), 2)
+        self.assertEqual(types.count("POINTER"), 1)
+        self.assertEqual(types.count("CLUTCH"), 3)
+        self.assertEqual(types.count("CLICK"), 3)
+        self.assertEqual(types.count("DOUBLE-CLICK"), 2)
+        self.assertEqual(types.count("DRAG"), 3)
+        self.assertEqual(types.count("SCROLL"), 6)
+        self.assertEqual(sum(1 for c in cues if c["type"] == "SCROLL"
+                             and c["expect"]["direction"] == "up"), 3)
+        self.assertEqual(sum(1 for c in cues if c["type"] == "SCROLL"
+                             and c["expect"]["direction"] == "down"), 3)
+        drag = next(c for c in cues if c["type"] == "DRAG")
+        self.assertTrue(any("HOLD" in p["text"] for p in drag["phases"]))
+        self.assertEqual(sum(p["duration"] for p in drag["phases"]), drag["duration"])
+
+    def test_script_b_defaults_and_flags(self):
+        base = trial_cues.script_b()
+        types = [c["type"] for c in base]
+        self.assertEqual(types[0], "OUT")
+        self.assertEqual(types[-1], "OUT")
+        self.assertEqual(types.count("ENTER"), 6)
+        self.assertEqual(types.count("SWIPE3"), 6)
+        self.assertEqual(types.count("SWIPE4"), 0)
+        self.assertFalse(any(c["expect"].get("swipe") in ("up", "down") for c in base))
+        self.assertEqual(types.count("HOLD STILL"), 1)
+        self.assertEqual(base[-1]["duration"], 10)
+        with4 = trial_cues.script_b(with_4finger=True)
+        self.assertEqual([c["type"] for c in with4].count("SWIPE4"), 6)
+        withv = trial_cues.script_b(with_vertical=True)
+        self.assertEqual(sum(1 for c in withv if c["type"] == "SWIPE3"
+                             and c["expect"].get("swipe") in ("up", "down")), 6)
+
+    def test_fake_clock_run_writes_contiguous_json(self):
+        cues = trial_cues.script_a()
+        state = {"t": 1000.0}
+
+        def clock():
+            return state["t"]
+
+        def sleep(dt):
+            state["t"] += dt
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cues_test.json")
+            data, out = trial_cues.run_plan(cues, out_path=path, clock=clock,
+                                            sleep=sleep, notify=seen.append,
+                                            printer=lambda _t: None)
+            self.assertEqual(out, path)
+            with open(path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            self.assertEqual(len(loaded["cues"]), len(cues))
+            self.assertEqual(loaded["started"], 1000.0)
+            prev_end = 1000.0
+            for c, src in zip(loaded["cues"], cues):
+                self.assertAlmostEqual(c["start"], prev_end)
+                self.assertAlmostEqual(c["end"] - c["start"], src["duration"])
+                self.assertEqual(c["type"], src["type"])
+                self.assertEqual(c["expect"], src["expect"])
+                self.assertEqual(len(c["phases"]), len(src["phases"]))
+                prev_end = c["end"]
+            self.assertAlmostEqual(loaded["finished"], prev_end)
+            self.assertEqual(len(seen), sum(len(c["phases"]) for c in cues))
+
+    def test_cli_fake_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cues_cli.json")
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
+                os.path.abspath(__file__)), "trial_cues.py"), "--script", "B",
+                "--fake-clock", "--out", path], capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("fake-clock run saved", out.stdout)
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            self.assertEqual(len(data["cues"]), len(trial_cues.script_b()))
+
+
+if __name__ == "__main__":
+    unittest.main()

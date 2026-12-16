@@ -20,7 +20,8 @@ Definitions (identical for every run so before/after is comparable):
   tap-like contact   contact sequence shorter than 180 ms, travel < 1.5 mm, no press.
   stray press        non-pinch clip: any press. Pinch clip: any press after the first
                      release (the intended release).
-  broken drag        release then re-press within 1 s while the hand stays tracked
+  re-press within 1 s (double click or broken drag)
+                     release then re-press within 1 s while the hand stays tracked
                      (no dropout of LOST_FRAMES or more between them).
   end down           the click is still pressed on the last detected frame.
 """
@@ -217,7 +218,8 @@ def analyse(name, rec, intended):
         stray = sum(1 for tp in presses if first_release is not None and tp > first_release)
     else:
         stray = len(presses)
-    # broken drag: release then re-press within 1 s while the hand stays tracked
+    # re-press within 1 s (double click or broken drag): release then re-press
+    # within 1 s while the hand stays tracked
     broken = 0
     for k in range(1, len(ev)):
         if ev[k - 1][1] == "release" and ev[k][1] == "press" and ev[k][0] - ev[k - 1][0] <= 1.0:
@@ -318,7 +320,8 @@ def main():
     print("(lift latency is timed only between consecutive detected frames; drops with a "
           "tracking gap in between are counted under gap and excluded)")
     print("press accounting (old columns: false/taps/presses; new: rel=releases, "
-          "str=stray presses, brk=broken drags, end=press still down at clip end)")
+          "str=stray presses, brk=re-press within 1 s (double click or broken drag), "
+          "end=press still down at clip end)")
     groups = [("all", lambda c: True)]
     if args.split:
         groups = [("fit (r1+r2)", lambda c: c.endswith(("_r1", "_r2"))),

@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Scripted live-trial cue tool for Campad.
+
+Prints each cue large in the terminal, sends a short notification with
+notify-send when available, and writes wall-clock cue start/end times to
+~/.local/share/campad/recordings/cues_<epoch>.json.
+
+    .venv/bin/python trial_cues.py --script A
+    .venv/bin/python trial_cues.py --script B --with-4finger --with-vertical
+    .venv/bin/python trial_cues.py --fake-clock --script A   # offline test
+
+Offline only: it never opens the camera or the touchpad.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+DEFAULT_DIR = os.path.join(os.path.expanduser("~/.local/share/campad"), "recordings")
+
+
+def cue(cid, ctype, text, duration, expect=None, phases=None):
+    return dict(cue_id=cid, type=ctype, text=text, duration=float(duration),
+                expect=dict(expect or {}),
+                phases=[dict(text=t, duration=float(d)) for t, d in (phases or [(text, duration)])])
+
+
+def script_a():
+    out = []
+    n = [0]
+
+    def add(ctype, text, duration, expect=None, phases=None):
+        n[0] += 1
+        out.append(cue(n[0], ctype, text, duration, expect, phases))
+    add("OUT", "OUT: hand down and out of view", 6)
+    for k in range(3):
+        add("ENTER", "ENTER natural: index up, hold 3 s, lower out", 8, {"contacts": 1},
+            [("ENTER: RAISE INDEX - HOLD 3 s", 3), ("LOWER OUT", 5)])
+    for k in range(2):
+        add("HOLD STILL", "HOLD STILL: index up, do not move", 8, {"contacts": 1, "jitter": True})
+    add("POINTER", "POINTER: slow square, index up", 8, {"contacts": 1})
+    for k in range(3):
+        add("CLUTCH", "CLUTCH: fist -> index -> move -> fist -> reposition", 10, {"contacts": 1},
+            [("FIST (clutch)", 2), ("INDEX UP - MOVE SLOWLY", 5), ("FIST - REPOSITION", 3)])
+    for k in range(3):
+        add("CLICK", "CLICK once: pinch, then open the pinch fully", 3,
+            {"presses": 1, "releases": 1})
+    for k in range(2):
+        add("DOUBLE-CLICK", "DOUBLE-CLICK: pinch, open, pinch, open", 3,
+            {"presses": 2, "releases": 2})
+    for k in range(3):
+        add("DRAG", "DRAG right: pinch, drag right, OPEN PINCH in HOLD, lower", 8,
+            {"presses": 1, "releases": 1, "release_in_hold": True},
+            [("PINCH + DRAG RIGHT (a third of the box)", 3),
+             ("HOLD: OPEN THE PINCH FULLY", 2), ("LOWER OUT", 3)])
+    for k in range(3):
+        add("SCROLL", "SCROLL: 2 fingers UP", 4,
+            {"contacts": 2, "libinput": "scroll", "direction": "up"})
+    for k in range(3):
+        add("SCROLL", "SCROLL: 2 fingers DOWN", 4,
+            {"contacts": 2, "libinput": "scroll", "direction": "down"})
+    add("OUT", "OUT: hand down and out of view", 6)
+    return out
+
+
+def script_b(with_4finger=False, with_vertical=False):
+    out = []
+    n = [0]
+
+    def add(ctype, text, duration, expect=None, phases=None):
+        n[0] += 1
+        out.append(cue(n[0], ctype, text, duration, expect, phases))
+    add("OUT", "OUT: hand down and out of view", 6)
+    for label, nf in (("2 fingers", 2), ("3 fingers", 3), ("open hand", 4)):
+        for k in range(2):
+            add("ENTER",
+                f"ENTER {label}: raise, hold 2 s, lower, do NOT move sideways", 6,
+                {"contacts": nf},
+                [(f"RAISE {label} - HOLD 2 s - DO NOT MOVE", 3), ("LOWER OUT", 3)])
+    for k in range(3):
+        add("SWIPE3", "SWIPE3 LEFT: 3 fingers up, swipe left", 4,
+            {"contacts": 3, "swipe": "left", "workspace_event": True})
+    for k in range(3):
+        add("SWIPE3", "SWIPE3 RIGHT: 3 fingers up, swipe right", 4,
+            {"contacts": 3, "swipe": "right", "workspace_event": True})
+    if with_vertical:
+        for d in ("up", "down"):
+            for k in range(3):
+                add("SWIPE3", f"SWIPE3 {d.upper()}: 3 fingers up, swipe {d}", 4,
+                    {"contacts": 3, "swipe": d})
+    if with_4finger:
+        for d in ("left", "right"):
+            for k in range(3):
+                add("SWIPE4", f"SWIPE4 {d.upper()}: 4 fingers up, swipe {d}", 4,
+                    {"contacts": 4, "swipe": d})
+    add("HOLD STILL", "HOLD STILL: 3 fingers up, do not move", 8,
+        {"contacts": 3, "jitter": True})
+    add("OUT", "RESTING OUT: hand down, out of view", 10)
+    return out
+
+
+def banner(text, width=72):
+    line = "=" * width
+    pad = max((width - len(text) - 4) // 2, 0)
+    return "\n%s\n%s  %s\n%s\n" % (line, " " * pad, text.upper(), line)
+
+
+def make_notifier(enabled=True):
+    exe = shutil.which("notify-send") if enabled else None
+
+    def notify(text):
+        if not exe:
+            return False
+        try:
+            subprocess.run([exe, "-t", "1800", "CAMPAD TRIAL", text],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=2, check=False)
+            return True
+        except Exception:                                  # noqa: BLE001
+            return False
+    return notify
+
+
+def write_json(path, obj):
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder or ".", prefix=".cues_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
+             notify=None, printer=print):
+    """Play a cue plan. Clock and sleep can be fakes for tests."""
+    notify = notify or (lambda _t: False)
+    started = float(clock())
+    if out_path is None:
+        out_path = os.path.join(DEFAULT_DIR, "cues_%d.json" % int(started))
+    recorded = []
+    try:
+        for c in cues:
+            c0 = float(clock())
+            phases = []
+            for ph in c["phases"]:
+                printer(banner(ph["text"]))
+                notify(ph["text"])
+                p0 = float(clock())
+                sleep(ph["duration"])
+                phases.append(dict(text=ph["text"], start=p0, end=float(clock()),
+                                   duration=ph["duration"]))
+            c1 = float(clock())
+            item = dict(cue_id=c["cue_id"], type=c["type"], text=c["text"],
+                        start=c0, end=c1, expect=dict(c["expect"]), phases=phases)
+            recorded.append(item)
+            printer("  cue %d (%s) done: %.2f s" % (c["cue_id"], c["type"], c1 - c0))
+    finally:
+        data = dict(script_version=1, started=started, finished=float(clock()),
+                    cues=recorded)
+        write_json(out_path, data)
+        printer("cues saved: %s" % out_path)
+    return data, out_path
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Scripted live-trial cue tool")
+    ap.add_argument("--script", choices=("A", "B"), default="A")
+    ap.add_argument("--with-4finger", action="store_true",
+                    help="script B: add 4-finger left/right swipe cues")
+    ap.add_argument("--with-vertical", action="store_true",
+                    help="script B: add 3-finger up/down swipe cues")
+    ap.add_argument("--out", default=None, help="output cues JSON path")
+    ap.add_argument("--no-notify", action="store_true", help="do not call notify-send")
+    ap.add_argument("--fake-clock", action="store_true",
+                    help="offline test: no waits, simulated wall clock")
+    args = ap.parse_args(argv)
+    if args.script == "A":
+        cues = script_a()
+    else:
+        cues = script_b(args.with_4finger, args.with_vertical)
+    total = sum(c["duration"] for c in cues)
+    print("script %s: %d cues, %.1f s total" % (args.script, len(cues), total))
+    notify = make_notifier(not args.no_notify and not args.fake_clock)
+    if args.fake_clock:
+        state = {"t": 1700000000.0}
+
+        def fake_clock():
+            return state["t"]
+
+        def fake_sleep(dt):
+            state["t"] += float(dt)
+        data, path = run_plan(cues, out_path=args.out, clock=fake_clock,
+                              sleep=fake_sleep, notify=lambda _t: False,
+                              printer=lambda _t: None)
+        print("fake-clock run saved: %s (%d cues)" % (path, len(data["cues"])))
+        return 0
+    try:
+        run_plan(cues, out_path=args.out, notify=notify)
+    except KeyboardInterrupt:
+        print("\nstopped by user; partial cue file saved")
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

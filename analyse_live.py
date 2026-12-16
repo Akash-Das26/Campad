@@ -4,6 +4,7 @@
     .venv/bin/python analyse_live.py                      # newest live_*.npz
     .venv/bin/python analyse_live.py <path/to/live.npz>
     .venv/bin/python analyse_live.py <path/to/live.npz> --hypr-events <hypr.log>
+    .venv/bin/python analyse_live.py <path/to/live.npz> --cues <cues.json> [--hypr-events <hypr.log>]
 
 Offline only. It reads the .npz, never the camera.
 """
@@ -422,21 +423,311 @@ def report_hypr(data, res, hypr, path):
     return "\n".join(lines)
 
 
+BINDS = {3: {"left", "right", "up", "down"}, 4: {"up", "down"}}
+REACTION_S = 2.0
+
+
+def load_cues(path):
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    cues = data.get("cues", []) if isinstance(data, dict) else data
+    return dict(started=data.get("started") if isinstance(data, dict) else None,
+                cues=list(cues))
+
+
+def press_release_times(data):
+    ts = data["ts"]
+    click = data["click"].astype(bool)
+    presses, releases = [], []
+    for k in range(len(ts)):
+        on = bool(click[k])
+        prev = bool(click[k - 1]) if k > 0 else False
+        if on and not prev:
+            presses.append(float(ts[k]))
+        if prev and not on:
+            releases.append(float(ts[k]))
+    return presses, releases
+
+
+def _in(t, a, b):
+    return a <= t <= b
+
+
+def _jitter(data, a, b):
+    """Centroid step in mm per frame inside log-time window [a, b]."""
+    ts = data["ts"]
+    count = data["count"].astype(int)
+    contacts = data["contacts"].astype(np.float64)
+    det = data.get("det")
+    res_mm = float(data["constants"].get("PAD_RES", campad.PAD_RES)) if data.get("constants") else float(campad.PAD_RES)
+    steps = []
+    prev = None
+    for k in range(len(ts)):
+        if not (a <= ts[k] <= b):
+            prev = None
+            continue
+        tracked = bool(det[k]) if det is not None else True
+        if not tracked or count[k] <= 0:
+            prev = None
+            continue
+        pts = contacts[k]
+        valid = ~np.isnan(pts[:, 0]) & ~np.isnan(pts[:, 1])
+        if not valid.any():
+            prev = None
+            continue
+        cen = (float(pts[valid][:, 0].mean()), float(pts[valid][:, 1].mean()))
+        if prev is not None and prev[0] == count[k]:
+            steps.append(math.hypot(cen[0] - prev[1][0], cen[1] - prev[1][1]) / res_mm)
+        prev = (int(count[k]), cen)
+    return steps
+
+
+def score_cues(data, res, cues_data, hypr_events=None):
+    """Score a live log against a cues JSON (rules: trial_criteria.md)."""
+    started = data.get("started")
+    if started is None:
+        raise ValueError("live log has no 'started' start time")
+    started = float(started)
+    ts = data["ts"]
+    runs = res["runs"]
+    presses, releases = press_release_times(data)
+    cues = cues_data["cues"]
+    out = []
+    next_starts = [float(cues[i + 1]["start"]) if i + 1 < len(cues) else None
+                   for i in range(len(cues))]
+    for ci, c in enumerate(cues):
+        w0 = float(c["start"]) - started
+        w1 = float(c["end"]) + REACTION_S - started
+        if next_starts[ci] is not None:
+            w1 = min(w1, next_starts[ci] - started)
+        wruns = [r for r in runs if _in(r["start"], w0, w1)]
+        wp = [t for t in presses if _in(t, w0, w1)]
+        wrel = [t for t in releases if _in(t, w0, w1)]
+        ctype = c.get("type", "")
+        exp = c.get("expect") or {}
+        row = dict(cue_id=c.get("cue_id"), type=ctype, text=c.get("text", ""),
+                   start=float(c["start"]), end=float(c["end"]),
+                   w0=w0, w1=w1, runs=wruns, presses=wp, releases=wrel)
+        if ctype == "OUT":
+            row["success"] = len(wruns) == 0
+        elif ctype == "ENTER":
+            want = int(exp.get("contacts", 0))
+            hit = [r for r in wruns if r["n_first"] == want]
+            bad3 = (want < 3 and any(r["n_first"] >= 3 for r in wruns))
+            row["success"] = bool(hit) and not bad3
+            row["want"] = want
+            row["reached"] = bool(hit)
+            row["unintended_n3"] = bad3
+        elif ctype == "CLICK":
+            row["success"] = len(wp) == 1 and len(wrel) >= 1
+            row["missed"] = len(wp) == 0
+            row["extra"] = len(wp) > 1
+        elif ctype == "DOUBLE-CLICK":
+            row["success"] = len(wp) == 2 and len(wrel) >= 2
+            row["missed"] = len(wp) < 2
+            row["extra"] = len(wp) > 2
+            row["released_between"] = bool(len(wp) >= 2 and any(t < wp[1] for t in wrel))
+        elif ctype == "DRAG":
+            hold = next((p for p in c.get("phases", []) if "HOLD" in p.get("text", "").upper()), None)
+            hs = float(hold["start"]) - started if hold else w0
+            he = float(hold["end"]) - started if hold else w1
+            he_lim = he + REACTION_S
+            if next_starts[ci] is not None:
+                he_lim = min(he_lim, next_starts[ci] - started)
+            rel_ok = [t for t in wrel if hs <= t <= he_lim]
+            changes = sum(1 for r in wruns for ch in r.get("changes", []) if ch[1] > 0)
+            row["success"] = (len(wp) == 1 and len(rel_ok) == 1 and len(wruns) == 1
+                              and changes == 0)
+            row["hold"] = (hs, he)
+            row["release_in_hold"] = bool(rel_ok)
+            row["changes"] = changes
+            row["split"] = len(wruns) > 1 or changes > 0
+        elif ctype == "SCROLL":
+            scroll = [r for r in wruns if r.get("cls") == "scroll"]
+            want = exp.get("direction")
+            row["success"] = bool(scroll)
+            row["fragments"] = len(wruns)
+            row["direction_match"] = bool(scroll and want and want in scroll[0].get("dir300", ""))
+        elif ctype in ("SWIPE3", "SWIPE4"):
+            want_n = int(exp.get("contacts", 3 if ctype == "SWIPE3" else 4))
+            want_d = exp.get("swipe")
+            matched = [r for r in wruns if r["n_first"] == want_n and r["swipe"] == want_d]
+            wrong = [r for r in wruns if r["n_first"] == want_n and r["swipe"] not in (want_d, "none")]
+            row["matched"] = matched
+            row["wrong_direction"] = len(wrong) > 0
+            row["runs_per_swipe"] = len(wruns)
+            row["split"] = len(wruns) > 1
+            row["missed"] = len(matched) == 0
+            row["extra_in_window"] = sum(1 for r in wruns if r["n_first"] >= 3) > 1
+            ws = []
+            if matched and hypr_events is not None:
+                m0 = started + matched[0]["start"]
+                ws = [(t, ev) for t, ev in hypr_events
+                      if 0.0 <= t - m0 <= REACTION_S
+                      and (ev.startswith("workspace>>") or ev.startswith("workspacev2>>"))]
+            row["workspace_events"] = ws
+            need_ws = bool(exp.get("workspace_event"))
+            ws_ok = (len(ws) > 0) if (need_ws and hypr_events is not None) else True
+            row["success"] = bool(matched) and len(wruns) == 1 and ws_ok
+        elif ctype == "HOLD STILL":
+            steps = _jitter(data, w0, w1)
+            row["jitter_n"] = len(steps)
+            row["jitter_p50"] = float(np.percentile(steps, 50)) if steps else None
+            row["jitter_p95"] = float(np.percentile(steps, 95)) if steps else None
+            row["jitter_max"] = float(max(steps)) if steps else None
+            row["count_changes"] = sum(1 for r in wruns
+                                       for ch in r.get("changes", []) if ch[1] > 0)
+            row["success"] = len(wp) == 0 and row["count_changes"] == 0
+        else:
+            row["success"] = None
+        out.append(row)
+    # global counts
+    def _win(i):
+        a = float(cues[i]["start"]) - started
+        b = float(cues[i]["end"]) + REACTION_S - started
+        if next_starts[i] is not None:
+            b = min(b, next_starts[i] - started)
+        return a, b
+    swipe_windows = [_win(i) for i, c in enumerate(cues)
+                     if c.get("type") in ("SWIPE3", "SWIPE4")]
+    nonswipe = [_win(i) for i, c in enumerate(cues)
+                if c.get("type") not in ("SWIPE3", "SWIPE4")]
+    nonswipe_s = sum(b - a for a, b in nonswipe)
+    unintended_n3 = [r for r in runs if r["n_first"] >= 3
+                     and any(_in(r["start"], a, b) for a, b in nonswipe)]
+    extra_swipes = [r for r in runs if r["n_first"] >= 3
+                    and any(_in(r["start"], a, b) for a, b in nonswipe)]
+    for i, c in enumerate(cues):
+        if c.get("type") not in ("SWIPE3", "SWIPE4"):
+            continue
+        a, b = _win(i)
+        n3 = [r for r in runs if r["n_first"] >= 3 and _in(r["start"], a, b)]
+        if len(n3) > 1:
+            extra_swipes.extend(n3[1:])
+    click_windows = [_win(i) for i, c in enumerate(cues)
+                     if c.get("type") in ("CLICK", "DOUBLE-CLICK", "DRAG")]
+    stray = [t for t in presses if not any(_in(t, a, b) for a, b in click_windows)]
+    pooled = {}
+    for r in out:
+        if r["type"] == "HOLD STILL":
+            # recompute pooled by contact count later from per-cue steps is not kept;
+            # pool the per-cue stats by expected count using raw windows
+            pass
+    # pooled jitter per contact count over HOLD STILL cues
+    for i, c in enumerate(cues):
+        if c.get("type") != "HOLD STILL":
+            continue
+        a, b = _win(i)
+        steps = _jitter(data, a, b)
+        want = int((c.get("expect") or {}).get("contacts", 0))
+        pooled.setdefault(want, []).extend(steps)
+    pooled_stats = {}
+    for want, steps in pooled.items():
+        pooled_stats[want] = dict(n=len(steps),
+                                  p50=float(np.percentile(steps, 50)) if steps else None,
+                                  p95=float(np.percentile(steps, 95)) if steps else None,
+                                  max=float(max(steps)) if steps else None)
+    return dict(started=started, rows=out, stray=stray,
+                unintended_n3=unintended_n3, extra_swipes=extra_swipes,
+                nonswipe_s=nonswipe_s,
+                unintended_n3_per_min=(len(unintended_n3) / (nonswipe_s / 60.0)
+                                       if nonswipe_s > 0 else None),
+                pooled_jitter=pooled_stats,
+                frame_gap_p50=res["fps"]["gap_p50"],
+                frame_gap_p95=res["fps"]["gap_p95"])
+
+
+def report_cues(data, res, sc, cues_path, hypr_path=None):
+    lines = []
+    lines.append("(g) scripted cues: %s" % cues_path)
+    lines.append("    clock alignment: wall time = started (%.3f) + log ts; accuracy about "
+                 "one frame (frame gap p50 %.1f ms, p95 %.1f ms) plus logger-init to "
+                 "first-frame delay (not stored); reaction allowance %.1f s"
+                 % (sc["started"], sc["frame_gap_p50"], sc["frame_gap_p95"], REACTION_S))
+    if hypr_path is None:
+        lines.append("    Hyprland events: not given (workspace events not scored)")
+    else:
+        lines.append("    Hyprland events: %s" % hypr_path)
+    ok = sum(1 for r in sc["rows"] if r.get("success") is True)
+    fail = sum(1 for r in sc["rows"] if r.get("success") is False)
+    lines.append("    cues: %d  pass: %d  fail: %d" % (len(sc["rows"]), ok, fail))
+    lines.append("    stray presses outside CLICK/DOUBLE-CLICK/DRAG windows: %d" % len(sc["stray"]))
+    for t in sc["stray"]:
+        lines.append("        at log t=%.2f s" % t)
+    lines.append("    unintended n>=3 touch-downs in non-swipe windows: %d in %.1f s "
+                 "(%.2f per minute)"
+                 % (len(sc["unintended_n3"]), sc["nonswipe_s"],
+                    sc["unintended_n3_per_min"] or 0.0))
+    for r in sc["unintended_n3"]:
+        lines.append("        at log t=%.2f s n=%d" % (r["start"], r["n_first"]))
+    lines.append("    extra swipes (n>=3 runs not matched to a swipe cue): %d" % len(sc["extra_swipes"]))
+    for r in sc["extra_swipes"]:
+        lines.append("        at log t=%.2f s n=%d dir=%s" % (r["start"], r["n_first"], r["swipe"]))
+    for want, st in sorted(sc["pooled_jitter"].items()):
+        if st["n"]:
+            lines.append("    HOLD STILL pooled n=%d: frames %d  p50 %.3f mm  p95 %.3f mm  max %.3f mm"
+                         % (want, st["n"], st["p50"], st["p95"], st["max"]))
+    for r in sc["rows"]:
+        tag = "PASS" if r.get("success") is True else ("FAIL" if r.get("success") is False else "----")
+        lines.append("    cue %-2s %-12s %s  t=%.2f-%.2f  runs=%d presses=%d releases=%d"
+                     % (r["cue_id"], r["type"], tag, r["start"], r["end"],
+                        len(r["runs"]), len(r["presses"]), len(r["releases"])))
+        for run in r["runs"]:
+            lines.append("        run t=%.2f dur=%.2f n=%d counts=%s cls=%s swipe=%s dir300=%s changes=%d"
+                         % (run["start"], run["dur"], run["n_first"], run["counts"],
+                            run["cls"], run["swipe"], run["dir300"], len(run["changes"])))
+        if r["type"] == "ENTER":
+            lines.append("        want n=%d reached=%s" % (r["want"], r["reached"]))
+        elif r["type"] in ("CLICK", "DOUBLE-CLICK"):
+            lines.append("        missed=%s extra=%s%s" % (r["missed"], r["extra"],
+                         (" released_between=%s" % r["released_between"])
+                         if r["type"] == "DOUBLE-CLICK" else ""))
+        elif r["type"] == "DRAG":
+            lines.append("        release_in_hold=%s changes=%d split=%s"
+                         % (r["release_in_hold"], r["changes"], r["split"]))
+        elif r["type"] == "SCROLL":
+            lines.append("        fragments=%d direction_match=%s"
+                         % (r["fragments"], r["direction_match"]))
+        elif r["type"] in ("SWIPE3", "SWIPE4"):
+            ws = r["workspace_events"]
+            lines.append("        missed=%s wrong_direction=%s runs_per_swipe=%d split=%s "
+                         "workspace_events=%d"
+                         % (r["missed"], r["wrong_direction"], r["runs_per_swipe"],
+                            r["split"], len(ws)))
+            for t, ev in ws:
+                lines.append("            +%.3f s %s" % (t - (sc["started"] + r["matched"][0]["start"]), ev))
+        elif r["type"] == "HOLD STILL":
+            if r["jitter_n"]:
+                lines.append("        jitter frames=%d p50=%.3f mm p95=%.3f mm max=%.3f mm count_changes=%d"
+                             % (r["jitter_n"], r["jitter_p50"], r["jitter_p95"],
+                                r["jitter_max"], r["count_changes"]))
+            else:
+                lines.append("        jitter: no frames count_changes=%d" % r["count_changes"])
+    return "\n".join(lines)
+
+
 def main(argv):
     args = list(argv[1:])
     hypr_path = None
+    cues_path = None
     path = None
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--hypr-events":
+        if a in ("--hypr-events", "--cues"):
             if i + 1 >= len(args):
-                print("--hypr-events needs a file path", file=sys.stderr)
+                print("%s needs a file path" % a, file=sys.stderr)
                 return 2
-            hypr_path = args[i + 1]
+            if a == "--hypr-events":
+                hypr_path = args[i + 1]
+            else:
+                cues_path = args[i + 1]
             i += 2
         elif a.startswith("--hypr-events="):
             hypr_path = a.split("=", 1)[1]
+            i += 1
+        elif a.startswith("--cues="):
+            cues_path = a.split("=", 1)[1]
             i += 1
         elif path is None:
             path = a
@@ -451,6 +742,7 @@ def main(argv):
     data = load(path)
     res = analyse(data)
     print(report(path, data, res))
+    events = None
     if hypr_path is not None:
         if not os.path.exists(hypr_path):
             print("hypr events file not found: %s" % hypr_path, file=sys.stderr)
@@ -458,6 +750,13 @@ def main(argv):
         events = load_hypr_events(hypr_path)
         hypr = hypr_align(data, res, events)
         print(report_hypr(data, res, hypr, hypr_path))
+    if cues_path is not None:
+        if not os.path.exists(cues_path):
+            print("cues file not found: %s" % cues_path, file=sys.stderr)
+            return 2
+        cues_data = load_cues(cues_path)
+        sc = score_cues(data, res, cues_data, events)
+        print(report_cues(data, res, sc, cues_path, hypr_path))
     return 0
 
 
