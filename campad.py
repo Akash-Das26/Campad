@@ -217,6 +217,32 @@ PINCH_QUIET_S = 0.30       # a pinch may only START after this long at <= 1 cont
 FORESHORTEN_GATE = False
 FORESHORTEN_MIN = 1.0
 
+# ---- candidate fixes (all default OFF; tested offline, not enabled) ----
+# Touch-down gate: no touch-down from n=0, and no pinch start, while the hand is
+# edge-on (2D palm length / width below the minimum). It also blocks fingers
+# pointing at the lens, which are unsupported anyway.
+TOUCHDOWN_GATE = False
+TOUCHDOWN_RATIO_MIN = 1.0
+# Pinch release persistence: release only after this many release frames in a row.
+# PINCH_OTHERS_MIN is how many other fingers ON count as a release while pinched.
+PINCH_RELEASE_FRAMES = 1       # 1 = release at once (current rule)
+PINCH_OTHERS_MIN = 1
+# Pinch start: frames the start condition must hold (old rule = 2).
+PINCH_START_FRAMES = 2
+# Block a pinch start while the hand moves DOWN faster than this (ROI units/s).
+# None = off. v grows downward, so a positive dv is a downward motion.
+PINCH_DOWN_SPEED_MAX = None
+# Armed state: a pinch may only start if the index was ON, the pinch was open
+# (pinch > PINCH_OFF) and the hand was slow within the last PINCH_ARM_WINDOW_S.
+PINCH_ARMED = False
+PINCH_ARM_WINDOW_S = 0.5
+PINCH_ARM_SPEED_MAX = 0.08     # ROI units/s
+# Swipe count latch: while n >= 3 is active and the hand is moving, a +-1 count
+# change must persist SWIPE_LATCH_FRAMES frames before it is applied.
+SWIPE_LATCH = False
+SWIPE_LATCH_FRAMES = 8
+SWIPE_MOVE_SPEED = 0.10        # ROI units/s above which the hand counts as moving
+
 # One-euro filter (smooths jitter at rest, stays responsive when moving fast)
 ONE_EURO = dict(min_cutoff=1.2, beta=6.0)
 # Optional slower filter for the spread offsets when ANCHOR_DECOUPLE is on: the group
@@ -484,6 +510,11 @@ class GestureEngine:
         off = OFFSET_FILTER or ONE_EURO
         self.off_filt = [(OneEuro(**off), OneEuro(**off)) for _ in range(MAX_CONTACTS)]
         self.off_shared = VecOneEuro(**ONE_EURO)   # RIGID_BODY "B"
+        self.pinch_rel_frames = 0                 # release-persistence counter
+        self.arm_t = -1e9                         # when the pinch was last "armed"
+        self.hand_speed = 0.0                     # ROI units / s
+        self.hand_dv = 0.0                        # +down, ROI units / s
+        self._hand_prev = None                    # (t, u, v) of the hand centre
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
@@ -527,17 +558,46 @@ class GestureEngine:
         """False when the pinch gate is on and the hand is too foreshortened."""
         return (not FORESHORTEN_GATE) or self.palm_ratio >= FORESHORTEN_MIN
 
+    def _hand_motion(self, lm, t):
+        """Hand-centre speed and vertical speed (ROI units/s, +dv = moving down)."""
+        us = [(p[0] - ROI[0]) / (ROI[2] - ROI[0]) for p in lm]
+        vs = [(p[1] - ROI[1]) / (ROI[3] - ROI[1]) for p in lm]
+        u, v = sum(us) / len(us), sum(vs) / len(vs)
+        self.hand_speed = self.hand_dv = 0.0
+        if self._hand_prev is not None:
+            t0, u0, v0 = self._hand_prev
+            dt = t - t0
+            if dt > 1e-3:
+                self.hand_speed = math.hypot(u - u0, v - v0) / dt
+                self.hand_dv = (v - v0) / dt
+        self._hand_prev = (t, u, v)
+
     def _update_pinch(self, ratios, flags, pinch, t):
-        others = any(flags[1:])
+        others = sum(flags[1:])
         if self.pinched:
-            if others or pinch > PINCH_OFF:
-                self._set_pinch(False, t)
+            rel = (pinch > PINCH_OFF) or (others >= PINCH_OTHERS_MIN)
+            if PINCH_RELEASE_FRAMES <= 1:
+                if rel:
+                    self._set_pinch(False, t)
+                self.pinch_rel_frames = 0
+            else:
+                self.pinch_rel_frames = self.pinch_rel_frames + 1 if rel else 0
+                if self.pinch_rel_frames >= PINCH_RELEASE_FRAMES:
+                    self._set_pinch(False, t)
+                    self.pinch_rel_frames = 0
             self.pinch_frames = 0
         else:
-            ok = ((not others) and sum(flags) < 2 and ratios[0] > IDX_MIN
+            self.pinch_rel_frames = 0
+            ok = (others == 0 and sum(flags) < 2 and ratios[0] > IDX_MIN
                   and pinch < PINCH_ON and self._quiet(t) and self._foreshort_ok())
+            if ok and TOUCHDOWN_GATE and self.palm_ratio < TOUCHDOWN_RATIO_MIN:
+                ok = False
+            if ok and PINCH_DOWN_SPEED_MAX is not None and self.hand_dv > PINCH_DOWN_SPEED_MAX:
+                ok = False
+            if ok and PINCH_ARMED and (t - self.arm_t) > PINCH_ARM_WINDOW_S:
+                ok = False
             self.pinch_frames = self.pinch_frames + 1 if ok else 0
-            if self.pinch_frames >= 2:
+            if self.pinch_frames >= max(PINCH_START_FRAMES, 1):
                 self._set_pinch(True, t)
 
     # -- main entry ----------------------------------------------------------
@@ -548,6 +608,7 @@ class GestureEngine:
 
         if lm is None:
             self.lost += 1
+            self._hand_prev = None
             if self.lost < LOST_FRAMES and self.active:
                 self._remember(t, self.last_out[0])
                 return (*self.last_out, info)             # brief dropout: keep holding
@@ -564,6 +625,10 @@ class GestureEngine:
 
         self.lost = 0
         ratios, flags, pinch = self._analyse(lm)
+        self._hand_motion(lm, t)
+        if (PINCH_ARMED and flags[0] and pinch > PINCH_OFF
+                and self.hand_speed <= PINCH_ARM_SPEED_MAX):
+            self.arm_t = t
         self.dbg = (ratios, flags, pinch)
         self._update_pinch(ratios, flags, pinch, t)
         fingers = [0] if self.pinched else [i for i, f in enumerate(flags) if f]
@@ -577,12 +642,19 @@ class GestureEngine:
             self.cand_frames += 1
         else:
             self.cand, self.cand_frames = want, 1
+        need = STABLE_FRAMES
+        if (SWIPE_LATCH and self.active >= 3 and abs(want - self.active) == 1
+                and self.hand_speed >= SWIPE_MOVE_SPEED):
+            need = max(STABLE_FRAMES, SWIPE_LATCH_FRAMES)
         if self.cand != self.active:
-            if self.cand_frames < STABLE_FRAMES:
+            if self.cand_frames < need:
                 if not TRACK_WHILE_UNDECIDED or not self.active:
                     return (*self.last_out, info)         # undecided: hold last output
             elif self.cand < self.active and t - self.last_add_t < MIN_CONTACT_S:
                 return (*self.last_out, info)             # too young to lift: hold it
+            elif (TOUCHDOWN_GATE and self.active == 0 and self.cand > 0
+                  and self.palm_ratio < TOUCHDOWN_RATIO_MIN):
+                return (*self.last_out, info)             # edge-on: no touch-down
             else:
                 self._apply_count(self.cand, t)
 
