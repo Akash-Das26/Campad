@@ -66,6 +66,17 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 | three fingers              | 3-finger swipe                         |
 | four fingers               | 4-finger swipe                         |
 
+Live logging: `--log` writes every frame (timestamps, 2D and world landmarks,
+flags, angles, pinch ratio, palm ratio, engine count, click, contact positions; no
+images) to `~/.local/share/campad/recordings/live_<epoch>.npz`. It flushes every
+10 s and on exit, using the same temp-file/rename, load-back check and partial-file
+rules as the recorders. `--log-events` prints only count changes, presses and
+releases with timestamps.
+
+```bash
+.venv/bin/python campad.py --dry-run --log --log-events
+```
+
 ## Hyprland configuration
 
 Check your version first:
@@ -113,12 +124,28 @@ The constants live at the top of `campad.py`.
 | `FORESHORTEN_GATE`, `FORESHORTEN_MIN` | Off by default. When on, a pinch may not start while 2D palm length ÷ palm width is below the minimum (blocks a strongly tilted hand). |
 | `TOUCHDOWN_GATE`, `TOUCHDOWN_RATIO_MIN` | Off by default. When on, no touch-down from 0 contacts, and no pinch start, while 2D palm length ÷ width is below the minimum (hand edge-on). It also blocks pointing at the lens. |
 | `PINCH_RELEASE_FRAMES`, `PINCH_OTHERS_MIN` | Release persistence. Default 1 / 1 = release at once when pinch > `PINCH_OFF` or any other finger is ON. With N and 2, a release needs N release frames in a row and 2 other fingers ON. |
-| `PINCH_START_FRAMES` | Frames the pinch start condition must hold (default 2). |
-| `PINCH_DOWN_SPEED_MAX` | Off by default (`None`). When set, a pinch may not start while the hand moves down faster than this (ROI units/s). |
-| `PINCH_ARMED`, `PINCH_ARM_WINDOW_S`, `PINCH_ARM_SPEED_MAX` | Off by default. When on, a pinch may only start if the index was ON, the pinch was open and the hand was slow within the last window. |
 | `SWIPE_LATCH`, `SWIPE_LATCH_FRAMES`, `SWIPE_MOVE_SPEED` | Off by default. When on, while 3 or more contacts are active and the hand moves faster than the speed, a ±1 count change must persist the latch frames before it is applied. |
+| `INDEX_REQUIRED_TOUCHDOWN`   | Off by default. When on, a touch-down from 0 contacts needs the index finger flag ON (or the pinch latch), so ring + pinky flags alone cannot touch down. |
+| `PREFIX_ONLY`                | Off by default. When on, outside a pinch count > 0 only when the ON flags form a contiguous prefix from the index (I, IM, IMR, IMRP); any other pattern holds the previous output. |
 | `ONE_EURO`                   | One-euro filter tuning: smooths jitter at rest, stays responsive when moving.    |
 | `CAM_W`, `CAM_H`, `CAM_FPS`  | Requested camera format.                                                        |
+
+### Option inventory
+
+Every option added during tuning. Default is OFF unless stated. "Adopt" means a
+candidate worth enabling after more data; "keep off" means kept in the code, default
+off, evidence thin; "reject" means the code was removed. Nothing is enabled.
+
+| Option (constants) | Default | What it fixes | Evidence (clips / frames) | Status |
+| ------------------ | ------- | ------------- | ------------------------- | ------ |
+| `TOUCHDOWN_GATE`, `TOUCHDOWN_RATIO_MIN` | OFF | touch-down from 0 contacts and pinch start while the hand is edge-on (2D palm length ÷ width below the minimum) | old fist pose 0: 15/15 wrong frames → 0; old lens pose 2 frames; new fist pose 0 (2.58–3.21 s): not fixed (palm 1.10 at onset); 49 frames changed in the 21 phased clips (pinchdrag_r2 45: REST 28, RAISE 17; press 1.49 → 1.57 s; scroll2_down_r3 4 LOWER); `@intended` 83.9% unchanged | keep off |
+| `INDEX_REQUIRED_TOUCHDOWN` | OFF | ring + pinky flags ON with index OFF (0011, 0001) touching down as 2 contacts in a fist | both fist failures fixed: old 15/15 → 0/15, new 18/18 → 0/18; new fist pose count% 81 → 100; 0 frames changed in the 21 phased clips, `@intended` 83.9% unchanged; non-prefix flags in the 21 phased clips: 1 frame (`1101`, swipe4_left, outside MOVE+HOLD); 0 in MOVE+HOLD | adopt candidate |
+| `PREFIX_ONLY` | OFF | any non-prefix flag pattern (e.g. 0001, 0110, 1101) creating or changing a count; holds the previous output instead | same measured result as `INDEX_REQUIRED_TOUCHDOWN` on all clips (0 changed phased frames, both fist windows → 0); no real pose used a non-prefix pattern in MOVE+HOLD (0 frames in all 7 gestures); index flicker OFF during a 3-finger swipe did not appear (0 non-prefix frames in the swipe clips) | keep off |
+| `SWIPE_LATCH`, `SWIPE_LATCH_FRAMES`, `SWIPE_MOVE_SPEED` | OFF / 8 / 0.10 | ±1 count change during a fast 3/4-finger move | swipe3_right_r2 74 → 76%, changed frames 3 → 2; r3 unchanged; all 83.9 → 84.0%; intended 3 → 4 cost +5 frames ≈ 167 ms | keep off |
+| `PINCH_RELEASE_FRAMES`, `PINCH_OTHERS_MIN` | 1 / 1 | threshold chatter: a held pinch spikes to 0.36 for one frame (> `PINCH_OFF` 0.35), the click releases and re-presses | N = 2/3/4 with others ≥ 2 identical on 3 clips: presses 2 → 1, releases → 0, broken drags 3 → 0, scroll2_down_r3 `@intended` 82 → 100%, integrity 47 → 100%, click held to clip end (`end` = 3); guided pinch pose 5 count 99.1%, click 90.7% (off 1.0–1.34 s) unchanged | adopt candidate |
+| `PINCH_START_FRAMES` (pinch-start dwell) | — | candidate: pinch must hold N frames before it starts | N = 2/3/4/5: no fix; static pinch pose count 99.1% and click 90.7% unchanged | reject (removed) |
+| `PINCH_DOWN_SPEED_MAX` | — | candidate: block pinch start while the hand moves down fast | 0.10 ROI units/s: no effect; 0.05 delays r1 press by 0.07 s | reject (removed) |
+| `PINCH_ARMED`, `PINCH_ARM_WINDOW_S`, `PINCH_ARM_SPEED_MAX` | — | candidate: pinch may start only if index was ON, pinch open and hand slow recently | r3 0 presses; `@intended` 79.8% (worse) | reject (removed) |
 
 ## Run at login (systemd --user)
 
@@ -183,7 +210,7 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python calibrate.py --emit ~/.local/share/campad/recordings/campad_dyn_*.npz   # replay into uinput
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
-.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite test_candidates
+.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite test_candidates test_live_log
 ```
 
 Guided pose keys: `fist`, `index`, `two`, `three`, `four`, `pinch`, `tilt`, `lens`.
@@ -201,17 +228,11 @@ gestures of the phased set.
 presses (presses in a non-pinch clip), `tap` = tap-like contacts, `rel` = releases,
 `str` = stray presses (any press in a non-pinch clip; in a pinch clip any press
 after the first release), `brk` = broken drags (release then re-press within 1 s
-while the hand stays tracked), `end` = press still down on the last frame. A recording never overwrites an existing clip: the phased
-recorder writes the whole set into a new `set_<YYYYmmdd_HHMMSS>` folder under the
-recordings folder when a target clip already exists (the other recorders add a
-`_2`, `_3` … suffix). `--phased --only <gesture,...>` records only the listed
-gestures of the phased set.
-
-`eval_offline.py` press accounting per clip: `prs` = presses, `fals` = old false
-presses (presses in a non-pinch clip), `tap` = tap-like contacts, `rel` = releases,
-`str` = stray presses (any press in a non-pinch clip; in a pinch clip any press
-after the first release), `brk` = broken drags (release then re-press within 1 s
 while the hand stays tracked), `end` = press still down on the last frame.
+The phased screen shows one hint line per gesture (for pinchdrag: "PINCH + DRAG
+RIGHT, then OPEN THE PINCH FULLY in HOLD, then lower"; for scroll2_down: "FINGERS
+STRAIGHT, PALM TO CAMERA, MOVE YOUR WHOLE FOREARM DOWN") and a flashing
+"OPEN PINCH NOW" during HOLD for pinchdrag.
 
 Captures are written to `~/.local/share/campad/recordings/` as `.npz` (landmarks
 plus per-frame timestamps) and are never committed; set `CAMPAD_DATA_DIR` to use

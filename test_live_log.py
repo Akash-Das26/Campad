@@ -1,0 +1,183 @@
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import time
+import types
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import campad
+
+
+class FakeCap:
+    def read(self):
+        return True, np.zeros((480, 640, 3), np.uint8)
+
+
+def _pts(n, dims):
+    return [types.SimpleNamespace(**{k: 0.5 for k in dims}) for _ in range(n)]
+
+
+class FakeLandmarker:
+    """One hand at the centre of the ROI with 21 2D and 21 3D points."""
+
+    def detect_for_video(self, img, ts):
+        return types.SimpleNamespace(hand_landmarks=[_pts(21, "xy")],
+                                     hand_world_landmarks=[_pts(21, "xyz")],
+                                     handedness=[])
+
+
+class FakeEngine:
+    """No hand landmarks needed: scripted contacts/click over 12 frames."""
+
+    def __init__(self):
+        self.palm_ratio = 1.5
+        self.k = 0
+
+    def update(self, lm, t):
+        k = self.k
+        self.k += 1
+        flags = [False] * 4
+        ang = [90.0] * 4
+        if k < 2:
+            return [], False, {"flags": flags, "angles": ang, "pinch": 0.10}
+        if k < 5:
+            flags = [True, True, False, False]
+            ang = [5.0, 6.0, 90.0, 90.0]
+            return [(10.0, 20.0), (30.0, 40.0)], False, {
+                "flags": flags, "angles": ang, "pinch": 0.50}
+        if k < 8:
+            return [(11.0, 21.0), (31.0, 41.0)], True, {
+                "flags": flags, "angles": ang, "pinch": 0.20}
+        return [], False, {"flags": flags, "angles": ang, "pinch": 0.15}
+
+
+class FakePad:
+    def update(self, contacts, click=False):
+        pass
+
+
+class TestLiveLog(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._rec = campad.REC_DIR
+        campad.REC_DIR = self.tmp.name
+        self.addCleanup(lambda: setattr(campad, "REC_DIR", self._rec))
+
+    def test_loop_writes_log_and_events(self):
+        path = os.path.join(self.tmp.name, "live_123.npz")
+        ticks = iter([i * 0.05 for i in range(100)])
+        clock = lambda: next(ticks)
+        log = campad.LiveLogger(path, flush_s=10.0, clock=clock)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            eng = campad.run_loop(FakeCap(), FakeLandmarker(), FakePad(), clock=clock,
+                                  log=log, log_events=True, max_frames=12,
+                                  engine=FakeEngine())
+        self.assertEqual(eng.k, 12)
+        ok, info = log.close(ok=True)
+        self.assertTrue(ok, info)
+        self.assertTrue(os.path.exists(path))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "live_123_partial.npz")))
+        with np.load(path, allow_pickle=False) as d:
+            for k in ("ts", "lm", "lmw", "det", "flags", "angles", "pinch", "palm",
+                      "count", "click", "contacts", "started", "partial"):
+                self.assertIn(k, d.files)
+            self.assertEqual(len(d["ts"]), 12)
+            self.assertFalse(bool(d["partial"]))
+            self.assertAlmostEqual(float(d["ts"][0]), 0.0)
+            self.assertTrue(np.all(np.diff(d["ts"]) > 0))
+            self.assertTrue(bool(d["det"].all()))
+            self.assertAlmostEqual(float(d["lm"][0, 0, 0]), 0.5)
+            self.assertAlmostEqual(float(d["lmw"][0, 0, 0]), 0.5)
+            self.assertEqual(int(d["count"][3]), 2)
+            self.assertTrue(bool(d["click"][5]))
+            self.assertFalse(bool(d["click"][8]))
+            self.assertEqual(tuple(d["flags"].shape), (12, 4))
+            self.assertEqual(tuple(d["angles"].shape), (12, 4))
+            self.assertEqual(tuple(d["lm"].shape), (12, 21, 2))
+            self.assertEqual(tuple(d["lmw"].shape), (12, 21, 3))
+            self.assertEqual(tuple(d["contacts"].shape), (12, campad.MAX_CONTACTS, 2))
+            self.assertAlmostEqual(float(d["contacts"][3, 0, 0]), 10.0)
+            self.assertTrue(np.isnan(d["contacts"][0, 0, 0]))
+            self.assertAlmostEqual(float(d["pinch"][3]), 0.5)
+            self.assertAlmostEqual(float(d["palm"][3]), 1.5)
+        txt = out.getvalue()
+        self.assertIn("count 0 -> 2", txt)
+        self.assertIn("press", txt)
+        self.assertIn("release", txt)
+        self.assertIn("count 2 -> 0", txt)
+        self.assertNotIn("contacts:", txt)
+        # only changes are printed: 12 frames -> a handful of lines
+        self.assertLessEqual(len(txt.strip().splitlines()), 4)
+
+    def test_abnormal_end_writes_partial_file(self):
+        path = os.path.join(self.tmp.name, "live_9.npz")
+        log = campad.LiveLogger(path)
+        for k in range(3):
+            log.add(100.0 + 0.03 * k, None, None, [False] * 4, [0.0] * 4,
+                    0.1, 1.0, 0, False, [])
+        ok, info = log.close(ok=False)
+        self.assertTrue(ok, info)
+        part = os.path.join(self.tmp.name, "live_9_partial.npz")
+        self.assertTrue(os.path.exists(part))
+        self.assertFalse(os.path.exists(path))
+        with np.load(part, allow_pickle=False) as d:
+            self.assertTrue(bool(d["partial"]))
+            self.assertEqual(len(d["ts"]), 3)
+
+    def test_flush_every_interval(self):
+        path = os.path.join(self.tmp.name, "live_7.npz")
+        now = [0.0]
+        log = campad.LiveLogger(path, flush_s=10.0, clock=lambda: now[0])
+        log.add(0.0, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
+        self.assertIsNone(log.maybe_flush())
+        part = os.path.join(self.tmp.name, "live_7_partial.npz")
+        self.assertFalse(os.path.exists(part))
+        now[0] = 9.9
+        log.add(9.9, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
+        self.assertIsNone(log.maybe_flush())
+        now[0] = 10.1
+        log.add(10.1, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
+        ok, info = log.maybe_flush()
+        self.assertTrue(ok, info)
+        self.assertTrue(os.path.exists(part))
+        with np.load(part, allow_pickle=False) as d:
+            self.assertEqual(len(d["ts"]), 3)
+        now[0] = 20.5
+        log.add(20.5, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
+        log.maybe_flush()
+        with np.load(part, allow_pickle=False) as d:
+            self.assertEqual(len(d["ts"]), 4)
+
+    def test_with_hand_landmarks_and_world(self):
+        path = os.path.join(self.tmp.name, "live_5.npz")
+        log = campad.LiveLogger(path)
+        lm = [(0.5, 0.5)] * 21
+        lmw = [(0.0, 0.0, 0.0)] * 21
+        log.add(50.0, lm, lmw, [True, False, False, False], [10.0, 80, 80, 80],
+                0.12, 1.4, 1, False, [(5.0, 6.0)])
+        ok, _ = log.close(ok=True)
+        self.assertTrue(ok)
+        with np.load(path, allow_pickle=False) as d:
+            self.assertTrue(bool(d["det"][0]))
+            self.assertAlmostEqual(float(d["lm"][0, 0, 0]), 0.5)
+            self.assertAlmostEqual(float(d["lmw"][0, 0, 0]), 0.0)
+            self.assertTrue(bool(d["flags"][0, 0]))
+
+    def test_live_log_path_unique(self):
+        p1 = campad.live_log_path()
+        self.assertRegex(os.path.basename(p1), r"^live_\d+\.npz$")
+        self.assertEqual(os.path.dirname(p1), self.tmp.name)
+        open(os.path.join(self.tmp.name, os.path.basename(p1)), "w").close()
+        p2 = campad.live_log_path()
+        self.assertNotEqual(p1, p2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -302,16 +302,25 @@ def record_dynamic(args):
 # presses 'r' after a fumbled rep to record it again.
 PHASES = [("REST", 1.0), ("RAISE", 1.0), ("MOVE", 1.2), ("HOLD", 0.5), ("LOWER", 1.0)]
 PHASED = [
-    # gesture, title, intended count, raise hint, move hint
-    ("swipe3_left", "SWIPE3 LEFT - 3 fingers", 3, "raise 3 fingers and hold", "move hand LEFT"),
-    ("swipe3_right", "SWIPE3 RIGHT - 3 fingers", 3, "raise 3 fingers and hold", "move hand RIGHT"),
-    ("swipe4_left", "SWIPE4 LEFT - 4 fingers", 4, "raise 4 fingers and hold", "move hand LEFT"),
-    ("scroll2_up", "SCROLL2 UP - 2 fingers", 2, "raise 2 fingers and hold", "slide both fingers UP"),
-    ("scroll2_down", "SCROLL2 DOWN - 2 fingers", 2, "raise 2 fingers and hold", "slide both fingers DOWN"),
-    ("spread2", "SPREAD2 - 2 fingers", 2, "raise 2 fingers and hold", "spread apart, then close"),
+    # gesture, title, intended count, raise hint, move hint, gesture hint
+    ("swipe3_left", "SWIPE3 LEFT - 3 fingers", 3, "raise 3 fingers and hold", "move hand LEFT",
+     "INDEX + MIDDLE + RING STRAIGHT, MOVE THE WHOLE HAND LEFT"),
+    ("swipe3_right", "SWIPE3 RIGHT - 3 fingers", 3, "raise 3 fingers and hold", "move hand RIGHT",
+     "INDEX + MIDDLE + RING STRAIGHT, MOVE THE WHOLE HAND RIGHT"),
+    ("swipe4_left", "SWIPE4 LEFT - 4 fingers", 4, "raise 4 fingers and hold", "move hand LEFT",
+     "ALL 4 FINGERS STRAIGHT, MOVE THE WHOLE HAND LEFT"),
+    ("scroll2_up", "SCROLL2 UP - 2 fingers", 2, "raise 2 fingers and hold", "slide both fingers UP",
+     "INDEX + MIDDLE STRAIGHT, PALM TO CAMERA, MOVE THE WHOLE FOREARM UP"),
+    ("scroll2_down", "SCROLL2 DOWN - 2 fingers", 2, "raise 2 fingers and hold", "slide both fingers DOWN",
+     "FINGERS STRAIGHT, PALM TO CAMERA, MOVE YOUR WHOLE FOREARM DOWN"),
+    ("spread2", "SPREAD2 - 2 fingers", 2, "raise 2 fingers and hold", "spread apart, then close",
+     "INDEX + MIDDLE STRAIGHT AND TOGETHER, THEN SPREAD APART"),
     ("pinchdrag", "PINCHDRAG - thumb + index", 1, "form the thumb-index pinch",
-     "drag sideways, keep pinching"),
+     "drag sideways, keep pinching",
+     "PINCH + DRAG RIGHT, then OPEN THE PINCH FULLY in HOLD, then lower"),
 ]
+# Flashing hint during HOLD (start of HOLD = open the pinch now).
+HOLD_FLASH = {"pinchdrag": "OPEN PINCH NOW"}
 SNAP_EVERY_S = 0.5         # snapshot cadence during MOVE + HOLD
 REVIEW_S = 2.5             # window after a rep in which 'r' re-records it
 
@@ -345,21 +354,31 @@ def _write_sheet(files, path, cols=4):
     return path
 
 
-def _draw_phased(frame, phase, title, left, hint, want):
+def _draw_phased(frame, phase, title, left, hint, want, gesture_hint="", flash="",
+                 blink=None):
     h, w = frame.shape[:2]
-    cv2.rectangle(frame, (0, h - 156), (w, h), (0, 0, 0), -1)
+    cv2.rectangle(frame, (0, h - 196), (w, h), (0, 0, 0), -1)
     colour = {"REST": (200, 200, 200), "RAISE": (255, 255, 0), "MOVE": (0, 255, 255),
               "HOLD": (0, 255, 0), "LOWER": (200, 200, 200)}.get(phase, (200, 200, 200))
-    cv2.putText(frame, f"{phase}  {max(left, 0):4.1f} s", (12, h - 128),
+    cv2.putText(frame, f"{phase}  {max(left, 0):4.1f} s", (12, h - 168),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, colour, 2)
-    cv2.putText(frame, title, (12, h - 86), cv2.FONT_HERSHEY_SIMPLEX, 1.0,
+    cv2.putText(frame, title, (12, h - 128), cv2.FONT_HERSHEY_SIMPLEX, 1.0,
                 (255, 255, 255), 2)
-    cv2.putText(frame, hint, (12, h - 50), cv2.FONT_HERSHEY_SIMPLEX, 0.75,
+    if gesture_hint:
+        cv2.putText(frame, gesture_hint, (12, h - 90), cv2.FONT_HERSHEY_SIMPLEX, 0.58,
+                    (80, 220, 255), 2)
+    cv2.putText(frame, hint, (12, h - 54), cv2.FONT_HERSHEY_SIMPLEX, 0.75,
                 (220, 220, 220), 2)
     cv2.putText(frame, f"{want} finger{'s' if want != 1 else ''}", (12, h - 16),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (180, 255, 180), 1)
     cv2.putText(frame, f"{max(int(-(-left // 1)), 0)}", (w - 80, 90),
                 cv2.FONT_HERSHEY_SIMPLEX, 2.4, colour, 5)
+    if flash:
+        now = time.monotonic() if blink is None else blink
+        if int(now * 8) % 2 == 0:                    # ~4 blinks per second
+            size = cv2.getTextSize(flash, cv2.FONT_HERSHEY_SIMPLEX, 1.3, 4)[0][0]
+            cv2.putText(frame, flash, ((w - size) // 2, 70),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.3, (0, 0, 255), 4)
 
 
 def _draw_review(frame, title, rep, reps, secs_left):
@@ -372,7 +391,7 @@ def _draw_review(frame, title, rep, reps, secs_left):
 
 
 def record_phased(cap, landmarker, gesture, title, want, raise_hint, move_hint, rep, reps,
-                  out_dir, review_s=REVIEW_S):
+                  out_dir, review_s=REVIEW_S, gesture_hint=""):
     """Record one phased rep. Returns True when saved, False when redone with 'r'."""
     out_dir = os.path.abspath(out_dir)
     campad.ensure_private_dir(out_dir)
@@ -437,7 +456,9 @@ def record_phased(cap, landmarker, gesture, title, want, raise_hint, move_hint, 
                 hint = {"REST": f"hand down - next: {title}",
                         "RAISE": raise_hint, "MOVE": move_hint,
                         "HOLD": "hold still", "LOWER": "lower your hand"}[pname]
-                _draw_phased(frame, pname, title, left, hint, want)
+                flash = HOLD_FLASH.get(gesture, "") if pname == "HOLD" else ""
+                _draw_phased(frame, pname, title, left, hint, want,
+                             gesture_hint=gesture_hint, flash=flash)
                 cv2.imshow("campad record (r = redo, q = quit)", frame)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (27, ord("q")):
@@ -534,11 +555,12 @@ def record_phased_all(args):
     campad.ensure_model()
     cap, landmarker = make_camera(), make_landmarker()
     try:
-        for gesture, title, want, raise_hint, move_hint in todo:
+        for gesture, title, want, raise_hint, move_hint, gesture_hint in todo:
             rep = 1
             while rep <= args.reps:
                 ok = record_phased(cap, landmarker, gesture, title, want, raise_hint,
-                                   move_hint, rep, args.reps, out_dir)
+                                   move_hint, rep, args.reps, out_dir,
+                                   gesture_hint=gesture_hint)
                 if ok:
                     rep += 1
     finally:

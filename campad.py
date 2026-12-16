@@ -227,21 +227,19 @@ TOUCHDOWN_RATIO_MIN = 1.0
 # PINCH_OTHERS_MIN is how many other fingers ON count as a release while pinched.
 PINCH_RELEASE_FRAMES = 1       # 1 = release at once (current rule)
 PINCH_OTHERS_MIN = 1
-# Pinch start: frames the start condition must hold (old rule = 2).
-PINCH_START_FRAMES = 2
-# Block a pinch start while the hand moves DOWN faster than this (ROI units/s).
-# None = off. v grows downward, so a positive dv is a downward motion.
-PINCH_DOWN_SPEED_MAX = None
-# Armed state: a pinch may only start if the index was ON, the pinch was open
-# (pinch > PINCH_OFF) and the hand was slow within the last PINCH_ARM_WINDOW_S.
-PINCH_ARMED = False
-PINCH_ARM_WINDOW_S = 0.5
-PINCH_ARM_SPEED_MAX = 0.08     # ROI units/s
 # Swipe count latch: while n >= 3 is active and the hand is moving, a +-1 count
 # change must persist SWIPE_LATCH_FRAMES frames before it is applied.
 SWIPE_LATCH = False
 SWIPE_LATCH_FRAMES = 8
 SWIPE_MOVE_SPEED = 0.10        # ROI units/s above which the hand counts as moving
+# Index-only hand patterns: the hand language uses I, IM, IMR, IMRP and the pinch.
+# INDEX_REQUIRED_TOUCHDOWN: no touch-down from 0 contacts unless the index flag is ON
+# (or the pinch latch is on).
+INDEX_REQUIRED_TOUCHDOWN = False
+# PREFIX_ONLY: outside a pinch, a count > 0 is only accepted when the ON flags are a
+# contiguous prefix from the index (1000, 1100, 1110, 1111). Other patterns hold the
+# previous output (no count change, no touch-down).
+PREFIX_ONLY = False
 
 # One-euro filter (smooths jitter at rest, stays responsive when moving fast)
 ONE_EURO = dict(min_cutoff=1.2, beta=6.0)
@@ -511,10 +509,9 @@ class GestureEngine:
         self.off_filt = [(OneEuro(**off), OneEuro(**off)) for _ in range(MAX_CONTACTS)]
         self.off_shared = VecOneEuro(**ONE_EURO)   # RIGID_BODY "B"
         self.pinch_rel_frames = 0                 # release-persistence counter
-        self.arm_t = -1e9                         # when the pinch was last "armed"
         self.hand_speed = 0.0                     # ROI units / s
-        self.hand_dv = 0.0                        # +down, ROI units / s
         self._hand_prev = None                    # (t, u, v) of the hand centre
+        self.cur_flags = [False] * 4              # ON flags of the last analysed frame
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
@@ -559,17 +556,16 @@ class GestureEngine:
         return (not FORESHORTEN_GATE) or self.palm_ratio >= FORESHORTEN_MIN
 
     def _hand_motion(self, lm, t):
-        """Hand-centre speed and vertical speed (ROI units/s, +dv = moving down)."""
+        """Hand-centre speed (ROI units/s) from the mean of all landmarks."""
         us = [(p[0] - ROI[0]) / (ROI[2] - ROI[0]) for p in lm]
         vs = [(p[1] - ROI[1]) / (ROI[3] - ROI[1]) for p in lm]
         u, v = sum(us) / len(us), sum(vs) / len(vs)
-        self.hand_speed = self.hand_dv = 0.0
+        self.hand_speed = 0.0
         if self._hand_prev is not None:
             t0, u0, v0 = self._hand_prev
             dt = t - t0
             if dt > 1e-3:
                 self.hand_speed = math.hypot(u - u0, v - v0) / dt
-                self.hand_dv = (v - v0) / dt
         self._hand_prev = (t, u, v)
 
     def _update_pinch(self, ratios, flags, pinch, t):
@@ -592,12 +588,8 @@ class GestureEngine:
                   and pinch < PINCH_ON and self._quiet(t) and self._foreshort_ok())
             if ok and TOUCHDOWN_GATE and self.palm_ratio < TOUCHDOWN_RATIO_MIN:
                 ok = False
-            if ok and PINCH_DOWN_SPEED_MAX is not None and self.hand_dv > PINCH_DOWN_SPEED_MAX:
-                ok = False
-            if ok and PINCH_ARMED and (t - self.arm_t) > PINCH_ARM_WINDOW_S:
-                ok = False
             self.pinch_frames = self.pinch_frames + 1 if ok else 0
-            if self.pinch_frames >= max(PINCH_START_FRAMES, 1):
+            if self.pinch_frames >= 2:
                 self._set_pinch(True, t)
 
     # -- main entry ----------------------------------------------------------
@@ -626,17 +618,19 @@ class GestureEngine:
         self.lost = 0
         ratios, flags, pinch = self._analyse(lm)
         self._hand_motion(lm, t)
-        if (PINCH_ARMED and flags[0] and pinch > PINCH_OFF
-                and self.hand_speed <= PINCH_ARM_SPEED_MAX):
-            self.arm_t = t
         self.dbg = (ratios, flags, pinch)
+        self.cur_flags = list(flags)
         self._update_pinch(ratios, flags, pinch, t)
         fingers = [0] if self.pinched else [i for i, f in enumerate(flags) if f]
         tips_uv = [to_uv(lm[TIPS[i]]) for i in fingers]
         info["fingers"], info["pinch"] = fingers, pinch
         info["flags"], info["angles"] = flags, self.angles
         want = len(fingers)
-
+        if PREFIX_ONLY and not self.pinched and want > 0:
+            # outside a pinch, only a prefix from the index is a valid pose
+            if not (all(flags[:want]) and not any(flags[want:])):
+                self._remember(t, self.last_out[0])
+                return (*self.last_out, info)             # non-prefix: hold output
         # debounce the finger count
         if want == self.cand:
             self.cand_frames += 1
@@ -655,6 +649,9 @@ class GestureEngine:
             elif (TOUCHDOWN_GATE and self.active == 0 and self.cand > 0
                   and self.palm_ratio < TOUCHDOWN_RATIO_MIN):
                 return (*self.last_out, info)             # edge-on: no touch-down
+            elif (INDEX_REQUIRED_TOUCHDOWN and self.active == 0 and self.cand > 0
+                  and not self.pinched and not self.cur_flags[0]):
+                return (*self.last_out, info)             # no index: no touch-down
             else:
                 self._apply_count(self.cand, t)
 
@@ -743,6 +740,164 @@ class GestureEngine:
         if RIGID_BODY == "B" and new != self.active:
             self.off_shared.reset()             # one state for all contacts
         self.active = new
+
+
+# ============================== live logging =================================
+class LiveLogger:
+    """Per-frame log of a live session (no images). Flushed every FLUSH_S seconds.
+
+    Same rules as the recorders: temp file + rename, load-back check (save_npz),
+    and a _partial.npz name when the session did not end cleanly.
+    """
+
+    def __init__(self, path, flush_s=10.0, clock=time.monotonic):
+        import numpy as np
+        self._np = np
+        self.path = path
+        self.flush_s = flush_s
+        self.clock = clock
+        self.rows = []
+        self.started = float(time.time())
+        self.t_start = None
+        self.last_flush = None
+        self.last_result = None
+
+    def add(self, t, lm, lmw, flags, angles, pinch, palm, count, click, contacts):
+        np = self._np
+        if self.t_start is None:
+            self.t_start = t
+            self.last_flush = t
+        if lm is None:
+            lm_a = np.full((21, 2), np.nan, np.float32)
+            flags_a = [False] * 4
+            ang_a = [np.nan] * 4
+            pinch_a = palm_a = np.nan
+        else:
+            lm_a = np.asarray(lm, np.float32).reshape(21, 2)
+            flags_a = [bool(x) for x in flags]
+            ang_a = [float(x) for x in angles]
+            pinch_a = float(pinch)
+            palm_a = float(palm)
+        if lmw is None:
+            lmw_a = np.full((21, 3), np.nan, np.float32)
+        else:
+            lmw_a = np.asarray(lmw, np.float32).reshape(21, 3)
+        c = np.full((MAX_CONTACTS, 2), np.nan, np.float32)
+        for i, (x, y) in enumerate(list(contacts)[:MAX_CONTACTS]):
+            c[i] = (float(x), float(y))
+        self.rows.append((float(t - self.t_start), lm_a, lmw_a, flags_a, ang_a,
+                          pinch_a, palm_a, int(count), bool(click), c))
+
+    def arrays(self):
+        np = self._np
+        n = len(self.rows)
+        def col(i, dtype, shape):
+            if not n:
+                return np.zeros((0,) + shape, dtype)
+            return np.asarray([r[i] for r in self.rows], dtype)
+        return dict(
+            ts=col(0, np.float64, ()),
+            lm=col(1, np.float32, (21, 2)),
+            lmw=col(2, np.float32, (21, 3)),
+            det=np.asarray([r[1] is not None and not np.all(np.isnan(r[1])) for r in self.rows], bool)
+                if n else np.zeros((0,), bool),
+            flags=col(3, bool, (4,)),
+            angles=col(4, np.float32, (4,)),
+            pinch=col(5, np.float32, ()),
+            palm=col(6, np.float32, ()),
+            count=col(7, np.int16, ()),
+            click=col(8, bool, ()),
+            contacts=col(9, np.float32, (MAX_CONTACTS, 2)),
+        )
+
+    def flush(self, partial=True):
+        arr = self.arrays()
+        arr["started"] = self._np.float64(self.started)
+        ok, info = save_npz(self.path, partial=partial, **arr)
+        self.last_result = (ok, info)
+        self.last_flush = self.clock()
+        return self.last_result
+
+    def maybe_flush(self):
+        if self.t_start is not None and self.clock() - self.last_flush >= self.flush_s:
+            return self.flush(partial=True)
+        return None
+
+    def close(self, ok=True):
+        return self.flush(partial=not ok)
+
+
+def live_log_path():
+    """Unique path REC_DIR/live_<epoch>.npz."""
+    epoch = int(time.time())
+    while True:
+        path = os.path.join(REC_DIR, f"live_{epoch}.npz")
+        if not os.path.exists(path) and not os.path.exists(
+                os.path.join(REC_DIR, f"live_{epoch}_partial.npz")):
+            return path
+        epoch += 1
+
+
+def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None,
+             log_events=False, should_run=None, max_frames=None, engine=None):
+    """The per-frame loop of the live tool. Returns the GestureEngine."""
+    t0, last_ts, last_n, last_click = clock(), -1, 0, False
+    fps, last_t, rel0, frames = 0.0, t0, None, 0
+    while (should_run() if should_run else True):
+        if max_frames is not None and frames >= max_frames:
+            break
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        frame = cv2.flip(frame, 1)                       # mirror: moving right = right
+        h, w = frame.shape[:2]
+        if engine is None:
+            engine = GestureEngine(w / h)
+
+        now = clock()
+        if rel0 is None:
+            rel0 = now
+        ts = max(int((now - t0) * 1000), last_ts + 1)    # must strictly increase
+        last_ts = ts
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        res = landmarker.detect_for_video(
+            mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
+        lm, hi = pick_hand(res)
+        lmw = None
+        if lm is not None and hi is not None:
+            try:
+                lmw = [(float(p.x), float(p.y), float(p.z))
+                       for p in res.hand_world_landmarks[hi]]
+            except (IndexError, AttributeError, TypeError):
+                lmw = None
+
+        contacts, click, info = engine.update(lm, now)
+        pad.update(contacts, click)
+
+        if log is not None:
+            detected = bool(info.get("flags"))
+            log.add(now, lm, lmw,
+                    info["flags"] if detected else [False] * 4,
+                    info["angles"] if detected else [float("nan")] * 4,
+                    info["pinch"], engine.palm_ratio, len(contacts), click, contacts)
+            log.maybe_flush()
+
+        if log_events:
+            rt = now - rel0
+            if len(contacts) != last_n:
+                print(f"[{rt:8.3f}s] count {last_n} -> {len(contacts)}")
+            if bool(click) != last_click:
+                print(f"[{rt:8.3f}s] {'press' if click else 'release'}")
+        elif len(contacts) != last_n:
+            print(f"contacts: {len(contacts)}")
+        last_n, last_click = len(contacts), bool(click)
+
+        fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
+        last_t = now
+        frames += 1
+        if preview and draw_preview(frame, lm, contacts, click, info, fps):
+            break
+    return engine
 
 
 # ================================== main =====================================
@@ -1023,6 +1178,11 @@ def main():
     ap.add_argument("--only", default="",
                     help="with --guided: comma-separated pose keys to record "
                          "(" + ", ".join(GUIDED_KEYS) + ")")
+    ap.add_argument("--log", action="store_true",
+                    help="write per-frame log to ~/.local/share/campad/recordings/"
+                         "live_<epoch>.npz (no images)")
+    ap.add_argument("--log-events", action="store_true",
+                    help="print only count changes, presses and releases, with timestamps")
     args = ap.parse_args()
     if args.guided and not args.dry_run:
         ap.error("--guided tracks poses only; add --dry-run so no touchpad is created")
@@ -1077,38 +1237,22 @@ def main():
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
 
-    engine = None
-    t0, last_ts, last_n, fps, last_t = time.monotonic(), -1, 0, 0.0, time.monotonic()
+    log = LiveLogger(live_log_path()) if args.log else None
+    if log is not None:
+        print(f"log -> {log.path}")
     print("campad running. Ctrl-C to quit.")
+    clean = False
     try:
-        while running:
-            ok, frame = cap.read()
-            if not ok:
-                continue
-            frame = cv2.flip(frame, 1)                       # mirror: moving right = right
-            h, w = frame.shape[:2]
-            if engine is None:
-                engine = GestureEngine(w / h)
-
-            now = time.monotonic()
-            ts = max(int((now - t0) * 1000), last_ts + 1)    # must strictly increase
-            last_ts = ts
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            res = landmarker.detect_for_video(
-                mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
-            lm, _hi = pick_hand(res)
-
-            contacts, click, info = engine.update(lm, now)
-            pad.update(contacts, click)
-
-            if len(contacts) != last_n:
-                last_n = len(contacts)
-                print(f"contacts: {last_n}")
-            fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
-            last_t = now
-            if args.preview and draw_preview(frame, lm, contacts, click, info, fps):
-                break
+        run_loop(cap, landmarker, pad, preview=args.preview, log=log,
+                 log_events=args.log_events, should_run=lambda: running)
+        clean = True
     finally:
+        if log is not None:
+            ok, info = log.close(ok=clean)
+            if ok:
+                print(f"log saved: {info} ({len(log.rows)} frames)")
+            else:
+                print(f"log save FAILED: {info}")
         pad.close()
         landmarker.close()
         cap.release()

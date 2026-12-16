@@ -17,8 +17,7 @@ def frame(lm, dy=0.0):
 
 class Base(unittest.TestCase):
     KEYS = ("TOUCHDOWN_GATE", "PINCH_RELEASE_FRAMES", "PINCH_OTHERS_MIN",
-            "PINCH_START_FRAMES", "PINCH_DOWN_SPEED_MAX", "PINCH_ARMED",
-            "SWIPE_LATCH")
+            "SWIPE_LATCH", "INDEX_REQUIRED_TOUCHDOWN", "PREFIX_ONLY")
 
     def setUp(self):
         self._saved = {k: getattr(campad, k) for k in self.KEYS}
@@ -43,11 +42,10 @@ class TestDefaults(Base):
         self.assertFalse(campad.TOUCHDOWN_GATE)
         self.assertEqual(campad.PINCH_RELEASE_FRAMES, 1)
         self.assertEqual(campad.PINCH_OTHERS_MIN, 1)
-        self.assertEqual(campad.PINCH_START_FRAMES, 2)
-        self.assertIsNone(campad.PINCH_DOWN_SPEED_MAX)
-        self.assertFalse(campad.PINCH_ARMED)
         self.assertFalse(campad.SWIPE_LATCH)
         self.assertEqual(campad.SWIPE_LATCH_FRAMES, 8)
+        self.assertFalse(campad.INDEX_REQUIRED_TOUCHDOWN)
+        self.assertFalse(campad.PREFIX_ONLY)
 
 
 class TestTouchdownGate(Base):
@@ -131,48 +129,66 @@ class TestPinchReleasePersistence(Base):
         self.assertFalse(eng.pinched)
 
 
-class TestPinchStartGuards(Base):
-    def test_dwell_four_frames(self):
-        campad.PINCH_START_FRAMES = 4
-        eng, st = self.engine([False] * 4, pinch=0.10)
-        for k in range(3):
-            eng.update(frame(LM), 0.1 + 0.033 * k)
-            self.assertFalse(eng.pinched)
-        eng.update(frame(LM), 0.1 + 0.033 * 3)
-        self.assertTrue(eng.pinched)
-
-    def test_block_start_while_moving_down(self):
-        campad.PINCH_DOWN_SPEED_MAX = 0.10
-        eng, st = self.engine([False] * 4, pinch=0.10)
-        eng.update(frame(LM, 0.0), 0.10)
-        for k in range(1, 6):                  # hand moves down fast: +0.01 per frame
-            eng.update(frame(LM, 0.01 * k), 0.10 + 0.033 * k)
-        self.assertFalse(eng.pinched)
-        for k in range(6, 12):                 # stops
-            eng.update(frame(LM, 0.05), 0.10 + 0.033 * k)
-        self.assertTrue(eng.pinched)
-
-    def test_armed_state_requires_recent_open_pinch(self):
-        campad.PINCH_ARMED = True
-        eng, st = self.engine([False] * 4, pinch=0.10)
+class TestIndexPatterns(Base):
+    def test_index_required_touchdown(self):
+        eng, st = self.engine([False, False, True, True])        # 0011: ring + pinky
         for k in range(5):
-            eng.update(frame(LM), 0.1 + 0.033 * k)
-        self.assertFalse(eng.pinched, "no armed state yet")
-        # arm: index ON, pinch open (>0.35), slow hand
-        st["flags"] = [True, False, False, False]
-        st["pinch"] = 0.42
-        eng.update(frame(LM), 0.3)
-        st["flags"] = [False] * 4
-        st["pinch"] = 0.10
-        eng.update(frame(LM), 0.333)
-        eng.update(frame(LM), 0.366)
-        self.assertTrue(eng.pinched, "armed 0.07 s ago")
-        # without a fresh arm the start is blocked
+            c, _click, _info = eng.update(frame(LM), 0.1 + 0.033 * k)
+        self.assertEqual(len(c), 2, "default: 0011 touches down (2 contacts)")
+        campad.INDEX_REQUIRED_TOUCHDOWN = True
+        eng, st = self.engine([False, False, True, True])
+        for k in range(6):
+            c, _click, _info = eng.update(frame(LM), 0.1 + 0.033 * k)
+            self.assertEqual(len(c), 0, "no index flag: no touch-down")
+        st["flags"] = [True, False, False, False]               # 1000: index ON
+        for k in range(3):                                      # debounce 3 frames
+            c, _click, _info = eng.update(frame(LM), 0.1 + 0.033 * (6 + k))
+        self.assertEqual(len(c), 1)
+
+    def test_pinch_latch_allows_touchdown_without_index_flag(self):
+        campad.INDEX_REQUIRED_TOUCHDOWN = True
         eng, st = self.engine([False] * 4, pinch=0.10)
-        eng.update(frame(LM, 0.0), 0.0)
-        for k in range(1, 25):                 # 0.8 s later: armed too long ago
-            eng.update(frame(LM, 0.0), 0.033 * k)
-        self.assertFalse(eng.pinched)
+        for k in range(6):
+            c, _click, _info = eng.update(frame(LM), 0.1 + 0.033 * k)
+        self.assertTrue(eng.pinched)
+        self.assertEqual(len(c), 1)
+
+    def test_prefix_only_holds_non_prefix_patterns(self):
+        campad.PREFIX_ONLY = True
+        eng, st = self.engine([True, True, False, False])        # 1100
+        for k in range(4):
+            c, _click, _info = eng.update(frame(LM), 0.1 + 0.033 * k)
+        self.assertEqual(eng.active, 2)
+        for pat in ([True, False, False, True], [False, False, True, True],
+                    [False, True, False, False], [True, True, False, True]):
+            st["flags"] = pat
+            for k in range(5):
+                c, _click, _info = eng.update(frame(LM), 0.3 + 0.033 * k)
+                self.assertEqual(eng.active, 2, f"{pat} must hold the output")
+        st["flags"] = [True, True, True, True]                   # 1111 is a prefix
+        for k in range(3):
+            c, _click, _info = eng.update(frame(LM), 0.6 + 0.033 * k)
+        self.assertEqual(eng.active, 4)
+
+    def test_prefix_only_blocks_touchdown_on_non_prefix(self):
+        campad.PREFIX_ONLY = True
+        eng, st = self.engine([False, True, True, False])        # 0110
+        for k in range(6):
+            c, _click, _info = eng.update(frame(LM), 0.1 + 0.033 * k)
+            self.assertEqual(len(c), 0)
+
+    def test_prefix_rule_does_not_apply_during_pinch(self):
+        campad.PREFIX_ONLY = True
+        campad.PINCH_RELEASE_FRAMES = 10                # keep the pinch latched
+        eng, st = self.engine([False] * 4, pinch=0.10)
+        for k in range(4):
+            eng.update(frame(LM), 0.1 + 0.033 * k)
+        self.assertTrue(eng.pinched)
+        st["flags"] = [False, False, True, True]                 # non-prefix flags while pinched
+        for k in range(4, 8):
+            eng.update(frame(LM), 0.1 + 0.033 * k)
+        self.assertTrue(eng.pinched)
+        self.assertEqual(eng.active, 1)
 
 
 class TestSwipeLatch(Base):
