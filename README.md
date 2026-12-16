@@ -144,14 +144,36 @@ the code, default off, evidence thin; "reject" means the code was removed.
 | Option (constants) | Default | What it fixes | Evidence (clips / frames) | Status |
 | ------------------ | ------- | ------------- | ------------------------- | ------ |
 | `TOUCHDOWN_GATE`, `TOUCHDOWN_RATIO_MIN` | OFF | touch-down from 0 contacts and pinch start while the hand is edge-on (2D palm length ÷ width below the minimum) | old fist pose 0: 15/15 wrong frames → 0; old lens pose 2 frames; new fist pose 0 (2.58–3.21 s): not fixed (palm 1.10 at onset); 49 frames changed in the 21 phased clips (pinchdrag_r2 45: REST 28, RAISE 17; press 1.49 → 1.57 s; scroll2_down_r3 4 LOWER); `@intended` 83.9% unchanged | keep off |
-| `INDEX_REQUIRED_TOUCHDOWN` | ON | ring + pinky flags ON with index OFF (0011, 0001) touching down as 2 contacts in a fist | both fist failures fixed: old 15/15 → 0/15, new 18/18 → 0/18; new fist pose count% 81 → 100; 0 frames changed in the 21 phased clips, `@intended` 83.9% unchanged; non-prefix flags in the 21 phased clips: 1 frame (`1101`, swipe4_left, outside MOVE+HOLD); 0 in MOVE+HOLD. In-sample: the two fist stretches motivated it; out-of-sample check = live log | adopt (enabled) |
+| `INDEX_REQUIRED_TOUCHDOWN` | ON | ring + pinky flags ON with index OFF (0011, 0001) touching down as 2 contacts in a fist | both fist failures fixed: old 15/15 → 0/15, new 18/18 → 0/18; new fist pose count% 81 → 100; 0 frames changed in the 21 phased clips, `@intended` 83.9% unchanged; non-prefix flags in the 21 phased clips: 1 frame (`1101`, swipe4_left, outside MOVE+HOLD); 0 in MOVE+HOLD. In-sample: the two fist stretches motivated it. Out-of-sample live log (one 178.7 s session, 5233 frames): replay OFF vs ON matched the logged count and click; ON blocked 2 touch-downs (10 contact frames): 24.25 s n=2 flags 0011 (ring+pinky) and 109.69 s n=3 flags 0111 (middle+ring+pinky); 0 presses removed | adopt (enabled) |
 | `PREFIX_ONLY` | OFF | any non-prefix flag pattern (e.g. 0001, 0110, 1101) creating or changing a count; holds the previous output instead | same measured result as `INDEX_REQUIRED_TOUCHDOWN` on all clips (0 changed phased frames, both fist windows → 0); no real pose used a non-prefix pattern in MOVE+HOLD (0 frames in all 7 gestures); index flicker OFF during a 3-finger swipe did not appear (0 non-prefix frames in the swipe clips) | keep off |
 | `SWIPE_LATCH`, `SWIPE_LATCH_FRAMES`, `SWIPE_MOVE_SPEED` | OFF / 8 / 0.10 | ±1 count change during a fast 3/4-finger move | swipe3_right_r2 74 → 76%, changed frames 3 → 2; r3 unchanged; all 83.9 → 84.0%; intended 3 → 4 cost +5 frames ≈ 167 ms | keep off |
-| `PINCH_RELEASE_FRAMES`, `PINCH_OTHERS_MIN` | 1 / 1 | threshold chatter: a held pinch spikes to 0.36 for one frame (> `PINCH_OFF` 0.35), the click releases and re-presses | N = 2/3/4 with others ≥ 2 identical on 3 clips: presses 2 → 1, releases → 0, broken drags 3 → 0, scroll2_down_r3 `@intended` 82 → 100%, integrity 47 → 100%, click held to clip end (`end` = 3); guided pinch pose 5 count 99.1%, click 90.7% (off 1.0–1.34 s) unchanged | adopt candidate |
+| `PINCH_RELEASE_FRAMES`, `PINCH_OTHERS_MIN` | 1 / 1 | threshold chatter: a held pinch spikes to 0.36 for one frame (> `PINCH_OFF` 0.35), the click releases and re-presses | In-sample old clips: N = 2/3/4 with others ≥ 2 identical on 3 clips: presses 2 → 1, releases → 0, broken drags 3 → 0, scroll2_down_r3 `@intended` 82 → 100%, integrity 47 → 100%, click held to clip end (`end` = 3); guided pinch pose 5 count 99.1%, click 90.7% (off 1.0–1.34 s) unchanged. New clips (pre-registered labels; 5 pinch reps with a hand, 4 release events): current OFF=0.35/REL=1 gives 1 press + 1 release on 163411/r2 (64 ms latency), broken drags on 163411/r1 and old r1–r3 (fixed by both variants), 3 presses/2 releases (91, 0 ms) on 160026/r3; REL=3 removes the release on 163411/r2 (release delayed past clip end, `end` 7 → 8 over all 33 clips) and adds +99/+184 ms on the 2 releases of 160026/r3; OFF=0.45 has the same chatter result as REL=3, keeps `end` = 7 and keeps the 64 ms release on 163411/r2; guided steady part (1.5–4.5 s) click 100% for all 3 configs; pinch > 0.35: 3 frames at pose entry, > 0.45: 0. Only n = 4 releases: too thin to adopt | keep off (thin) |
 | `TOUCHDOWN_SETTLE`, `TOUCHDOWN_SETTLE_SPEED`, `TOUCHDOWN_SETTLE_S` | OFF / 0.20 / 0.15 s | touch-down from 0 contacts while the hand is still moving (RAISE, REST); entry starts before MOVE | tuned on the 21 clips: RAISE contact frames 504 → 487 (−17); entry misclassifications 11 → 8 (fixes scroll2_down_r3, spread2_r2, swipe3_right_r1, swipe3_left_r1; breaks swipe3_left_r2); `@intended` 83.9 → 83.3% (swipe3_left_r1 18 → 12); guided new "index" pose touch-down delay 69 → 200 ms, count% 97.2 → 93.4, other guided poses unchanged. X = 0.50 keeps `@intended` and poses, but changes almost nothing (entry mis 11 → 11, RAISE 504 → 502) | keep off |
+| `ANGLE_OFF` sweep (35/40/45/50) | 35 | bent-finger gate on `scroll2_down` | Old clips (in-sample): only r2 improves 55 → 65 → 69 → 75%, r1/r3 stay 0%. New clips (out-of-sample, pre-registered labels from tiles; 163435 r1/r2 100%/84%, r3 70%; 160049 r1/r2/r3 84%/82%/84% at 35): raising `ANGLE_OFF` to 40–50 gives 100/69/70% on 163435 (r2 drops because ring stays ON, 3 contacts, 10 frames) and 84/82/84% on 160049 (r2 80% at 50); lost frames on the new clips are mostly an extra ring finger (n=3), not an index/middle veto; vetoed frames (160049/r3 entry, 8 frames) fail both angle and ratio (e.g. middle 172° ratio 0.43) and do not recover at 50 | keep 35 |
 | `PINCH_START_FRAMES` (pinch-start dwell) | — | candidate: pinch must hold N frames before it starts | N = 2/3/4/5: no fix; static pinch pose count 99.1% and click 90.7% unchanged | reject (removed) |
 | `PINCH_DOWN_SPEED_MAX` | — | candidate: block pinch start while the hand moves down fast | 0.10 ROI units/s: no effect; 0.05 delays r1 press by 0.07 s | reject (removed) |
 | `PINCH_ARMED`, `PINCH_ARM_WINDOW_S`, `PINCH_ARM_SPEED_MAX` | — | candidate: pinch may start only if index was ON, pinch open and hand slow recently | r3 0 presses; `@intended` 79.8% (worse) | reject (removed) |
+
+### Live-log and new-clip findings
+
+Live log `live_1797419109.npz` (one person, one 178.7 s session, 5233 frames,
+29.3 fps, complete, last frame 178.7 s): 67 contact runs, 21 presses and 21
+releases, 0 phantom presses (no press without pinch < 0.24 in the last 0.5 s),
+0 presses still down at the end, 7 runs shorter than 250 ms. 31 touch-downs
+had a 3/4-finger direction that matches an active Hyprland bind (3 left/right,
+3 up/down, 4 up/down); 60 of 67 runs started at hand speed ≥ 0.20 ROI/s.
+Out-of-sample check of `INDEX_REQUIRED_TOUCHDOWN`: it removed 2 touch-downs
+(10 contact frames) from ring+pinky-only poses, 0 presses. The order of actions
+in that session is not known; these counts describe the log, not user intent.
+
+New `set_*` clips (labelled from skeleton-only sheets before engine output; CSV
+files `labels_phased_set_*.csv` in the recordings folder):
+`set_20261216_163435/scroll2_down` r1, r2 formed on all tiles, r3 formed on 3
+tiles and curled on the last; `set_20261216_160049/scroll2_down` r1 tile 1 open
+palm, r2 formed on all tiles, r3 tile 1 curled; `set_20261216_163411/pinchdrag`
+r1, r3 pinched on all tiles, r2 tiles 1–2 pinched then the tracker moved to
+the resting hand at the cheek (tiles 3–4, not formed). `eval_offline.py` now
+keys clips by folder (`set_.../name`) and shows the folder in every row.
 
 ## Run at login (systemd --user)
 
@@ -216,7 +238,7 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python calibrate.py --emit ~/.local/share/campad/recordings/campad_dyn_*.npz   # replay into uinput
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
-.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live
+.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live test_smoke
 ```
 
 Guided pose keys: `fist`, `index`, `two`, `three`, `four`, `pinch`, `tilt`, `lens`.

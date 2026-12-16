@@ -73,10 +73,19 @@ class Tracer(campad.GestureEngine):
 def clip_name(path):
     name = os.path.basename(path).replace(".npz", "")
     if name.startswith("campad_dyn_"):
-        return name[len("campad_dyn_"):]
-    if name.startswith("campad_calib_"):
-        return "pose_" + name[len("campad_calib_"):]
+        name = name[len("campad_dyn_"):]
+    elif name.startswith("campad_calib_"):
+        name = "pose_" + name[len("campad_calib_"):]
+    # key clips by folder so that same-named clips from different sets stay apart
+    folder = os.path.basename(os.path.dirname(path))
+    if folder.startswith("set_"):
+        return folder + "/" + name
     return name
+
+
+def clip_base(name):
+    """Clip name without its folder and rep suffix (for INTENDED lookup)."""
+    return name.split("/")[-1].rsplit("_r", 1)[0]
 
 
 def tight_count(lm):
@@ -200,7 +209,7 @@ def analyse(name, rec, intended):
     for r in det:
         if r["n"] == 0 and r["reason"] in hist:
             hist[r["reason"]] += 1
-    base = name.rsplit("_r", 1)[0] if "_r" in name else name
+    base = clip_base(name)
     pinch_clip = base in PINCH_CLIPS
     false_press = 0 if pinch_clip else len(presses)
     first_release = releases[0] if releases else None
@@ -261,7 +270,7 @@ def main():
     rows = []
     for f in files:
         name, rec = run_clip(f)
-        base = name.rsplit("_r", 1)[0] if "_r" in name else name
+        base = clip_base(name)
         intended = INTENDED.get(base)
         if intended is None:
             continue
@@ -273,12 +282,12 @@ def main():
           f"STABLE={campad.STABLE_FRAMES} LOST={campad.LOST_FRAMES}")
     print(f"in-gesture = MOVE+HOLD phases for phased clips, else detected frames "
           f"minus {LEAD}s / {TAIL}s; tap-like < {TAP_S * 1000:.0f} ms and < {TAP_MM} mm\n")
-    print(f"{'clip':17s} {'fr':>4s} {'det':>4s} {'ing':>4s} {'@exp%':>6s} {'set':>4s} "
+    print(f"{'clip (folder/name)':36s} {'fr':>4s} {'det':>4s} {'ing':>4s} {'@exp%':>6s} {'set':>4s} "
           f"{'@stab%':>6s} {'chg':>4s} {'prs':>4s} {'fals':>5s} {'tap':>4s} | "
           f"{'rel':>3s} {'str':>3s} {'brk':>3s} {'end':>3s}  reasons")
     for r in rows:
         h = " ".join(f"{k[:4]}={v}" for k, v in r["hist"].items() if v)
-        print(f"{r['clip']:17s} {r['frames']:4d} {r['det']:4d} {r['n_in']:4d} "
+        print(f"{r['clip']:36s} {r['frames']:4d} {r['det']:4d} {r['n_in']:4d} "
               f"{r['pct']:6.0f} {r['n_stable']:4d} {r['pct_stable']:6.0f} "
               f"{r['changes']:4d} {r['presses']:4d} {r['false']:5d} "
               f"{r['taps']:4d} | {r['releases']:3d} {r['stray']:3d} {r['broken']:3d} "
@@ -327,10 +336,17 @@ def main():
 
     print("\nper gesture (@exp% by rep):")
     for gesture in INTENDED:
-        sel = [r for r in rows if r["clip"].rsplit("_r", 1)[0] == gesture]
+        sel = [r for r in rows if clip_base(r["clip"]) == gesture]
         if sel:
-            print(f"  {gesture:14s} " + " | ".join(
-                f"{r['clip'].rsplit('_r', 1)[-1]}:{r['pct']:.0f}%" for r in sel))
+            parts = []
+            for r in sel:
+                if "/" in r["clip"]:
+                    folder, nm = r["clip"].split("/", 1)
+                    tag = f"{folder.replace('set_', '')}/{nm.rsplit('_r', 1)[-1]}"
+                else:
+                    tag = r["clip"].rsplit("_r", 1)[-1]
+                parts.append(f"{tag}:{r['pct']:.0f}%")
+            print(f"  {gesture:14s} " + " | ".join(parts))
 
 
 if __name__ == "__main__":

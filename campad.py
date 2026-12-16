@@ -89,6 +89,8 @@ def recording_files():
     """
     files = (sorted(glob.glob(os.path.join(REC_DIR, "campad_dyn_*.npz")))
              + sorted(glob.glob(os.path.join(REC_DIR, "campad_calib_*.npz")))
+             + sorted(glob.glob(os.path.join(REC_DIR, "set_*", "campad_dyn_*.npz")))
+             + sorted(glob.glob(os.path.join(REC_DIR, "set_*", "campad_calib_*.npz")))
              + sorted(f for g in LEGACY_GLOBS for f in glob.glob(g)))
     return [f for f in files if not f.endswith("_partial.npz")]
 
