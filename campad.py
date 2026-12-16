@@ -251,6 +251,10 @@ PREFIX_ONLY = False
 TOUCHDOWN_SETTLE = False
 TOUCHDOWN_SETTLE_SPEED = 0.20
 TOUCHDOWN_SETTLE_S = 0.15
+# SETTLE_MIN_CONTACTS: the settle gate applies only to touch-downs with at least
+# this many contacts. 1 = all touch-downs (default). 3 = only 3/4-finger swipes,
+# so pointer (1) and 2-finger scroll touch-downs are not delayed.
+SETTLE_MIN_CONTACTS = 1
 
 # One-euro filter (smooths jitter at rest, stays responsive when moving fast)
 ONE_EURO = dict(min_cutoff=1.2, beta=6.0)
@@ -676,7 +680,7 @@ class GestureEngine:
                   and not self.pinched and not self.cur_flags[0]):
                 return (*self.last_out, info)             # no index: no touch-down
             elif (TOUCHDOWN_SETTLE and self.active == 0 and self.cand > 0
-                  and not self._settled(t)):
+                  and self.cand >= SETTLE_MIN_CONTACTS and not self._settled(t)):
                 return (*self.last_out, info)             # hand still moving: wait
             else:
                 self._apply_count(self.cand, t)
@@ -948,7 +952,8 @@ def live_log_path():
 
 
 def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None,
-             log_events=False, should_run=None, max_frames=None, engine=None):
+             log_events=False, should_run=None, max_frames=None, engine=None,
+             max_contacts=MAX_CONTACTS):
     """The per-frame loop of the live tool. Returns the GestureEngine."""
     t0, last_ts, last_n, last_click = clock(), -1, 0, False
     fps, last_t, rel0, frames = 0.0, t0, None, 0
@@ -981,6 +986,8 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
                 lmw = None
 
         contacts, click, info = engine.update(lm, now)
+        if len(contacts) > max_contacts:
+            contacts = contacts[:max_contacts]           # cap emitted contacts
         pad.update(contacts, click)
 
         if log is not None:
@@ -1292,7 +1299,12 @@ def main():
                          "live_<epoch>.npz (no images)")
     ap.add_argument("--log-events", action="store_true",
                     help="print only count changes, presses and releases, with timestamps")
+    ap.add_argument("--max-contacts", type=int, default=MAX_CONTACTS,
+                    help=f"cap emitted contacts (1..{MAX_CONTACTS}, default {MAX_CONTACTS}); "
+                         "2 keeps 3/4-finger gestures unreachable")
     args = ap.parse_args()
+    if not (1 <= args.max_contacts <= MAX_CONTACTS):
+        ap.error(f"--max-contacts must be 1..{MAX_CONTACTS}")
     if args.guided and not args.dry_run:
         ap.error("--guided tracks poses only; add --dry-run so no touchpad is created")
     if args.only and not args.guided:
@@ -1354,7 +1366,8 @@ def main():
     log_result = None
     try:
         run_loop(cap, landmarker, pad, preview=args.preview, log=log,
-                 log_events=args.log_events, should_run=lambda: running)
+                 log_events=args.log_events, should_run=lambda: running,
+                 max_contacts=args.max_contacts)
         clean = True
     finally:
         # Always release every resource, even when one close() raises.

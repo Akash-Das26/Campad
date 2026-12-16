@@ -171,6 +171,35 @@ class TestAnalyseLive(unittest.TestCase):
         self.assertIn("contact runs:", out.stdout)
         self.assertIn("press without pinch", out.stdout)
 
+    def test_hypr_events_alignment_and_cli(self):
+        runs = [r for r in self.res["runs"] if r["n_first"] >= 3]
+        self.assertEqual(len(runs), 1)
+        started = float(self.data["started"])
+        w0 = started + runs[0]["start"]
+        with tempfile.TemporaryDirectory() as tmp:
+            hpath = os.path.join(tmp, "hypr_test.log")
+            with open(hpath, "w", encoding="utf-8") as fh:
+                fh.write("%.3f workspace>>1\n" % (w0 - 1.0))       # before: excluded
+                fh.write("%.3f workspace>>2\n" % (w0 + 0.2))       # inside 2 s
+                fh.write("%.3f activewindow>>foo,bar\n" % (w0 + 1.9))
+                fh.write("%.3f openlayer>>x\n" % (w0 + 2.5))      # outside 2 s
+            ev = analyse_live.load_hypr_events(hpath)
+            self.assertEqual(len(ev), 4)
+            hy = analyse_live.hypr_align(self.data, self.res, ev)
+            self.assertEqual(len(hy["rows"]), 1)
+            near = [e for _, e in hy["rows"][0]["events"]]
+            self.assertEqual(near, ["workspace>>2", "activewindow>>foo,bar"])
+            text = analyse_live.report_hypr(self.data, self.res, hy, hpath)
+            self.assertIn("(f) Hyprland events within 2.0 s", text)
+            self.assertIn("clock alignment", text)
+            self.assertIn("+0.200 s  workspace>>2", text)
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
+                os.path.abspath(__file__)), "analyse_live.py"), self.path,
+                "--hypr-events", hpath], capture_output=True, text=True, timeout=120)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("(f) Hyprland events within 2.0 s", out.stdout)
+            self.assertIn("workspace>>2", out.stdout)
+
     def test_source_has_no_replay_or_device_calls(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                "analyse_live.py")) as fh:

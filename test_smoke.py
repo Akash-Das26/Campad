@@ -137,6 +137,15 @@ class TestMainSmoke(unittest.TestCase):
         self._run(["--dry-run", "--log"],
                   FakeCap(action="raise", at=100), clean_exit=False)
 
+    def test_max_contacts_cli_validation(self):
+        import subprocess
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "campad.py")
+        for bad in ("0", "5"):
+            out = subprocess.run([sys.executable, script, "--max-contacts", bad],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(out.returncode, 2, out.stderr)
+            self.assertIn("--max-contacts must be 1..", out.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

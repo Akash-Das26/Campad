@@ -20,7 +20,8 @@ def frame(lm, dy=0.0):
 class Base(unittest.TestCase):
     KEYS = ("TOUCHDOWN_GATE", "PINCH_RELEASE_FRAMES", "PINCH_OTHERS_MIN",
             "SWIPE_LATCH", "INDEX_REQUIRED_TOUCHDOWN", "PREFIX_ONLY",
-            "TOUCHDOWN_SETTLE", "TOUCHDOWN_SETTLE_SPEED", "TOUCHDOWN_SETTLE_S")
+            "TOUCHDOWN_SETTLE", "TOUCHDOWN_SETTLE_SPEED", "TOUCHDOWN_SETTLE_S",
+            "SETTLE_MIN_CONTACTS")
 
     def setUp(self):
         self._saved = {k: getattr(campad, k) for k in self.KEYS}
@@ -52,6 +53,7 @@ class TestDefaults(Base):
         self.assertFalse(campad.TOUCHDOWN_SETTLE)
         self.assertEqual(campad.TOUCHDOWN_SETTLE_SPEED, 0.20)
         self.assertEqual(campad.TOUCHDOWN_SETTLE_S, 0.15)
+        self.assertEqual(campad.SETTLE_MIN_CONTACTS, 1)
 
 
 class TestTouchdownGate(Base):
@@ -296,6 +298,28 @@ class TestTouchdownSettle(Base):
             st["flags"] = [True, True, True, False]
             c, _click, _info = eng.update(frame(LM, 0.08 * k), ts[k])
         self.assertEqual(len(c), 3)
+
+    def test_settle_min_contacts_3_leaves_one_and_two_fingers_alone(self):
+        campad.TOUCHDOWN_SETTLE = True
+        campad.SETTLE_MIN_CONTACTS = 3
+        ts = [0.1 + 0.033 * k for k in range(8)]
+        for flags, want in (([True, False, False, False], 1),
+                            ([True, True, False, False], 2),
+                            ([True, True, True, False], 0)):
+            eng, st = self.engine(flags)
+            n = [len(eng.update(frame(LM, 0.08 * k), t)[0])
+                 for k, t in enumerate(ts)]
+            self.assertEqual(max(n), want, f"flags {flags}")
+
+    def test_settle_min_contacts_1_gates_all(self):
+        campad.TOUCHDOWN_SETTLE = True
+        campad.SETTLE_MIN_CONTACTS = 1
+        ts = [0.1 + 0.033 * k for k in range(8)]
+        for flags in ([True, False, False, False], [True, True, False, False]):
+            eng, st = self.engine(flags)
+            n = [len(eng.update(frame(LM, 0.08 * k), t)[0])
+                 for k, t in enumerate(ts)]
+            self.assertEqual(max(n), 0, f"flags {flags}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Read-only logger for the Hyprland event socket.
+
+    .venv/bin/python hypr_events.py                 # until Ctrl-C / SIGTERM
+    .venv/bin/python hypr_events.py --duration 120  # stop after 120 s
+
+It connects to Hyprland's event socket (`.socket2.sock`, read-only) and never
+sends a command or a dispatch request. Each event line is written with a wall
+clock timestamp (Unix epoch, 3 decimals) to
+~/.local/share/campad/recordings/hypr_<epoch>.log.
+
+Offline only; it does not change Hyprland. To test with a fake socket use
+--socket PATH and --out FILE.
+"""
+import argparse
+import glob
+import os
+import signal
+import socket
+import sys
+import time
+
+
+def socket_path(sig=None, xdg=None):
+    """Find Hyprland's read-only event socket (newest one if several)."""
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") if sig is None else sig
+    xdg = os.environ.get("XDG_RUNTIME_DIR") if xdg is None else xdg
+    cand = []
+    if sig:
+        if xdg:
+            cand.append(os.path.join(xdg, "hypr", sig, ".socket2.sock"))
+        cand.append(os.path.join("/tmp/hypr", sig, ".socket2.sock"))
+    if xdg:
+        cand += glob.glob(os.path.join(xdg, "hypr", "*", ".socket2.sock"))
+    cand += glob.glob("/tmp/hypr/*/.socket2.sock")
+    seen = []
+    for p in cand:
+        if p not in seen and os.path.exists(p):
+            seen.append(p)
+    if not seen:
+        return cand[0] if cand else None
+    return max(seen, key=os.path.getmtime)
+
+
+def log_path_for(epoch, rec_dir=None):
+    if rec_dir is None:
+        rec_dir = os.path.join(os.path.expanduser("~/.local/share/campad"), "recordings")
+    return os.path.join(rec_dir, "hypr_%d.log" % int(epoch))
+
+
+class HyprEventLogger:
+    """Read lines from an AF_UNIX stream socket and write timestamped lines."""
+
+    def __init__(self, path=None, out=None, rec_dir=None, clock=time.time):
+        self.path = path or socket_path()
+        self.started = float(clock())
+        self.out = out or log_path_for(self.started, rec_dir)
+        self.clock = clock
+
+    def run(self, max_seconds=None):
+        """Connect, read until EOF/stop/max_seconds. Returns number of lines."""
+        if not self.path:
+            raise OSError("no Hyprland event socket path (set HYPRLAND_INSTANCE_SIGNATURE)")
+        folder = os.path.dirname(self.out)
+        if folder:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+        stop = False
+
+        def on_signal(*_):
+            nonlocal stop
+            stop = True
+
+        old = {}
+        for name in (signal.SIGINT, signal.SIGTERM):
+            try:
+                old[name] = signal.getsignal(name)
+                signal.signal(name, on_signal)
+            except (ValueError, OSError):
+                pass
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        count = 0
+        t_end = None if max_seconds is None else time.monotonic() + float(max_seconds)
+        try:
+            sock.settimeout(0.25)
+            sock.connect(self.path)
+            buf = b""
+            with open(self.out, "a", encoding="utf-8") as fh:
+                while not stop:
+                    if t_end is not None and time.monotonic() >= t_end:
+                        break
+                    try:
+                        chunk = sock.recv(4096)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        raw, buf = buf.split(b"\n", 1)
+                        line = raw.decode("utf-8", "replace").strip()
+                        if not line:
+                            continue
+                        fh.write("%.3f %s\n" % (float(self.clock()), line))
+                        fh.flush()
+                        count += 1
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            for name, handler in old.items():
+                try:
+                    signal.signal(name, handler)
+                except (ValueError, OSError):
+                    pass
+        return count
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Read-only Hyprland event logger")
+    ap.add_argument("--socket", default=None, help="event socket path (default: Hyprland .socket2.sock)")
+    ap.add_argument("--out", default=None, help="output log (default: ~/.local/share/campad/recordings/hypr_<epoch>.log)")
+    ap.add_argument("--duration", type=float, default=None, help="stop after N seconds (default: until stopped)")
+    args = ap.parse_args(argv)
+    if args.out and not args.socket and not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        ap.error("no socket path found: set HYPRLAND_INSTANCE_SIGNATURE")
+    log = HyprEventLogger(path=args.socket, out=args.out)
+    print("hypr events -> %s" % log.out)
+    try:
+        n = log.run(max_seconds=args.duration)
+    except OSError as exc:
+        print("hypr_events: %s" % exc, file=sys.stderr)
+        return 1
+    print("wrote %d events to %s" % (n, log.out))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

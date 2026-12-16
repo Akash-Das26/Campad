@@ -3,6 +3,7 @@
 
     .venv/bin/python analyse_live.py                      # newest live_*.npz
     .venv/bin/python analyse_live.py <path/to/live.npz>
+    .venv/bin/python analyse_live.py <path/to/live.npz> --hypr-events <hypr.log>
 
 Offline only. It reads the .npz, never the camera.
 """
@@ -356,14 +357,107 @@ def report(path, data, res):
     return "\n".join(lines)
 
 
+def load_hypr_events(path):
+    """Read hypr_<epoch>.log: '<epoch.3f> <event line>' per line."""
+    out = []
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(None, 1)
+            if len(parts) < 2:
+                continue
+            try:
+                t = float(parts[0])
+            except ValueError:
+                continue
+            out.append((t, parts[1]))
+    return out
+
+
+def hypr_align(data, res, events, window=2.0):
+    """For each n>=3 touch-down (n_first >= 3), list Hyprland events 0..window s after it.
+
+    Clock alignment: live-log wall time = log['started'] + frame ts.
+    Accuracy is about one camera frame (frame gap p95), plus the time from
+    LiveLogger init to the first camera frame, which is not stored.
+    """
+    started = data.get("started")
+    rows = []
+    if started is None:
+        return dict(started=None, rows=rows, window=window, events=len(events))
+    started = float(started)
+    for i, r in enumerate(res["runs"], 1):
+        if r["n_first"] < 3:
+            continue
+        w0 = started + r["start"]
+        near = [(t, ev) for t, ev in events if 0.0 <= t - w0 <= window]
+        rows.append(dict(run=i, start=r["start"], wall=w0, n_first=r["n_first"],
+                         swipe=r["swipe"], events=near))
+    return dict(started=started, rows=rows, window=window, events=len(events))
+
+
+def report_hypr(data, res, hypr, path):
+    lines = []
+    lines.append("(f) Hyprland events within %.1f s after each n>=3 touch-down: %s"
+                 % (hypr["window"], path))
+    if hypr.get("started") is None:
+        lines.append("    cannot align: this live log has no 'started' start time")
+        return "\n".join(lines)
+    f = res["fps"]
+    lines.append("    clock alignment: wall time = started (%.3f) + log ts; accuracy about "
+                 "one frame (frame gap p50 %.1f ms, p95 %.1f ms) plus logger-init to "
+                 "first-frame delay (not stored)"
+                 % (hypr["started"], f["gap_p50"], f["gap_p95"]))
+    matched = sum(1 for r in hypr["rows"] if r["events"])
+    lines.append("    n>=3 touch-downs: %d, with at least one event in the window: %d, "
+                 "events in file: %d" % (len(hypr["rows"]), matched, hypr["events"]))
+    for r in hypr["rows"]:
+        lines.append("    run %-2d t=%7.2f s (wall %.3f) n=%d swipe=%-5s events: %d"
+                     % (r["run"], r["start"], r["wall"], r["n_first"], r["swipe"],
+                        len(r["events"])))
+        for t, ev in r["events"]:
+            lines.append("        +%.3f s  %s" % (t - r["wall"], ev))
+    return "\n".join(lines)
+
+
 def main(argv):
-    path = argv[1] if len(argv) > 1 else newest_log()
+    args = list(argv[1:])
+    hypr_path = None
+    path = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--hypr-events":
+            if i + 1 >= len(args):
+                print("--hypr-events needs a file path", file=sys.stderr)
+                return 2
+            hypr_path = args[i + 1]
+            i += 2
+        elif a.startswith("--hypr-events="):
+            hypr_path = a.split("=", 1)[1]
+            i += 1
+        elif path is None:
+            path = a
+            i += 1
+        else:
+            print("unexpected argument: %s" % a, file=sys.stderr)
+            return 2
+    path = path or newest_log()
     if not path or not os.path.exists(path):
         print("no live log found (use: analyse_live.py <live_*.npz>)")
         return 2
     data = load(path)
     res = analyse(data)
     print(report(path, data, res))
+    if hypr_path is not None:
+        if not os.path.exists(hypr_path):
+            print("hypr events file not found: %s" % hypr_path, file=sys.stderr)
+            return 2
+        events = load_hypr_events(hypr_path)
+        hypr = hypr_align(data, res, events)
+        print(report_hypr(data, res, hypr, hypr_path))
     return 0
 
 

@@ -57,8 +57,25 @@ class FakeEngine:
 
 
 class FakePad:
+    def __init__(self):
+        self.seen = []
+
     def update(self, contacts, click=False):
-        pass
+        self.seen.append((list(contacts), bool(click)))
+
+
+def _tick_clock():
+    ticks = iter([i * 0.05 for i in range(1000)])
+    return lambda: next(ticks)
+
+
+class ScriptedFourEngine:
+    """Always emits four contacts."""
+    palm_ratio = 1.5
+
+    def update(self, lm, t):
+        return [(1.0, 1.0), (2.0, 2.0), (3.0, 3.0), (4.0, 4.0)], False, {
+            "flags": [True, True, True, True], "angles": [5.0] * 4, "pinch": 0.5}
 
 
 class TestLiveLog(unittest.TestCase):
@@ -211,6 +228,32 @@ class TestLiveLog(unittest.TestCase):
             self.assertAlmostEqual(float(d["lm"][0, 0, 0]), 0.5)
             self.assertAlmostEqual(float(d["lmw"][0, 0, 0]), 0.0)
             self.assertTrue(bool(d["flags"][0, 0]))
+
+    def test_max_contacts_caps_emitted_contacts(self):
+        path = os.path.join(self.tmp.name, "live_10.npz")
+        log = campad.LiveLogger(path)
+        pad = FakePad()
+        engine = ScriptedFourEngine()
+        campad.run_loop(FakeCap(), FakeLandmarker(), pad, clock=_tick_clock(),
+                        log=log, log_events=True, max_frames=4, engine=engine,
+                        max_contacts=2)
+        ok, info = log.close(ok=True)
+        self.assertTrue(ok, info)
+        self.assertEqual([len(c) for c, _ in pad.seen], [2, 2, 2, 2])
+        with np.load(path, allow_pickle=False) as d:
+            self.assertEqual(d["count"].tolist(), [2, 2, 2, 2])
+            self.assertEqual(float(d["contacts"][0, 1, 0]), 2.0)
+            self.assertTrue(np.isnan(d["contacts"][0, 2, 0]))
+
+    def test_max_contacts_default_four(self):
+        path = os.path.join(self.tmp.name, "live_11.npz")
+        log = campad.LiveLogger(path)
+        pad = FakePad()
+        campad.run_loop(FakeCap(), FakeLandmarker(), pad, clock=_tick_clock(),
+                        log=log, max_frames=3, engine=ScriptedFourEngine())
+        ok, _ = log.close(ok=True)
+        self.assertTrue(ok)
+        self.assertEqual([len(c) for c, _ in pad.seen], [4, 4, 4])
 
     def test_live_log_path_unique(self):
         p1 = campad.live_log_path()
