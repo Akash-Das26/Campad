@@ -72,8 +72,11 @@ the engine constants as metadata; no images) to
 `~/.local/share/campad/recordings/live_<epoch>.npz`. Each frame also stores hand
 identity for the chosen hand: `n_hands` (hands detected), `hand_i` (chosen hand
 index, -1 if none), `hand_label` (handedness label) and `hand_score` (handedness
-confidence). Old logs without these fields still load; `analyse_live.py` reports
-them when present and says "not stored" for old logs. Frames go into preallocated
+confidence), plus `hand_centres` (ROI-normalised centres of both detected hands,
+`[u0, v0, u1, v1]`, NaN for a missing hand, in detection order). Old logs without
+these fields still load; `analyse_live.py` reports them when present and says
+"not stored" for old logs. `campad.py` line-buffers stdout when it is not a TTY,
+and `--ready-file PATH` creates PATH when the camera loop starts. Frames go into preallocated
 numpy buffers. The periodic flush every 10 s runs on a background thread without
 the load-back check, so the camera loop does not wait for the write; the save at
 exit is synchronous and does the load-back check. Saves use the same
@@ -111,37 +114,38 @@ the unrecorded delay from logger start to the first camera frame.
 trial data exists. `trial_cues.py` prints each cue large, one cue at a time,
 with a once-per-second countdown line (`TIME LEFT: N s | CUE TEXT`), sends a
 short `notify-send` when available, and saves wall-clock cue times to
-`~/.local/share/campad/recordings/cues_<epoch>.json`. Trial scoring reports
+`~/.local/share/campad/recordings/cues_<epoch>.json`. It refuses to start
+unless the ready file exists or a `campad.py --log` process is running
+(`--force` overrides). It writes the cue JSON at start, after each cue and on
+Ctrl-C; an interrupted file has `"partial": true`. Trial scoring reports
 contact-run fragmentation, extra-finger frames and the tracked hand identity
 for each cue window.
 
-Trial A (`--max-contacts 2`: pointer, clutch, click, drag, scroll; 25 cues,
-153 s):
+One command per script starts `hypr_events.py`, starts `campad.py` with `--log`
+and a ready file, waits up to 25 s for the ready file (it aborts cleanly if it
+never appears), runs `trial_cues.py`, stops campad first and then
+`hypr_events.py`, and checks that the live log, cue JSON and Hyprland log exist
+and are complete. It runs no analysis.
 
 ```bash
-# terminal 1 (optional event log)
-.venv/bin/python hypr_events.py --duration 240
-# terminal 2
-.venv/bin/python campad.py --max-contacts 2 --log --log-events
-# terminal 3, after campad prints "campad running"
-.venv/bin/python trial_cues.py --script A
-# after the cues: Ctrl-C campad, then Ctrl-C hypr_events if still running
-.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \
-    --cues ~/.local/share/campad/recordings/cues_<epoch>.json \
-    --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log
+.venv/bin/python run_trial.py --script A
+.venv/bin/python run_trial.py --script B
+# optional: --no-hypr; script B: --with-4finger --with-vertical
 ```
 
-Trial B (full gestures with Hyprland event log; 15 cues, 84 s):
+Script A passes `--max-contacts 2`; script B uses the default 4 contacts. The
+launcher prints the paths and sizes of the saved files and fails if a file is
+missing or partial. `campad.py` line-buffers stdout when it is not a TTY, and
+`--ready-file PATH` creates PATH when the camera loop starts.
+
+Manual protocol (three terminals): start `hypr_events.py` first, then
+`campad.py --log --log-events --ready-file ~/.local/share/campad/recordings/campad.ready`,
+wait for "campad running", then
+`trial_cues.py --script A --ready-file ~/.local/share/campad/recordings/campad.ready`.
+Stop `campad.py` with Ctrl-C first, then stop `hypr_events.py` with Ctrl-C.
+Run `analyse_live.py` after both files are saved:
 
 ```bash
-# terminal 1
-.venv/bin/python hypr_events.py --duration 150
-# terminal 2
-.venv/bin/python campad.py --log --log-events
-# terminal 3, after campad prints "campad running"
-.venv/bin/python trial_cues.py --script B
-# optional extra cues (default off): add --with-4finger and/or --with-vertical
-# after the cues: Ctrl-C campad, then Ctrl-C hypr_events if still running
 .venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \
     --cues ~/.local/share/campad/recordings/cues_<epoch>.json \
     --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log
@@ -149,11 +153,8 @@ Trial B (full gestures with Hyprland event log; 15 cues, 84 s):
 
 Protocol: stand about arm's length from the camera with the palm facing it and
 the hand inside the ROI box. Keep the other hand out of the frame. Start on an
-empty workspace. Start `hypr_events.py` first, then `campad.py`, wait for
-"campad running", then start `trial_cues.py`. Follow the cue text; the script
-moves to the next cue by itself. Stop `campad.py` with Ctrl-C first, then stop
-`hypr_events.py` with Ctrl-C. Run `analyse_live.py` after both files are saved.
-Cue windows allow 2 s reaction time and stop at the next cue start.
+empty workspace. Follow the cue text; the script moves to the next cue by
+itself. Cue windows allow 2 s reaction time and stop at the next cue start.
 
 ## Hyprland configuration
 
@@ -341,6 +342,112 @@ measured on new trial data. No camera, uinput or replay was used.
   (the lost-data note had folded fingers with ratio up to about 2.5). No rule
   is proposed or implemented.
 
+### Scripted trial pairs (in-sample, 2026-12-17)
+
+These two pairs were recorded on 2026-12-17 14:01-14:09, before the Dec 17
+14:38 additions to `trial_criteria.md`. The original criteria are in commit
+`4e8f639` (2026-12-16 18:22:58 +0530; the pre-registration note said 17:57);
+the additions are in commit `bb7edc6` (2026-12-17 14:45:07 +0530, file mtime
+14:39:22). Scores below use the original criteria; fragmentation, extra-finger
+frames and hand identity are post-hoc and labelled. Both logs are old format
+(14 keys) and do not store hand identity: "not stored". One person, two
+sessions; in-sample (nothing was tuned on these pairs).
+
+File times and alignment:
+- Script A: `live_1797496288.npz` mtime 14:05:13 (start 14:01:28, 224.0 s),
+  `cues_1797496302.json` mtime 14:04:16 (first cue 14.9 s after log start,
+  last window end 53.3 s before log end), `hypr_1797496275.log` mtime 14:05:08
+  (events -10.9 to +221.0 s around log start). All 25 cue windows are inside
+  the log span.
+- Script B: `live_1797496572.npz` mtime 14:09:48 (start 14:06:12, 215.5 s),
+  `cues_1797496672.json` mtime 14:09:17 (first cue 100.6 s after log start,
+  last window end 28.5 s before log end), `hypr_1797496559.log` mtime 14:08:29
+  (events -12.3 to +136.9 s; the log ends before the SWIPE3 cues). All 15 cue
+  windows are inside the log span. The same live log also contains an earlier
+  script B attempt (`cues_1797496582.json`, log t 10.1-94.7 s).
+
+Script A (25 cues; `--max-contacts 2`):
+- OUT n=2: 1 pass, 1 fail (cue 1 had two 2-finger runs, 1.23 s scroll and
+  1.20 s pinch; cue 25 pass).
+- ENTER n=3: 2 pass, 1 fail (cue 2 reached n=2, not 1; cues 3 and 4 reached 1).
+- HOLD STILL n=2: 1 pass, 1 fail (cue 6 had one press at 54.67 s, released at
+  54.74 s; no count changes). Rest jitter: cue 5 n=198, p50 0.025 mm, p95
+  0.245 mm, max 0.544 mm; cue 6 n=214, p50 0.028 mm, p95 0.120 mm, max
+  10.116 mm; pooled n=1 n=412, p50 0.026 mm, p95 0.158 mm (about 0.4-0.5 px
+  p50 and 2.5-3.0 px p95 on eDP-1 1920x1200 with a 100x75 mm pad).
+- POINTER n=1 and CLUTCH n=3: no criterion in `trial_criteria.md`, not scored.
+  Raw: 2 presses in POINTER, 1 press in CLUTCH cue 8, 1 press in cue 10.
+- CLICK n=3: 2 pass (cues 12, 13), 1 fail (cue 11: press at 101.41 s, no
+  release in its window; released at 103.08 s in cue 12). Cue 12 has two
+  releases in its window (103.08 s from cue 11 and 104.21 s from its own
+  press); the scorer passes it, a strict "exactly one release" reading fails
+  it. Missed 0, extra 0.
+- DOUBLE-CLICK n=2: 0 pass, 2 fail. Cue 14 had 4 presses (extra; first press
+  released before the second); cue 15 had 1 press (missed).
+- DRAG n=3: 1 pass (cue 17), 2 fail. Cue 16 had 2 presses; cue 18 had 2 contact
+  runs (split, not by a count change). Count changes inside drag runs: 0.
+- SCROLL n=6: 3 pass (up 2/3, down 1/3), 3 fail. Direction match: up 1/3,
+  down 1/3. Contact runs per scroll cue: [1, 0, 1, 1, 0, 0] (up [1,0,1], down
+  [1,0,0]).
+- SWIPE3: none. Unintended n>=3 touch-downs: 0 in 155.8 s non-swipe time
+  (2.60 min) = 0.00/min. Stray presses: 6 (30.49, 54.67, 64.51, 68.29, 72.79,
+  94.90 s). Hyprland log: 16 workspace switches (deduped pairs), no swipe cues.
+- Post-hoc: extra-finger frames 0; fragmentation runs per cue SCROLL
+  [1,0,1,1,0,0], DRAG [1,1,2], HOLD STILL [1,1]; hand identity not stored.
+
+Script B (15 cues; default 4 contacts):
+- OUT n=2: 2 pass.
+- ENTER n=6: 4 pass (cues 2, 3, 4, 7), 2 fail (cue 5 reached n=2 not 3; cue 6
+  reached n=3 not 4). n=2 class: cues 2 and 3 scroll; swipe directions: cue 4
+  right, cue 5 right, cue 6 down, cue 7 up. Bind-would-fire (current bind
+  list): cues 4, 6, 7 match a 3/4-finger bind; cue 5 starts at n=2 (no bind).
+- SWIPE3 n=6: 0 pass, 6 fail. Cue 12 had the right direction (right, n=3) but
+  no workspace event in 2 s; cues 8, 9, 11, 13 had a wrong direction; cue 10
+  started at n=1. Runs per swipe: 1 for all 6. Workspace events matching
+  swipes: 0 (the Hyprland log ends at log t 136.9 s, before the SWIPE3 cues at
+  142.9-167.0 s). Extra-finger frames (post-hoc): 8 in cue 11, 10 in cue 13.
+- HOLD STILL n=1: 1 pass (no presses, no count changes); 2 contact runs
+  (168.20-171.14 s and 172.37-175.90 s). Rest jitter n=161, p50 0.047 mm,
+  p95 0.157 mm, max 0.591 mm (about 0.8-0.9 px p50, 2.5-3.0 px p95).
+- Unintended n>=3 touch-downs: 5 in 62.4 s non-swipe time (1.04 min) =
+  4.81/min. All 5 are in cues that expect 3 or 4 contacts (ENTER cues 4, 6, 7
+  and two HOLD STILL runs), so this metric is inflated by the script design.
+  Stray presses: 4 (65.36, 78.33, 85.74, 151.29 s); the first three are in the
+  earlier script B attempt, the last is in SWIPE3 cue 10.
+- Post-hoc: fragmentation runs per cue SWIPE3 [1,1,1,1,1,1], HOLD STILL [2];
+  extra-finger frames 18 in 2 SWIPE3 cues; hand identity not stored.
+
+### Hand identity in the new log (in-sample, `live_1797499967.npz`)
+
+The frame is mirrored before detection, so MediaPipe handedness labels are
+swapped: in the guided sessions where the right hand was used
+(`guided_1797348807`, `guided_1797350959`), the chosen hand is labelled "Left"
+(1107/1118 and 301/301 frames; 11 "Right" frames in the first). "Left" is the
+real right hand (working hand); "Right" is the real left hand (other hand).
+
+`live_1797499967.npz` (5663 frames, 188.9 s, no cue file) chosen-hand frames:
+working hand 1887, other hand 259. Frames with 2 hands: 113 in 7 episodes
+(5 short episodes <= 0.10 s; two 1.70 s episodes at 99.67-101.38 s and
+102.31-104.01 s). Chosen-hand index switches: 22 (29.82-29.89 s and
+99.74-104.04 s); handedness label switches: 59. At all 22 switches the contact
+count did not change (no lift); pointer displacement was 0.00-14.59 mm (median
+0.08 mm; 11 switches 0.00 mm). Hand-centre jumps > 0.25 ROI: 27; 17 are
+consecutive-frame jumps and all 17 coincide with an index switch (pointer
+displacement 0.00-14.59 mm); the other 10 follow detection gaps. In two-hand
+frames the chosen hand was the working hand in 26 frames (25 with contact
+down, 2 clicks) and the other hand in 87 frames (82 with contact down). The
+other hand's centre is stored only when it was chosen (87 frames): mean ROI uv
+(0.304, 0.640), range u 0.112-0.466, v 0.372-1.012, plus one frame at
+(0.577, -0.003). The log stores only the chosen hand's landmarks, so a "stay
+with the previous hand" rule cannot be replayed from it.
+
+New log field `hand_centres`: 4 float32 per frame, ROI-normalised centres of
+both detected hands `[u0, v0, u1, v1]` in detection order (NaN for a missing
+hand). Old logs still load. Measured cost: `LiveLogger.add` 8.43 -> 9.10
+microseconds/frame median (+0.67), `run_loop` 0.209 -> 0.218 ms/frame median
+(within noise), +12.5 bytes/frame compressed (150.5 -> 163.1 bytes/frame; 16
+bytes/frame uncompressed). No selection rule is implemented.
+
 ## Run at login (systemd --user)
 
 A unit file is provided as `systemd/campad.service.example`. Copy it, replace
@@ -405,7 +512,7 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
 .venv/bin/python trial_cues.py --script A --fake-clock --out /tmp/cues.json   # offline test
-.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live test_smoke test_hypr_events test_trial_cues test_trial_score
+.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live test_smoke test_hypr_events test_trial_cues test_trial_score test_run_trial
 ```
 
 Guided pose keys: `fist`, `index`, `two`, `three`, `four`, `pinch`, `tilt`, `lens`.

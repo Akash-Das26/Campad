@@ -22,6 +22,43 @@ import tempfile
 import time
 
 DEFAULT_DIR = os.path.join(os.path.expanduser("~/.local/share/campad"), "recordings")
+DEFAULT_READY_PATH = os.path.join(DEFAULT_DIR, "campad.ready")
+
+
+def campad_log_processes():
+    """Running processes whose command line has campad.py and --log."""
+    found = []
+    if not os.path.isdir("/proc"):
+        return found
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return found
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join("/proc", name, "cmdline"), "rb") as fh:
+                parts = [p.decode("utf-8", "replace")
+                         for p in fh.read().split(b"\0") if p]
+        except OSError:
+            continue
+        if any("campad.py" in p for p in parts) and "--log" in parts:
+            found.append((int(name), parts))
+    return found
+
+
+def ready_reason(ready_file=None, force=False):
+    """None when a trial may start, else the reason to refuse."""
+    if force:
+        return None
+    path = ready_file or DEFAULT_READY_PATH
+    if os.path.exists(path):
+        return None
+    if campad_log_processes():
+        return None
+    return ("no ready file at %s and no running campad.py with --log; "
+            "start campad first (with --ready-file) or pass --force" % path)
 
 
 def cue(cid, ctype, text, duration, expect=None, phases=None):
@@ -143,13 +180,23 @@ def write_json(path, obj):
 
 def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
              notify=None, printer=print):
-    """Play a cue plan. Clock and sleep can be fakes for tests."""
+    """Play a cue plan. Clock and sleep can be fakes for tests.
+
+    The cue JSON is written at start, after every cue, and in the finally block
+    (on Ctrl-C or an error it stays marked partial=True).
+    """
     notify = notify or (lambda _t: False)
     started = float(clock())
     if out_path is None:
         out_path = os.path.join(DEFAULT_DIR, "cues_%d.json" % int(started))
     recorded = []
+    partial = True
+
+    def snapshot():
+        return dict(script_version=1, started=started, finished=float(clock()),
+                    partial=partial, cues=recorded)
     try:
+        write_json(out_path, snapshot())
         for c in cues:
             c0 = float(clock())
             phases = []
@@ -171,10 +218,12 @@ def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
             item = dict(cue_id=c["cue_id"], type=c["type"], text=c["text"],
                         start=c0, end=c1, expect=dict(c["expect"]), phases=phases)
             recorded.append(item)
+            write_json(out_path, snapshot())
             printer("  cue %d (%s) done: %.2f s" % (c["cue_id"], c["type"], c1 - c0))
+        partial = False
     finally:
-        data = dict(script_version=1, started=started, finished=float(clock()),
-                    cues=recorded)
+        data = snapshot()
+        data["partial"] = partial
         write_json(out_path, data)
         printer("cues saved: %s" % out_path)
     return data, out_path
@@ -189,9 +238,18 @@ def main(argv=None):
                     help="script B: add 3-finger up/down swipe cues")
     ap.add_argument("--out", default=None, help="output cues JSON path")
     ap.add_argument("--no-notify", action="store_true", help="do not call notify-send")
+    ap.add_argument("--ready-file", default=None,
+                    help="ready file written by campad (default %s)" % DEFAULT_READY_PATH)
+    ap.add_argument("--force", action="store_true",
+                    help="start even when no ready file or campad process is found")
     ap.add_argument("--fake-clock", action="store_true",
                     help="offline test: no waits, simulated wall clock")
     args = ap.parse_args(argv)
+    if not args.fake_clock:
+        why = ready_reason(args.ready_file, args.force)
+        if why:
+            print("trial_cues: refused to start: " + why, file=sys.stderr)
+            return 3
     if args.script == "A":
         cues = script_a()
     else:

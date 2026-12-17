@@ -28,6 +28,7 @@ import json
 import math
 import os
 import signal
+import sys
 import time
 import urllib.request
 from collections import deque
@@ -348,6 +349,32 @@ def in_roi(lm):
     cv = sum(p[1] for p in lm) / len(lm)
     return (ROI[0] - ROI_SLACK <= cu <= ROI[2] + ROI_SLACK
             and ROI[1] - ROI_SLACK <= cv <= ROI[3] + ROI_SLACK)
+
+
+def hand_centres_uv(result, roi=ROI):
+    """ROI-normalised centres of the detected hands: [u0, v0, u1, v1].
+
+    Order matches result.hand_landmarks (the same index as hand_i). Missing
+    hands are NaN. The centre is the mean of the 21 landmarks.
+    """
+    out = [float("nan")] * 4
+    try:
+        hands = list(result.hand_landmarks)[:2]
+    except (AttributeError, TypeError):
+        hands = []
+    for i, landmarks in enumerate(hands):
+        try:
+            xs = [float(p.x) for p in landmarks]
+            ys = [float(p.y) for p in landmarks]
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if not xs:
+            continue
+        cu = sum(xs) / len(xs)
+        cv = sum(ys) / len(ys)
+        out[2 * i] = (cu - roi[0]) / (roi[2] - roi[0])
+        out[2 * i + 1] = (cv - roi[1]) / (roi[3] - roi[1])
+    return out
 
 
 def pick_hand(result):
@@ -807,12 +834,13 @@ class LiveLogger:
     _SHAPES = {"ts": (), "lm": (21, 2), "lmw": (21, 3), "det": (), "flags": (4,),
                "angles": (4,), "pinch": (), "palm": (), "count": (), "click": (),
                "contacts": (MAX_CONTACTS, 2), "n_hands": (), "hand_i": (),
-               "hand_label": (), "hand_score": ()}
+               "hand_label": (), "hand_score": (), "hand_centres": (4,)}
     _DTYPES = {"ts": "float64", "lm": "float32", "lmw": "float32", "det": "bool",
                "flags": "bool", "angles": "float32", "pinch": "float32",
                "palm": "float32", "count": "int16", "click": "bool",
                "contacts": "float32", "n_hands": "int8", "hand_i": "int8",
-               "hand_label": "U8", "hand_score": "float32"}
+               "hand_label": "U8", "hand_score": "float32",
+               "hand_centres": "float32"}
 
     def _grow(self, need):
         np = self._np
@@ -830,7 +858,8 @@ class LiveLogger:
         self.cap = cap
 
     def add(self, t, lm, lmw, flags, angles, pinch, palm, count, click, contacts,
-            n_hands=0, hand_i=-1, hand_label="", hand_score=float("nan")):
+            n_hands=0, hand_i=-1, hand_label="", hand_score=float("nan"),
+            hand_centres=None):
         np = self._np
         if self.t_start is None:
             self.t_start = t
@@ -869,6 +898,12 @@ class LiveLogger:
         b["hand_i"][i] = -1 if hand_i is None else int(hand_i)
         b["hand_label"][i] = str(hand_label or "")[:8]
         b["hand_score"][i] = np.nan if hand_score is None else float(hand_score)
+        if hand_centres is None:
+            b["hand_centres"][i] = np.nan
+        else:
+            vals = [float(x) for x in list(hand_centres)[:4]]
+            vals += [float("nan")] * (4 - len(vals))
+            b["hand_centres"][i] = vals
 
     def arrays(self, n=None, bufs=None):
         n = self.n if n is None else n
@@ -1013,17 +1048,18 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
                     info["angles"] if detected else [float("nan")] * 4,
                     info["pinch"], engine.palm_ratio, len(contacts), click, contacts,
                     n_hands=n_hands, hand_i=(-1 if hi is None else hi),
-                    hand_label=hand_label, hand_score=hand_score)
+                    hand_label=hand_label, hand_score=hand_score,
+                    hand_centres=hand_centres_uv(res))
             log.maybe_flush()
 
         if log_events:
             rt = now - rel0
             if len(contacts) != last_n:
-                print(f"[{rt:8.3f}s] count {last_n} -> {len(contacts)}")
+                print(f"[{rt:8.3f}s] count {last_n} -> {len(contacts)}", flush=True)
             if bool(click) != last_click:
-                print(f"[{rt:8.3f}s] {'press' if click else 'release'}")
+                print(f"[{rt:8.3f}s] {'press' if click else 'release'}", flush=True)
         elif len(contacts) != last_n:
-            print(f"contacts: {len(contacts)}")
+            print(f"contacts: {len(contacts)}", flush=True)
         last_n, last_click = len(contacts), bool(click)
 
         fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
@@ -1039,7 +1075,7 @@ def ensure_model():
     if os.path.exists(MODEL_PATH):
         return
     os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
-    print(f"Downloading hand model to {MODEL_PATH} ...")
+    print(f"Downloading hand model to {MODEL_PATH} ...", flush=True)
     urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
 
 
@@ -1303,6 +1339,13 @@ def guided_report(rows, outdir, snapdir, sheets, todo, partial=False):
 
 
 def main():
+    # File redirection is block-buffered by default; a launcher that waits for
+    # the "campad running" line must see it at once. Line-buffer when not a TTY.
+    if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
+        try:
+            sys.stdout.reconfigure(line_buffering=True)
+        except Exception:                       # noqa: BLE001
+            pass
     ap = argparse.ArgumentParser(description="Webcam hand tracking -> virtual touchpad")
     ap.add_argument("--camera", default="0", help="camera index or /dev/videoN")
     ap.add_argument("--preview", action="store_true", help="show debug window")
@@ -1317,6 +1360,8 @@ def main():
                          "live_<epoch>.npz (no images)")
     ap.add_argument("--log-events", action="store_true",
                     help="print only count changes, presses and releases, with timestamps")
+    ap.add_argument("--ready-file", default=None, metavar="PATH",
+                    help="create PATH when the camera loop starts")
     ap.add_argument("--max-contacts", type=int, default=MAX_CONTACTS,
                     help=f"cap emitted contacts (1..{MAX_CONTACTS}, default {MAX_CONTACTS}); "
                          "2 keeps 3/4-finger gestures unreachable")
@@ -1378,11 +1423,21 @@ def main():
 
     log = LiveLogger(live_log_path()) if args.log else None
     if log is not None:
-        print(f"log -> {log.path}")
-    print("campad running. Ctrl-C to quit.")
+        print(f"log -> {log.path}", flush=True)
+    print("campad running. Ctrl-C to quit.", flush=True)
+    ready_file = args.ready_file
     clean = False
     log_result = None
     try:
+        if ready_file:
+            folder = os.path.dirname(os.path.abspath(ready_file))
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with open(ready_file, "w", encoding="utf-8") as fh:
+                fh.write("pid %d\n" % os.getpid())
+                if log is not None:
+                    fh.write("log %s\n" % log.path)
+                fh.flush()
         run_loop(cap, landmarker, pad, preview=args.preview, log=log,
                  log_events=args.log_events, should_run=lambda: running,
                  max_contacts=args.max_contacts)
@@ -1401,18 +1456,23 @@ def main():
                 log_result = log.close(ok=clean)
             except Exception as exc:             # noqa: BLE001
                 log_result = (False, repr(exc))
+        if ready_file:
+            try:
+                os.remove(ready_file)
+            except OSError:
+                pass
         # Summary printing runs after cleanup; it can never skip cleanup.
         try:
             if log is not None:
                 ok, info = log_result
                 if ok:
-                    print(f"log saved: {info} ({log.n} frames)")
+                    print(f"log saved: {info} ({log.n} frames)", flush=True)
                 else:
-                    print(f"log save FAILED: {info}")
+                    print(f"log save FAILED: {info}", flush=True)
             for name, exc in errs:
-                print(f"cleanup {name} FAILED: {exc}")
+                print(f"cleanup {name} FAILED: {exc}", flush=True)
         except Exception as exc:                 # noqa: BLE001
-            print(f"summary print FAILED: {exc}")
+            print(f"summary print FAILED: {exc}", flush=True)
 
 
 if __name__ == "__main__":

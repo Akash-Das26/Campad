@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""One-command launcher for the scripted live trials (A or B).
+
+    .venv/bin/python run_trial.py --script A
+    .venv/bin/python run_trial.py --script B
+
+It starts hypr_events.py (unless --no-hypr), starts campad.py with --log and a
+ready file, waits up to 25 s for the ready file (aborts cleanly if it never
+appears), runs trial_cues.py, stops campad first and then hypr_events, and
+checks that the live log, cue JSON and Hyprland log exist and are complete.
+It runs no analysis.
+"""
+import argparse
+import glob
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CAMPAD = os.path.join(HERE, "campad.py")
+HYPR = os.path.join(HERE, "hypr_events.py")
+CUES = os.path.join(HERE, "trial_cues.py")
+
+READY_TIMEOUT_S = 25.0
+STOP_TIMEOUT_S = 15.0
+HYPR_STOP_TIMEOUT_S = 5.0
+POLL_S = 0.05
+
+
+def rec_dir():
+    data = os.path.abspath(os.environ.get("CAMPAD_DATA_DIR")
+                           or os.path.expanduser("~/.local/share/campad"))
+    return os.path.join(data, "recordings")
+
+
+def _snapshot(folder):
+    try:
+        return set(os.listdir(folder))
+    except OSError:
+        return set()
+
+
+def _newest(cands):
+    return max(cands, key=os.path.getmtime) if cands else None
+
+
+def _new_files(folder, before):
+    live = [p for p in glob.glob(os.path.join(folder, "live_*.npz"))
+            if os.path.basename(p) not in before
+            and not p.endswith("_partial.npz")]
+    cues = [p for p in glob.glob(os.path.join(folder, "cues_*.json"))
+            if os.path.basename(p) not in before]
+    hypr = [p for p in glob.glob(os.path.join(folder, "hypr_*.log"))
+            if os.path.basename(p) not in before]
+    return dict(live=_newest(live), cues=_newest(cues), hypr=_newest(hypr))
+
+
+def _partial_live(folder, before):
+    cands = [p for p in glob.glob(os.path.join(folder, "live_*_partial.npz"))
+             if os.path.basename(p) not in before]
+    return _newest(cands)
+
+
+def _stop(proc, sig=signal.SIGINT, timeout=STOP_TIMEOUT_S):
+    """Stop a child process and wait for it. Never raises."""
+    if proc is None:
+        return None
+    if proc.poll() is not None:
+        return proc.returncode
+    try:
+        proc.send_signal(sig)
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        proc.terminate()
+        return proc.wait(timeout=2.0)
+    except (ProcessLookupError, OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        proc.kill()
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        return proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def wait_ready(proc, ready_file, timeout=READY_TIMEOUT_S):
+    """Wait for ready_file. Returns (ok, reason)."""
+    deadline = time.monotonic() + float(timeout)
+    while True:
+        if os.path.exists(ready_file):
+            return True, None
+        rc = proc.poll()
+        if rc is not None:
+            return False, "campad exited with code %s before it was ready" % rc
+        if time.monotonic() >= deadline:
+            return False, ("campad did not create the ready file within %.0f s"
+                           % timeout)
+        time.sleep(POLL_S)
+
+
+def verify_files(folder, before, need_hypr=True):
+    """Check the new trial files and return (ok, report lines)."""
+    found = _new_files(folder, before)
+    lines = []
+    ok = True
+    live = found.get("live")
+    if not live:
+        part = _partial_live(folder, before)
+        ok = False
+        lines.append("live log: MISSING" +
+                     (" (partial file left: %s)" % part if part else ""))
+    else:
+        size = os.path.getsize(live)
+        try:
+            import numpy as np
+            with np.load(live, allow_pickle=False) as d:
+                partial = bool(d["partial"]) if "partial" in d.files else False
+                frames = int(len(d["ts"])) if "ts" in d.files else 0
+        except Exception as exc:                # noqa: BLE001
+            partial, frames = True, 0
+            lines.append("live log: %s (%d bytes) CANNOT READ: %r" % (live, size, exc))
+        else:
+            if partial or frames <= 0:
+                ok = False
+                lines.append("live log: %s (%d bytes) PARTIAL or empty" % (live, size))
+            else:
+                lines.append("live log: %s (%d bytes, complete, %d frames)"
+                             % (live, size, frames))
+    cues = found.get("cues")
+    if not cues:
+        ok = False
+        lines.append("cues: MISSING")
+    else:
+        size = os.path.getsize(cues)
+        try:
+            with open(cues, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            n = len(data.get("cues", []))
+            partial = bool(data.get("partial", False))
+        except Exception as exc:                # noqa: BLE001
+            ok = False
+            lines.append("cues: %s (%d bytes) CANNOT READ: %r" % (cues, size, exc))
+        else:
+            if partial:
+                ok = False
+                lines.append("cues: %s (%d bytes) PARTIAL, %d completed cues"
+                             % (cues, size, n))
+            else:
+                lines.append("cues: %s (%d bytes, complete, %d cues)" % (cues, size, n))
+    hypr = found.get("hypr")
+    if need_hypr:
+        if not hypr:
+            ok = False
+            lines.append("hypr log: MISSING")
+        else:
+            lines.append("hypr log: %s (%d bytes)" % (hypr, os.path.getsize(hypr)))
+    return ok, lines
+
+
+def _term_handler(*_):
+    raise KeyboardInterrupt
+
+
+def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
+              ready_timeout=READY_TIMEOUT_S):
+    folder = rec_dir()
+    before = _snapshot(folder)
+    ready_dir = tempfile.mkdtemp(prefix="campad_trial_")
+    ready_file = os.path.join(ready_dir, "ready")
+    hypr = campad = cues = None
+    interrupted = False
+    abort_reason = None
+    campad_crashed = False
+    cues_rc = None
+    try:
+        if not no_hypr:
+            hypr = subprocess.Popen([sys.executable, HYPR], start_new_session=True)
+        cmd = [sys.executable, CAMPAD]
+        if script == "A":
+            cmd += ["--max-contacts", "2"]
+        cmd += ["--log", "--log-events", "--ready-file", ready_file]
+        campad = subprocess.Popen(cmd, start_new_session=True)
+        ok, why = wait_ready(campad, ready_file, ready_timeout)
+        if not ok:
+            abort_reason = why
+            print("run_trial: ABORT: %s" % why, file=sys.stderr, flush=True)
+        else:
+            print("run_trial: campad is ready; starting script %s cues" % script,
+                  flush=True)
+            ccmd = [sys.executable, CUES, "--script", script,
+                    "--ready-file", ready_file]
+            if script == "B":
+                if with_4finger:
+                    ccmd.append("--with-4finger")
+                if with_vertical:
+                    ccmd.append("--with-vertical")
+            cues = subprocess.Popen(ccmd, start_new_session=True)
+            while cues.poll() is None:
+                if campad.poll() is not None:
+                    campad_crashed = True
+                    print("run_trial: campad exited mid-trial with code %s; "
+                          "stopping cues" % campad.returncode,
+                          file=sys.stderr, flush=True)
+                    _stop(cues, signal.SIGINT, 5.0)
+                    break
+                time.sleep(POLL_S)
+            if cues.poll() is None:
+                _stop(cues, signal.SIGINT, 5.0)
+            cues_rc = cues.returncode
+            if cues_rc not in (None, 0) and not campad_crashed:
+                print("run_trial: trial_cues exited with code %s" % cues_rc,
+                      file=sys.stderr, flush=True)
+    except KeyboardInterrupt:
+        interrupted = True
+        print("run_trial: interrupted; stopping cues, then campad and hypr_events",
+              file=sys.stderr, flush=True)
+        if cues is not None and cues.poll() is None:
+            _stop(cues, signal.SIGINT, 5.0)
+        if cues is not None:
+            cues_rc = cues.returncode
+    finally:
+        # Always stop campad first, then hypr_events, and never leave children.
+        _stop(campad, signal.SIGINT, STOP_TIMEOUT_S)
+        _stop(hypr, signal.SIGINT, HYPR_STOP_TIMEOUT_S)
+        if cues is not None and cues.poll() is None:
+            _stop(cues, signal.SIGINT, 5.0)
+        shutil.rmtree(ready_dir, ignore_errors=True)
+    print("run_trial: checking saved files", flush=True)
+    ok, lines = verify_files(folder, before, need_hypr=not no_hypr)
+    for line in lines:
+        print("  " + line, flush=True)
+    if abort_reason is not None:
+        return 1
+    if interrupted:
+        return 130
+    if campad_crashed:
+        return 1
+    if cues_rc not in (None, 0):
+        return cues_rc if isinstance(cues_rc, int) and 0 < cues_rc < 126 else 1
+    return 0 if ok else 1
+
+
+def main(argv=None):
+    signal.signal(signal.SIGTERM, _term_handler)
+    ap = argparse.ArgumentParser(description="One-command scripted trial launcher")
+    ap.add_argument("--script", choices=("A", "B"), default="A")
+    ap.add_argument("--with-4finger", action="store_true",
+                    help="script B: add 4-finger swipe cues")
+    ap.add_argument("--with-vertical", action="store_true",
+                    help="script B: add vertical 3-finger swipe cues")
+    ap.add_argument("--no-hypr", action="store_true",
+                    help="do not start hypr_events.py")
+    ap.add_argument("--ready-timeout", type=float, default=READY_TIMEOUT_S,
+                    help="seconds to wait for campad's ready file (default %.0f)"
+                         % READY_TIMEOUT_S)
+    args = ap.parse_args(argv)
+    if args.script == "A" and (args.with_4finger or args.with_vertical):
+        ap.error("--with-4finger/--with-vertical are only for script B")
+    return run_trial(args.script, with_4finger=args.with_4finger,
+                     with_vertical=args.with_vertical, no_hypr=args.no_hypr,
+                     ready_timeout=args.ready_timeout)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

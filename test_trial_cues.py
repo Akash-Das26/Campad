@@ -1,10 +1,12 @@
 """Offline tests for trial_cues.py using a fake clock (no waiting)."""
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import trial_cues
 
@@ -99,6 +101,80 @@ class TestTrialCues(unittest.TestCase):
         self.assertIn("TIME LEFT:  2 s", text)
         self.assertIn("TIME LEFT:  1 s", text)
         self.assertEqual(sum(1 for line in out if "TIME LEFT:" in line), 3)
+
+    def test_ready_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = os.path.join(tmp, "nope.ready")
+            with mock.patch.object(trial_cues, "campad_log_processes", lambda: []):
+                self.assertIsNotNone(trial_cues.ready_reason(missing))
+                self.assertIsNone(trial_cues.ready_reason(missing, force=True))
+                open(missing, "w").close()
+                self.assertIsNone(trial_cues.ready_reason(missing))
+            with mock.patch.object(trial_cues, "campad_log_processes",
+                                   lambda: [(1, ["python", "campad.py", "--log"])]):
+                self.assertIsNone(trial_cues.ready_reason(os.path.join(tmp, "other")))
+
+    def test_cli_refuses_without_ready_or_force(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "cues.json")
+            missing = os.path.join(tmp, "missing.ready")
+            err = io.StringIO()
+            with mock.patch.object(trial_cues, "campad_log_processes", lambda: []), \
+                 mock.patch.object(sys, "stderr", err):
+                rc = trial_cues.main(["--script", "A", "--out", out,
+                                      "--ready-file", missing])
+            self.assertEqual(rc, 3)
+            self.assertIn("refused to start", err.getvalue())
+            self.assertFalse(os.path.exists(out))
+
+    def test_incremental_writes_and_partial_flag(self):
+        cues = [trial_cues.cue(1, "OUT", "OUT: hand down", 1),
+                trial_cues.cue(2, "OUT", "OUT: hand down", 1)]
+        state = {"t": 100.0}
+
+        def clock():
+            return state["t"]
+
+        def sleep(dt):
+            state["t"] += dt
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cues.json")
+
+            def printer(text):
+                if "done:" in text:
+                    with open(path, encoding="utf-8") as fh:
+                        d = json.load(fh)
+                    seen.append((len(d["cues"]), d["partial"]))
+            data, _ = trial_cues.run_plan(cues, out_path=path, clock=clock,
+                                          sleep=sleep, notify=lambda _t: False,
+                                          printer=printer)
+            self.assertEqual(seen, [(1, True), (2, True)])
+            self.assertFalse(data["partial"])
+            with open(path, encoding="utf-8") as fh:
+                self.assertFalse(json.load(fh)["partial"])
+
+    def test_ctrl_c_saves_partial_cue_file(self):
+        cues = [trial_cues.cue(1, "OUT", "OUT: hand down", 1),
+                trial_cues.cue(2, "OUT", "OUT: hand down", 3)]
+        state = {"t": 100.0}
+
+        def clock():
+            return state["t"]
+
+        def sleep(dt):
+            state["t"] += dt
+            if state["t"] > 102.5:
+                raise KeyboardInterrupt
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cues.json")
+            with self.assertRaises(KeyboardInterrupt):
+                trial_cues.run_plan(cues, out_path=path, clock=clock, sleep=sleep,
+                                    notify=lambda _t: False, printer=lambda _t: None)
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
+            self.assertTrue(d["partial"])
+            self.assertEqual(len(d["cues"]), 1)
 
     def test_cli_fake_clock(self):
         with tempfile.TemporaryDirectory() as tmp:

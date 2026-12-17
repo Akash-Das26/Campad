@@ -67,6 +67,24 @@ class OneHandLandmarker:
         self.closed = True
 
 
+class TwoHandLandmarker:
+    def __init__(self):
+        self.closed = False
+
+    def detect_for_video(self, img, ts):
+        lm1 = [types.SimpleNamespace(x=0.3, y=0.4) for _ in range(21)]
+        lm2 = [types.SimpleNamespace(x=0.7, y=0.6) for _ in range(21)]
+        lmw = [types.SimpleNamespace(x=0.0, y=0.0, z=0.02 * i) for i in range(21)]
+        hd1 = types.SimpleNamespace(category_name="Right", score=0.9)
+        hd2 = types.SimpleNamespace(category_name="Left", score=0.8)
+        return types.SimpleNamespace(hand_landmarks=[lm1, lm2],
+                                     hand_world_landmarks=[lmw, lmw],
+                                     handedness=[[hd1], [hd2]])
+
+    def close(self):
+        self.closed = True
+
+
 class FakePad:
     closed = False
 
@@ -88,9 +106,10 @@ class TestMainSmoke(unittest.TestCase):
         campad.REC_DIR = self.tmp.name
         self.addCleanup(lambda: setattr(campad, "REC_DIR", self._rec))
 
-    def _run(self, argv, cap, kmi=None, clean_exit=True, name="live", expect_hand=False):
+    def _run(self, argv, cap, kmi=None, clean_exit=True, name="live", expect_hand=False,
+             landmarker=None):
         pad = FakePad()
-        lm = OneHandLandmarker() if expect_hand else FakeLandmarker()
+        lm = landmarker or (OneHandLandmarker() if expect_hand else FakeLandmarker())
         self._cap = cap
         self._pad = pad
         self._lm = lm
@@ -133,17 +152,20 @@ class TestMainSmoke(unittest.TestCase):
         self.assertIn("ts", data)
         self.assertGreater(len(data["ts"]), 0)
         self.assertIn("constants", data)
-        for k in ("n_hands", "hand_i", "hand_label", "hand_score"):
+        for k in ("n_hands", "hand_i", "hand_label", "hand_score", "hand_centres"):
             self.assertIn(k, data.files)
         if expect_hand:
             self.assertTrue((data["n_hands"] == 1).all())
             self.assertTrue((data["hand_i"] == 0).all())
             self.assertTrue(all(str(x) == "Right" for x in data["hand_label"]))
             self.assertTrue(np.allclose(data["hand_score"], 0.95, atol=1e-5))
-        else:
+            self.assertTrue(np.isfinite(data["hand_centres"][:, :2]).all())
+            self.assertTrue(np.isnan(data["hand_centres"][:, 2:]).all())
+        elif landmarker is None:
             self.assertTrue((data["n_hands"] == 0).all())
             self.assertTrue((data["hand_i"] == -1).all())
             self.assertTrue(all(str(x) == "" for x in data["hand_label"]))
+            self.assertTrue(np.isnan(data["hand_centres"]).all())
         return path
 
     def test_normal_end(self):
@@ -152,6 +174,18 @@ class TestMainSmoke(unittest.TestCase):
     def test_hand_identity_through_main(self):
         self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True,
                   expect_hand=True)
+
+    def test_two_hand_centres_through_main(self):
+        path = self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True,
+                         landmarker=TwoHandLandmarker())
+        with np.load(path, allow_pickle=False) as data:
+            self.assertTrue((data["n_hands"] == 2).all())
+            self.assertTrue((data["hand_i"] == 0).all())
+            c = data["hand_centres"][0]
+            self.assertAlmostEqual(float(c[0]), (0.3 - 0.15) / 0.7, places=5)
+            self.assertAlmostEqual(float(c[1]), (0.4 - 0.15) / 0.7, places=5)
+            self.assertAlmostEqual(float(c[2]), (0.7 - 0.15) / 0.7, places=5)
+            self.assertAlmostEqual(float(c[3]), (0.6 - 0.15) / 0.7, places=5)
 
     def test_sigterm(self):
         self._run(["--dry-run", "--log"],
@@ -164,6 +198,42 @@ class TestMainSmoke(unittest.TestCase):
     def test_keyboard_interrupt_is_partial_and_cleans_up(self):
         self._run(["--dry-run", "--log"],
                   FakeCap(action="raise", at=100), clean_exit=False)
+
+    def test_ready_file_created_when_loop_starts_and_removed(self):
+        ready = os.path.join(self.tmp.name, "ready.txt")
+        cap = FakeCap()
+        pad = FakePad()
+        lm = FakeLandmarker()
+        real_loop = campad.run_loop
+        seen = {}
+
+        def loop(*a, **kw):
+            seen["exists"] = os.path.exists(ready)
+            with open(ready, encoding="utf-8") as fh:
+                seen["text"] = fh.read()
+            kw.setdefault("max_frames", 3)
+            return real_loop(*a, **kw)
+
+        out = io.StringIO()
+        with mock.patch.object(campad, "ensure_model", lambda: None), \
+             mock.patch.object(campad, "VirtualTouchpad", lambda: pad), \
+             mock.patch.object(campad, "DryPad", lambda: pad), \
+             mock.patch.object(campad.cv2, "VideoCapture", lambda *a, **k: cap), \
+             mock.patch.object(campad.vision.HandLandmarker, "create_from_options",
+                               lambda *a, **k: lm), \
+             mock.patch.object(campad.cv2, "destroyAllWindows", lambda: None), \
+             mock.patch.object(campad, "run_loop", loop), \
+             mock.patch.object(sys, "argv", ["campad.py", "--dry-run", "--log",
+                                              "--ready-file", ready]), \
+             contextlib.redirect_stdout(out):
+            campad.main()
+        self.assertTrue(seen.get("exists"))
+        self.assertIn("pid ", seen.get("text", ""))
+        self.assertIn("log ", seen.get("text", ""))
+        self.assertFalse(os.path.exists(ready))
+        text = out.getvalue()
+        self.assertIn("log -> ", text)
+        self.assertIn("campad running. Ctrl-C to quit.", text)
 
     def test_max_contacts_cli_validation(self):
         import subprocess

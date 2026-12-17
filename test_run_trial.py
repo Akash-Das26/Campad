@@ -1,0 +1,231 @@
+"""Offline tests for run_trial.py with fake child processes."""
+import contextlib
+import io
+import json
+import os
+import signal
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import run_trial
+
+FAKE_CAMPAD = r'''
+import os, sys, time, signal
+import numpy as np
+args = sys.argv[1:]
+ready = None
+for i, a in enumerate(args):
+    if a == "--ready-file":
+        ready = args[i + 1]
+pid_dir = os.environ.get("FAKE_PID_DIR")
+if pid_dir:
+    with open(os.path.join(pid_dir, "campad.pid"), "w") as fh:
+        fh.write(str(os.getpid()))
+argv_log = os.environ.get("FAKE_ARGV_LOG")
+if argv_log:
+    with open(argv_log, "w") as fh:
+        fh.write("\n".join(args))
+mode = os.environ.get("FAKE_CAMPAD_MODE", "ok")
+rec = os.path.join(os.environ["CAMPAD_DATA_DIR"], "recordings")
+os.makedirs(rec, exist_ok=True)
+if mode == "crash_early":
+    time.sleep(0.05)
+    sys.exit(7)
+if mode == "crash_mid":
+    if ready:
+        with open(ready, "w") as fh:
+            fh.write("pid %d\n" % os.getpid())
+    time.sleep(0.4)
+    sys.exit(7)
+stop = [False]
+def on_sig(*_):
+    stop[0] = True
+signal.signal(signal.SIGINT, on_sig)
+signal.signal(signal.SIGTERM, on_sig)
+if mode == "never_ready":
+    end = time.monotonic() + 30
+    while not stop[0] and time.monotonic() < end:
+        time.sleep(0.02)
+    sys.exit(0)
+if ready:
+    with open(ready, "w") as fh:
+        fh.write("pid %d\n" % os.getpid())
+while not stop[0]:
+    time.sleep(0.02)
+path = os.path.join(rec, "live_%d.npz" % int(time.time() * 1000))
+np.savez(path, partial=np.bool_(False), ts=np.arange(5, dtype=float))
+'''
+
+FAKE_CUES = r'''
+import os, sys, time, json
+args = sys.argv[1:]
+pid_dir = os.environ.get("FAKE_PID_DIR")
+if pid_dir:
+    with open(os.path.join(pid_dir, "cues.pid"), "w") as fh:
+        fh.write(str(os.getpid()))
+rec = os.path.join(os.environ["CAMPAD_DATA_DIR"], "recordings")
+os.makedirs(rec, exist_ok=True)
+path = os.path.join(rec, "cues_%d.json" % int(time.time() * 1000))
+def write(partial, n):
+    with open(path, "w") as fh:
+        json.dump({"script_version": 1, "started": 0.0, "finished": 0.0,
+                   "partial": partial,
+                   "cues": [{"cue_id": i + 1, "type": "OUT", "text": "x",
+                             "start": 0.0, "end": 1.0, "expect": {},
+                             "phases": []} for i in range(n)]}, fh)
+write(True, 0)
+sleep_s = float(os.environ.get("FAKE_CUES_SLEEP", "0.2"))
+try:
+    time.sleep(sleep_s)
+except KeyboardInterrupt:
+    write(True, 0)
+    sys.exit(130)
+write(False, 2)
+'''
+
+FAKE_HYPR = r'''
+import os, sys, time, signal
+pid_dir = os.environ.get("FAKE_PID_DIR")
+if pid_dir:
+    with open(os.path.join(pid_dir, "hypr.pid"), "w") as fh:
+        fh.write(str(os.getpid()))
+rec = os.path.join(os.environ["CAMPAD_DATA_DIR"], "recordings")
+os.makedirs(rec, exist_ok=True)
+path = os.path.join(rec, "hypr_%d.log" % int(time.time() * 1000))
+with open(path, "w") as fh:
+    fh.write("1.000 workspace>>1\n")
+stop = [False]
+def on_sig(*_):
+    stop[0] = True
+signal.signal(signal.SIGINT, on_sig)
+signal.signal(signal.SIGTERM, on_sig)
+while not stop[0]:
+    time.sleep(0.02)
+'''
+
+
+class TestRunTrial(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.scripts = os.path.join(self.tmp.name, "scripts")
+        os.makedirs(self.scripts)
+        self.rec = os.path.join(self.tmp.name, "data", "recordings")
+        os.makedirs(self.rec)
+        self.pid_dir = os.path.join(self.tmp.name, "pids")
+        os.makedirs(self.pid_dir)
+        self.argv_log = os.path.join(self.tmp.name, "argv.txt")
+        self.files = {}
+        for name, src in (("campad.py", FAKE_CAMPAD),
+                          ("trial_cues.py", FAKE_CUES),
+                          ("hypr_events.py", FAKE_HYPR)):
+            p = os.path.join(self.scripts, name)
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            self.files[name] = p
+        env = mock.patch.dict(os.environ, {
+            "CAMPAD_DATA_DIR": os.path.join(self.tmp.name, "data"),
+            "FAKE_PID_DIR": self.pid_dir,
+            "FAKE_ARGV_LOG": self.argv_log,
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        for attr, name in (("CAMPAD", "campad.py"), ("CUES", "trial_cues.py"),
+                           ("HYPR", "hypr_events.py")):
+            p = mock.patch.object(run_trial, attr, self.files[name])
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _pids(self):
+        out = []
+        for name in os.listdir(self.pid_dir):
+            with open(os.path.join(self.pid_dir, name)) as fh:
+                out.append(int(fh.read().strip()))
+        return out
+
+    def _alive(self, pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    def _assert_no_children(self):
+        for pid in self._pids():
+            self.assertFalse(self._alive(pid), "child %d still running" % pid)
+
+    def _run(self, script="A", **kw):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = run_trial.run_trial(script, **kw)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_ready_on_time_script_a(self):
+        rc, out, err = self._run("A", ready_timeout=5.0)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("live log:", out)
+        self.assertIn("cues:", out)
+        self.assertIn("hypr log:", out)
+        self.assertIn("complete", out)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertIn("--max-contacts", argv)
+        self.assertEqual(argv[argv.index("--max-contacts") + 1], "2")
+        self.assertIn("--log", argv)
+        self.assertIn("--ready-file", argv)
+        self._assert_no_children()
+
+    def test_script_b_has_no_max_contacts_cap(self):
+        rc, out, err = self._run("B", ready_timeout=5.0)
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertNotIn("--max-contacts", argv)
+        self._assert_no_children()
+
+    def test_ready_never_appears_aborts_and_kills_children(self):
+        os.environ["FAKE_CAMPAD_MODE"] = "never_ready"
+        rc, out, err = self._run("A", ready_timeout=0.4)
+        self.assertEqual(rc, 1)
+        self.assertIn("ABORT", err)
+        self._assert_no_children()
+        self.assertFalse(any(f.startswith("cues_") for f in os.listdir(self.rec)))
+
+    def test_campad_crash_mid_trial(self):
+        os.environ["FAKE_CAMPAD_MODE"] = "crash_mid"
+        os.environ["FAKE_CUES_SLEEP"] = "5"
+        rc, out, err = self._run("A", ready_timeout=5.0)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("campad exited mid-trial", err)
+        self._assert_no_children()
+
+    def test_ctrl_c_during_cues(self):
+        os.environ["FAKE_CUES_SLEEP"] = "5"
+        old = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+
+        def send_int():
+            time.sleep(0.8)
+            os.kill(os.getpid(), signal.SIGINT)
+        th = threading.Thread(target=send_int, daemon=True)
+        th.start()
+        rc, out, err = self._run("A", ready_timeout=5.0)
+        th.join(timeout=2.0)
+        self.assertEqual(rc, 130, err)
+        self.assertIn("interrupted", err)
+        self._assert_no_children()
+        cues = [f for f in os.listdir(self.rec) if f.startswith("cues_")]
+        self.assertEqual(len(cues), 1)
+        with open(os.path.join(self.rec, cues[0]), encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertTrue(data["partial"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -105,7 +105,8 @@ class TestLiveLog(unittest.TestCase):
         with np.load(path, allow_pickle=False) as d:
             for k in ("ts", "lm", "lmw", "det", "flags", "angles", "pinch", "palm",
                       "count", "click", "contacts", "n_hands", "hand_i",
-                      "hand_label", "hand_score", "started", "partial", "constants"):
+                      "hand_label", "hand_score", "hand_centres", "started",
+                      "partial", "constants"):
                 self.assertIn(k, d.files)
             self.assertEqual(len(d["ts"]), 12)
             self.assertFalse(bool(d["partial"]))
@@ -130,6 +131,11 @@ class TestLiveLog(unittest.TestCase):
             self.assertTrue(np.all(d["hand_i"] == 0))
             self.assertTrue(all(str(x) == "Right" for x in d["hand_label"]))
             self.assertTrue(np.allclose(d["hand_score"], 0.9, atol=1e-5))
+            self.assertEqual(tuple(d["hand_centres"].shape), (12, 4))
+            self.assertAlmostEqual(float(d["hand_centres"][0, 0]), 0.5, places=5)
+            self.assertAlmostEqual(float(d["hand_centres"][0, 1]), 0.5, places=5)
+            self.assertTrue(np.isnan(d["hand_centres"][0, 2]))
+            self.assertTrue(np.isnan(d["hand_centres"][0, 3]))
             import json
             cst = json.loads(str(d["constants"]))
             self.assertEqual(cst["ANGLE_OFF"], campad.ANGLE_OFF)
@@ -162,12 +168,14 @@ class TestLiveLog(unittest.TestCase):
             self.assertTrue(np.all(d["hand_i"] == -1))
             self.assertTrue(all(str(x) == "" for x in d["hand_label"]))
             self.assertTrue(np.all(np.isnan(d["hand_score"])))
+            self.assertTrue(np.all(np.isnan(d["hand_centres"])))
 
     def test_hand_identity_roundtrip(self):
         path = os.path.join(self.tmp.name, "live_identity.npz")
         log = campad.LiveLogger(path)
         log.add(0.0, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [],
-                n_hands=2, hand_i=1, hand_label="Left", hand_score=0.77)
+                n_hands=2, hand_i=1, hand_label="Left", hand_score=0.77,
+                hand_centres=[0.2, 0.3, 0.7, 0.8])
         ok, info = log.close(ok=True)
         self.assertTrue(ok, info)
         with np.load(path, allow_pickle=False) as d:
@@ -175,6 +183,8 @@ class TestLiveLog(unittest.TestCase):
             self.assertEqual(int(d["hand_i"][0]), 1)
             self.assertEqual(str(d["hand_label"][0]), "Left")
             self.assertAlmostEqual(float(d["hand_score"][0]), 0.77, places=4)
+            self.assertTrue(np.allclose(d["hand_centres"][0], [0.2, 0.3, 0.7, 0.8],
+                                        atol=1e-6))
 
     def test_flush_every_interval(self):
         path = os.path.join(self.tmp.name, "live_7.npz")

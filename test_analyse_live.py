@@ -241,7 +241,8 @@ class TestAnalyseLive(unittest.TestCase):
             # Drop the new fields to model an old log file.
             with np.load(path, allow_pickle=False) as d:
                 old = {k: d[k] for k in d.files
-                       if k not in ("n_hands", "hand_i", "hand_label", "hand_score")}
+                       if k not in ("n_hands", "hand_i", "hand_label", "hand_score",
+                                    "hand_centres")}
             np.savez(path, **old)
             data = analyse_live.load(path)
             self.assertNotIn("hand_i", data)
