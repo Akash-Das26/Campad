@@ -26,9 +26,10 @@ class FakeLandmarker:
     """One hand at the centre of the ROI with 21 2D and 21 3D points."""
 
     def detect_for_video(self, img, ts):
+        hd = types.SimpleNamespace(category_name="Right", score=0.9)
         return types.SimpleNamespace(hand_landmarks=[_pts(21, "xy")],
                                      hand_world_landmarks=[_pts(21, "xyz")],
-                                     handedness=[])
+                                     handedness=[[hd]])
 
 
 class FakeEngine:
@@ -103,7 +104,8 @@ class TestLiveLog(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "live_123_partial.npz")))
         with np.load(path, allow_pickle=False) as d:
             for k in ("ts", "lm", "lmw", "det", "flags", "angles", "pinch", "palm",
-                      "count", "click", "contacts", "started", "partial", "constants"):
+                      "count", "click", "contacts", "n_hands", "hand_i",
+                      "hand_label", "hand_score", "started", "partial", "constants"):
                 self.assertIn(k, d.files)
             self.assertEqual(len(d["ts"]), 12)
             self.assertFalse(bool(d["partial"]))
@@ -124,6 +126,10 @@ class TestLiveLog(unittest.TestCase):
             self.assertTrue(np.isnan(d["contacts"][0, 0, 0]))
             self.assertAlmostEqual(float(d["pinch"][3]), 0.5)
             self.assertAlmostEqual(float(d["palm"][3]), 1.5)
+            self.assertTrue(np.all(d["n_hands"] == 1))
+            self.assertTrue(np.all(d["hand_i"] == 0))
+            self.assertTrue(all(str(x) == "Right" for x in d["hand_label"]))
+            self.assertTrue(np.allclose(d["hand_score"], 0.9, atol=1e-5))
             import json
             cst = json.loads(str(d["constants"]))
             self.assertEqual(cst["ANGLE_OFF"], campad.ANGLE_OFF)
@@ -152,6 +158,23 @@ class TestLiveLog(unittest.TestCase):
         with np.load(part, allow_pickle=False) as d:
             self.assertTrue(bool(d["partial"]))
             self.assertEqual(len(d["ts"]), 3)
+            self.assertTrue(np.all(d["n_hands"] == 0))
+            self.assertTrue(np.all(d["hand_i"] == -1))
+            self.assertTrue(all(str(x) == "" for x in d["hand_label"]))
+            self.assertTrue(np.all(np.isnan(d["hand_score"])))
+
+    def test_hand_identity_roundtrip(self):
+        path = os.path.join(self.tmp.name, "live_identity.npz")
+        log = campad.LiveLogger(path)
+        log.add(0.0, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [],
+                n_hands=2, hand_i=1, hand_label="Left", hand_score=0.77)
+        ok, info = log.close(ok=True)
+        self.assertTrue(ok, info)
+        with np.load(path, allow_pickle=False) as d:
+            self.assertEqual(int(d["n_hands"][0]), 2)
+            self.assertEqual(int(d["hand_i"][0]), 1)
+            self.assertEqual(str(d["hand_label"][0]), "Left")
+            self.assertAlmostEqual(float(d["hand_score"][0]), 0.77, places=4)
 
     def test_flush_every_interval(self):
         path = os.path.join(self.tmp.name, "live_7.npz")

@@ -255,13 +255,6 @@ TOUCHDOWN_SETTLE_S = 0.15
 # this many contacts. 1 = all touch-downs (default). 3 = only 3/4-finger swipes,
 # so pointer (1) and 2-finger scroll touch-downs are not delayed.
 SETTLE_MIN_CONTACTS = 1
-# OUTLIER_REJECT: hold the previous contact position for one frame when the
-# contact centroid jumps more than OUTLIER_REJECT_MM while the previous hand
-# speed was below OUTLIER_REJECT_SPEED (ROI units/s). Off by default. Tuned on
-# thin data: one 178.7 s live session.
-OUTLIER_REJECT = False
-OUTLIER_REJECT_MM = 2.0
-OUTLIER_REJECT_SPEED = 0.05
 
 # One-euro filter (smooths jitter at rest, stays responsive when moving fast)
 ONE_EURO = dict(min_cutoff=1.2, beta=6.0)
@@ -347,27 +340,6 @@ def bend(a, b, c):
         return 180.0
     return math.degrees(math.acos(clamp(
         (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2), -1.0, 1.0)))
-
-
-def reject_outlier_contacts(contacts, prev_contacts, speed, was_held):
-    """Hold the previous position for one frame on a sudden contact jump.
-
-    Returns (contacts_to_emit, held_this_frame). At most one held frame in a
-    row; only when the count matches and the previous hand speed was small.
-    """
-    if (not OUTLIER_REJECT) or was_held or not contacts or not prev_contacts:
-        return contacts, False
-    if len(contacts) != len(prev_contacts):
-        return contacts, False
-    if speed is None or speed >= OUTLIER_REJECT_SPEED:
-        return contacts, False
-    n = float(len(contacts))
-    cx = sum(c[0] for c in contacts) / n - sum(c[0] for c in prev_contacts) / n
-    cy = sum(c[1] for c in contacts) / n - sum(c[1] for c in prev_contacts) / n
-    jump_mm = math.hypot(cx, cy) / float(PAD_RES)
-    if jump_mm > OUTLIER_REJECT_MM:
-        return list(prev_contacts), True
-    return contacts, False
 
 
 def in_roi(lm):
@@ -834,11 +806,13 @@ class LiveLogger:
 
     _SHAPES = {"ts": (), "lm": (21, 2), "lmw": (21, 3), "det": (), "flags": (4,),
                "angles": (4,), "pinch": (), "palm": (), "count": (), "click": (),
-               "contacts": (MAX_CONTACTS, 2)}
+               "contacts": (MAX_CONTACTS, 2), "n_hands": (), "hand_i": (),
+               "hand_label": (), "hand_score": ()}
     _DTYPES = {"ts": "float64", "lm": "float32", "lmw": "float32", "det": "bool",
                "flags": "bool", "angles": "float32", "pinch": "float32",
                "palm": "float32", "count": "int16", "click": "bool",
-               "contacts": "float32"}
+               "contacts": "float32", "n_hands": "int8", "hand_i": "int8",
+               "hand_label": "U8", "hand_score": "float32"}
 
     def _grow(self, need):
         np = self._np
@@ -855,7 +829,8 @@ class LiveLogger:
         self.bufs = bufs
         self.cap = cap
 
-    def add(self, t, lm, lmw, flags, angles, pinch, palm, count, click, contacts):
+    def add(self, t, lm, lmw, flags, angles, pinch, palm, count, click, contacts,
+            n_hands=0, hand_i=-1, hand_label="", hand_score=float("nan")):
         np = self._np
         if self.t_start is None:
             self.t_start = t
@@ -890,6 +865,10 @@ class LiveLogger:
             c[j] = (float(x), float(y))
         b["count"][i] = int(count)
         b["click"][i] = bool(click)
+        b["n_hands"][i] = int(n_hands)
+        b["hand_i"][i] = -1 if hand_i is None else int(hand_i)
+        b["hand_label"][i] = str(hand_label or "")[:8]
+        b["hand_score"][i] = np.nan if hand_score is None else float(hand_score)
 
     def arrays(self, n=None, bufs=None):
         n = self.n if n is None else n
@@ -985,7 +964,6 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
     """The per-frame loop of the live tool. Returns the GestureEngine."""
     t0, last_ts, last_n, last_click = clock(), -1, 0, False
     fps, last_t, rel0, frames = 0.0, t0, None, 0
-    prev_contacts, held_last = [], False
     while (should_run() if should_run else True):
         if max_frames is not None and frames >= max_frames:
             break
@@ -1005,7 +983,16 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         res = landmarker.detect_for_video(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
+        n_hands = len(res.hand_landmarks)
         lm, hi = pick_hand(res)
+        hand_label, hand_score = "", float("nan")
+        if hi is not None:
+            try:
+                hd = res.handedness[hi][0]
+                hand_label = str(hd.category_name)
+                hand_score = float(hd.score)
+            except (IndexError, AttributeError, TypeError):
+                pass
         lmw = None
         if lm is not None and hi is not None:
             try:
@@ -1017,10 +1004,6 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
         contacts, click, info = engine.update(lm, now)
         if len(contacts) > max_contacts:
             contacts = contacts[:max_contacts]           # cap emitted contacts
-        if OUTLIER_REJECT:
-            contacts, held_last = reject_outlier_contacts(
-                contacts, prev_contacts, engine.hand_speed, held_last)
-        prev_contacts = [tuple(c) for c in contacts]
         pad.update(contacts, click)
 
         if log is not None:
@@ -1028,7 +1011,9 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
             log.add(now, lm, lmw,
                     info["flags"] if detected else [False] * 4,
                     info["angles"] if detected else [float("nan")] * 4,
-                    info["pinch"], engine.palm_ratio, len(contacts), click, contacts)
+                    info["pinch"], engine.palm_ratio, len(contacts), click, contacts,
+                    n_hands=n_hands, hand_i=(-1 if hi is None else hi),
+                    hand_label=hand_label, hand_score=hand_score)
             log.maybe_flush()
 
         if log_events:

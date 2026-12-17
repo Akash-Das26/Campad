@@ -140,6 +140,9 @@ class TestCueScoring(unittest.TestCase):
         self.assertTrue(self.row(6)["success"])          # SCROLL
         self.assertEqual(self.row(6)["fragments"], 1)
         self.assertTrue(self.row(6)["direction_match"])
+        self.assertEqual(self.row(6)["intended_max"], 2)
+        self.assertEqual(self.row(6)["extra_finger_frames"], 0)
+        self.assertIn((0, "Right"), self.row(6)["hand_counts"])
         self.assertTrue(self.row(7)["success"])          # SWIPE3 left + workspace
         self.assertEqual(len(self.row(7)["workspace_events"]), 1)
         self.assertFalse(self.row(7)["missed"])
@@ -161,10 +164,31 @@ class TestCueScoring(unittest.TestCase):
         sc = analyse_live.score_cues(self.data, self.res, self.cues, [])
         self.assertFalse(next(r for r in sc["rows"] if r["cue_id"] == 7)["success"])
 
+    def test_workspace_pair_counts_one_switch(self):
+        t = self.started + 6.5
+        ev = [(t, "activewindow>>kitty,title"),
+              (t, "activewindowv2>>62aaaedce4c0"),
+              (t, "workspace>>2"),
+              (t, "workspacev2>>2,2")]
+        sc = analyse_live.score_cues(self.data, self.res, self.cues, ev)
+        row = next(r for r in sc["rows"] if r["cue_id"] == 7)
+        self.assertEqual(len(row["workspace_events"]), 1)
+        self.assertEqual(row["workspace_events"][0][1], "workspacev2>>2,2")
+        self.assertTrue(row["success"])
+
+    def test_fragmentation_and_hand_report(self):
+        self.assertIn("SCROLL", self.sc["fragmentation"])
+        self.assertEqual(self.sc["fragmentation"]["SCROLL"]["n"], 1)
+        text = analyse_live.report_cues(self.data, self.res, self.sc, "cues.json", self.hypr)
+        self.assertIn("fragmentation", text)
+        self.assertIn("extra-finger frames", text)
+        self.assertIn("hand: index 0 Right", text)
+
     def test_report_and_cli(self):
         text = analyse_live.report_cues(self.data, self.res, self.sc, "cues.json", self.hypr)
         for part in ("(g) scripted cues", "clock alignment", "stray presses", "unintended n>=3",
-                     "HOLD STILL pooled", "SWIPE3", "workspace_events=1"):
+                     "HOLD STILL pooled", "SWIPE3", "workspace_events=1",
+                     "fragmentation", "hand: index 0 Right"):
             self.assertIn(part, text)
         cpath = os.path.join(self.tmp.name, "cues.json")
         with open(cpath, "w", encoding="utf-8") as fh:

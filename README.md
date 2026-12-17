@@ -69,7 +69,11 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 Live logging: `--log` writes every frame (timestamps, 2D and world landmarks,
 flags, angles, pinch ratio, palm ratio, engine count, click, contact positions, and
 the engine constants as metadata; no images) to
-`~/.local/share/campad/recordings/live_<epoch>.npz`. Frames go into preallocated
+`~/.local/share/campad/recordings/live_<epoch>.npz`. Each frame also stores hand
+identity for the chosen hand: `n_hands` (hands detected), `hand_i` (chosen hand
+index, -1 if none), `hand_label` (handedness label) and `hand_score` (handedness
+confidence). Old logs without these fields still load; `analyse_live.py` reports
+them when present and says "not stored" for old logs. Frames go into preallocated
 numpy buffers. The periodic flush every 10 s runs on a background thread without
 the load-back check, so the camera loop does not wait for the write; the save at
 exit is synchronous and does the load-back check. Saves use the same
@@ -88,16 +92,28 @@ binds unreachable.
 
 Read-only Hyprland event logger: `hypr_events.py` connects to `.socket2.sock`,
 never sends a command, and writes wall-clock timestamps (`<epoch.3f> <event>`)
-to `~/.local/share/campad/recordings/hypr_<epoch>.log`. `analyse_live.py
---hypr-events <file>` lists the events in the 2 s after each n>=3 touch-down.
-Clock alignment is `log['started'] + frame ts`; accuracy is about one frame
-(frame gap p95) plus the unrecorded delay from logger start to the first
-camera frame.
+to `~/.local/share/campad/recordings/hypr_<epoch>.log`. Window titles in
+`activewindow>>class,title` lines are replaced by `<redacted>` by default (the
+class before the comma is kept); `--redact-titles` is the default and
+`--keep-titles` opts out. Hypr logs can contain window titles, so they never go
+in the repo: `.gitignore` ignores `recordings/` and `*.log` (and all recording
+files such as `*.npz` and `cues_*.json`). `analyse_live.py --hypr-events <file>`
+lists the events in the 2 s after each n>=3 touch-down. Event formats are
+`activewindow>>class,title`, `activewindowv2>>address`, `workspace>>id` and
+`workspacev2>>id,name`. One workspace switch is counted per `workspacev2>>` line;
+a `workspace>>` line is counted only when no `workspacev2>>` line is within
+0.05 s, so a pair is never double-counted (the 8-line fixture with two
+`workspacev2>>` lines gives 2 switches). Clock alignment is
+`log['started'] + frame ts`; accuracy is about one frame (frame gap p95) plus
+the unrecorded delay from logger start to the first camera frame.
 
 **Scripted trials.** Scoring rules are fixed in `trial_criteria.md` before any
-trial data exists. `trial_cues.py` prints each cue large, sends a short
-`notify-send` when available, and saves wall-clock cue times to
-`~/.local/share/campad/recordings/cues_<epoch>.json`.
+trial data exists. `trial_cues.py` prints each cue large, one cue at a time,
+with a once-per-second countdown line (`TIME LEFT: N s | CUE TEXT`), sends a
+short `notify-send` when available, and saves wall-clock cue times to
+`~/.local/share/campad/recordings/cues_<epoch>.json`. Trial scoring reports
+contact-run fragmentation, extra-finger frames and the tracked hand identity
+for each cue window.
 
 Trial A (`--max-contacts 2`: pointer, clutch, click, drag, scroll; 25 cues,
 153 s):
@@ -191,7 +207,6 @@ The constants live at the top of `campad.py`.
 | `PREFIX_ONLY`                | Off by default. When on, outside a pinch count > 0 only when the ON flags form a contiguous prefix from the index (I, IM, IMR, IMRP); any other pattern holds the previous output. |
 | `TOUCHDOWN_SETTLE`, `TOUCHDOWN_SETTLE_SPEED`, `TOUCHDOWN_SETTLE_S` | Off by default. When on, a touch-down from 0 contacts also needs the hand-centre speed to stay below the speed (ROI units/s, default 0.20) for the settle time (default 0.15 s). |
 | `SETTLE_MIN_CONTACTS` | With `TOUCHDOWN_SETTLE` on, the settle gate applies only when the new count is at least this (default 1 = current behaviour; 3 leaves pointer and 2-finger scroll untouched). |
-| `OUTLIER_REJECT`, `OUTLIER_REJECT_MM`, `OUTLIER_REJECT_SPEED` | Off by default. When on, hold the previous contact position for one frame when the contact centroid jumps more than the mm limit while the hand speed is below the speed limit (ROI units/s). |
 | `ONE_EURO`                   | One-euro filter tuning: smooths jitter at rest, stays responsive when moving.    |
 | `CAM_W`, `CAM_H`, `CAM_FPS`  | Requested camera format.                                                        |
 
@@ -209,7 +224,7 @@ the code, default off, evidence thin; "reject" means the code was removed.
 | `SWIPE_LATCH`, `SWIPE_LATCH_FRAMES`, `SWIPE_MOVE_SPEED` | OFF / 8 / 0.10 | ±1 count change during a fast 3/4-finger move | swipe3_right_r2 74 → 76%, changed frames 3 → 2; r3 unchanged; all 83.9 → 84.0%; intended 3 → 4 cost +5 frames ≈ 167 ms | keep off |
 | `PINCH_RELEASE_FRAMES`, `PINCH_OTHERS_MIN` | 1 / 1 | threshold chatter: a held pinch spikes to 0.36 for one frame (> `PINCH_OFF` 0.35), the click releases and re-presses | In-sample old clips: N = 2/3/4 with others ≥ 2 identical on 3 clips: presses 2 → 1, releases → 0, re-presses within 1 s (double click or broken drag) 3 → 0, scroll2_down_r3 `@intended` 82 → 100%, integrity 47 → 100%, click held to clip end (`end` = 3); guided pinch pose 5 count 99.1%, click 90.7% (off 1.0–1.34 s) unchanged. New clips (pre-registered labels; 5 pinch reps with a hand, 4 release events): current OFF=0.35/REL=1 gives 1 press + 1 release on 163411/r2 (64 ms latency), re-presses within 1 s (double click or broken drag) on 163411/r1 and old r1–r3 (fixed by both variants), 3 presses/2 releases (91, 0 ms) on 160026/r3; REL=3 removes the release on 163411/r2 (release delayed past clip end, `end` 7 → 8 over all 33 clips) and adds +99/+184 ms on the 2 releases of 160026/r3; OFF=0.45 has the same chatter result as REL=3, keeps `end` = 7 and keeps the 64 ms release on 163411/r2; guided steady part (1.5–4.5 s) click 100% for all 3 configs; pinch > 0.35: 3 frames at pose entry, > 0.45: 0. Step 4 HOLD-skeleton labels (8 clips, 24 tiles; criteria `labels_phased_pinch_hold_prereg.md` 17:11:49, labels CSV 17:15:26, evaluation after): old r1–r3, 160026/r2, 163411/r3 pinched on all tiles; 160026/r3 pinched then open/open (max pinch 0.695, first > 0.35 at +0.30 s, release at once, 0 ms); 163411/r1 open/pinched/pinched (max 0.399, > 0.35 at +0.10 s, release 0 ms, re-press at +0.38 s); 163411/r2 open/open/pinched (max 0.549, > 0.35 at +0.26 s with palm 0.81 after a missed hand frame, release 0 ms, no re-press). No open label failed to release. Live-log replay: OFF=0.35 REL=1: 21 presses, 843 press frames (logged 845), 10 re-presses within 1 s (double click or broken drag), 0 missed, pinch-release latency 0 ms (n=18; 3 hand lost); OFF=0.35 REL=3: 19 presses, 892 frames, 8 re-presses within 1 s (double click or broken drag), 0 missed, latency p50 71 ms (n=16, 63–98 ms); OFF=0.45 REL=1: 19 presses, 860 frames, 8 re-presses within 1 s (double click or broken drag), 0 missed, 0 ms (n=16); OFF=0.45 REL=3: 19 presses, 901 frames, 8 re-presses within 1 s (double click or broken drag), 0 missed, p50 68 ms (n=16, 62–98 ms). Only n = 4 releases: too thin to adopt; adopt nothing | keep off (thin) |
 | `TOUCHDOWN_SETTLE`, `TOUCHDOWN_SETTLE_SPEED`, `TOUCHDOWN_SETTLE_S`, `SETTLE_MIN_CONTACTS` | OFF / 0.20 / 0.15 s / 1 | touch-down from 0 contacts while the hand is still moving (RAISE, REST); entry starts before MOVE | In-sample (21 old clips, X/D tuned here): RAISE contact frames 504 → 487 (−17); entry mis 11 → 8; `@intended` 83.9 → 83.3%; guided "index" delay 69 → 200 ms, count% 97.2 → 93.4. Out-of-sample (live log, one 178.7 s session): `INDEX_REQUIRED_TOUCHDOWN` on, no retune (X=0.20, D=0.15). Gate OFF: 43 n>=3 touch-downs, 30 bind-direction matches, 19 n=1, 845 press frames. Gate ON all n: 33 n>=3 (17 matches), n=1 19 → 11, 702 press frames. Gate ON n>=3 only (`SETTLE_MIN_CONTACTS=3`): 29 n>=3 touch-downs, 14 bind matches (dispatcher 22 → 8, workspace 5 → 2, swipe no bind dir 9 → 15, below 150u 3 → 4, no motion 4 → 0); of 28 time-matched gestures, delay p50 316 ms, p95 785 ms, max 963 ms, 15 lost (10 with a bind direction); 16/19 n=1 touch-downs at the same frame (0 ms), other 3 start 80–210 ms earlier because a blocked n>=3 touch-down no longer occupies the pad (no n=1 delay). Clips (in-sample for X/D, new 12 out-of-sample): no `@intended` drop on any of 33 clips; swipe3_right_r3 changes 2 → 1; 160049/scroll2_down_r1 84.3 → 88.2%; all 33 85.35 → 85.48%. Intended-swipe mapping is pending the live-trial notes | keep off |
-| `OUTLIER_REJECT`, `OUTLIER_REJECT_MM`, `OUTLIER_REJECT_SPEED` | OFF / 2.0 mm / 0.05 ROI/s | single-frame contact centroid jump at low hand speed | Thin data (one 178.7 s live session, tuned on it): live log 5233 frames, 3 holds (31.32 s 4.15 mm, 35.53 s 7.16 mm, 135.89 s 20.48 mm); steps > 2 mm 245 → 242, > 5 mm 58 → 56, max 45.84 mm unchanged. The 20.48 mm jump is held for one frame, then the new position persists and the jump returns on the next frame (20.36 mm). All 33 clips (4433 frames): 5 holds in 3 clips, steps > 2 mm 157 → 152, max 54.22 mm unchanged. Tuned on thin data; not adopted | keep off |
+| `OUTLIER_REJECT`, `OUTLIER_REJECT_MM`, `OUTLIER_REJECT_SPEED` | — | single-frame contact centroid jump at low hand speed | Rejected and removed: at 135.89 s the index tip moved 20.48 mm over about 3 frames and stayed there. The hand centre was steady, the index 2D PIP angle went 110.8° → 5.1°, wrist ratio 0.896 → 1.328 and tip-to-MCP 0.0655 → 0.2885 (in-sample, `live_1797419109.npz`). This is an index extension/flex with tip anchoring, not a one-frame landmark jump; holding one frame only delays the move | rejected (code removed) |
 | `ANGLE_OFF` sweep (35/40/45/50) | 35 | bent-finger gate on `scroll2_down` | Old clips (in-sample): only r2 improves 55 → 65 → 69 → 75%, r1/r3 stay 0%. New clips (out-of-sample, pre-registered labels from tiles; 163435 r1/r2 100%/84%, r3 70%; 160049 r1/r2/r3 84%/82%/84% at 35): raising `ANGLE_OFF` to 40–50 gives 100/69/70% on 163435 (r2 drops because ring stays ON, 3 contacts, 10 frames) and 84/82/84% on 160049 (r2 80% at 50); lost frames on the new clips are mostly an extra ring finger (n=3), not an index/middle veto; vetoed frames (160049/r3 entry, 8 frames) fail both angle and ratio (e.g. middle 172° ratio 0.43) and do not recover at 50 | rejected (keep 35) |
 | `PINCH_START_FRAMES` (pinch-start dwell) | — | candidate: pinch must hold N frames before it starts | N = 2/3/4/5: no fix; static pinch pose count 99.1% and click 90.7% unchanged | reject (removed) |
 | `PINCH_DOWN_SPEED_MAX` | — | candidate: block pinch start while the hand moves down fast | 0.10 ROI units/s: no effect; 0.05 delays r1 press by 0.07 s | reject (removed) |
@@ -255,14 +270,24 @@ gap / second press duration (ms): 700/535/7036, 7036/635/270, 3583/851/475,
 577/97/805, 317/200/437. Hand-centre jumps > 0.25 ROI: 51; 18 are the first
 frame after a detection gap, 33 are between consecutive detected frames, 0 are
 at the exact touch-down frame (the count debounce waits 3 frames; 14 are within
-3 frames of a touch-down). The log stores only the chosen hand's landmarks, not
+3 frames of a touch-down). The old log stores only the chosen hand's landmarks, not
 handedness, score or hand index, so it cannot tell if a jump is a switch between
-two hands. Rest jitter (n=1, speed < 0.05): 130 frames; p50 0.137 mm, p95
+two hands. New logs store `n_hands`, `hand_i`, `hand_label` and `hand_score`,
+and `analyse_live.py` reports two-hand frames, chosen-hand switches and how many
+hand-centre jumps coincide with a switch; on old logs it reports "not stored".
+Rest jitter (n=1, speed < 0.05): 130 frames; p50 0.137 mm, p95
 0.807 mm, max 20.48 mm; on eDP-1 1920x1200 with a 100x75 mm pad that is about
-2.6/2.2 px p50 and 15.5/12.9 px p95 (x/y). The 20.48 mm jump at 135.89 s has
-the hand detected, count 1, flags [1,0,0,0], click 0, hand centre stable
-(0.667,0.700 → 0.666,0.699), speed 0.03 ROI/s, contact y 50.12 → 30.12 mm and
-stays near 29.5 mm: a contact-placement/tracking jump, not a real hand move.
+2.6/2.2 px p50 and 15.5/12.9 px p95 (x/y). At 135.89 s the hand was detected,
+count 1, flags [1,0,0,0], click 0, hand centre stable (0.667,0.700 → 0.666,0.699)
+and speed 0.03 ROI/s. The index 2D PIP angle dropped from 110.8° at 135.72 s to
+28.4° at 135.76, 15.8° at 135.79 and 5.1° at 135.89; wrist ratio rose
+0.896 → 1.032 → 1.308 → 1.328; tip-to-MCP distance rose 0.0655 → 0.1141 →
+0.2543 → 0.2885; tip (x,y) moved (0.5738,0.6584) → (0.5819,0.5778) →
+(0.5264,0.4438) → (0.5228,0.4078) and stayed near (0.5064,0.4082); contact y
+moved 50.12 → 30.12 mm and stayed near 29.5 mm. The index extended/flexed over
+several frames and the tip stayed at its new place: this is an index flex with
+tip anchoring, not a one-frame landmark jump. `OUTLIER_REJECT` is rejected and
+removed.
 The order of actions and intended clicks are pending the live-trial notes;
 these counts describe the log, not user intent.
 
@@ -280,6 +305,41 @@ palm, r2 formed on all tiles, r3 tile 1 curled; `set_20261216_163411/pinchdrag`
 r1, r3 pinched on all tiles, r2 tiles 1–2 pinched then the tracker moved to
 the resting hand at the cheek (tiles 3–4, not formed). `eval_offline.py` now
 keys clips by folder (`set_.../name`) and shows the folder in every row.
+
+### Follow-up analysis (2026-12-17, offline only)
+
+Labels: **in-sample** = measured on existing recordings (including
+`live_1797419109.npz`, one 178.7 s session, 5233 frames); **out-of-sample** =
+measured on new trial data. No camera, uinput or replay was used.
+
+- **Workspace fixture (synthetic, in-sample).** The 8-line fixture has two
+  `workspacev2>>` lines, so it gives 2 switches, not 4. The parser accepts
+  `activewindow>>class,title`, `activewindowv2>>address`, `workspace>>id` and
+  `workspacev2>>id,name`; titles are redacted by default.
+- **Hand identity fields (new).** `live_1797419109.npz` is an old log with no
+  hand identity fields, so two-hand frame counts, chosen-hand switches and the
+  coincidence with the 51 hand-centre jumps are reported as "not stored".
+  Out-of-sample data will come from the next live trial log.
+- **Re-press causes (in-sample, `live_1797419109.npz`).** All 10 re-presses and
+  the 7036 ms press released because pinch > `PINCH_OFF` (0.35); 0 releases were
+  from "others" flags or hand loss. Five were direct pinch releases (#2, #3,
+  #8, #14, #16); five were a brief pinch excursion > 0.35 that switched the
+  pinch off and then count 0 after `STABLE_FRAMES` debounce (#9, #13, #15,
+  #17, #20). Gaps were 97–860 ms; hand speed at release was 0.036–1.213 ROI/s
+  (peak within ±0.5 s up to 2.2 ROI/s). This is pinch opening during a fast
+  move, not single-frame threshold chatter.
+- **Ratio hold / Step 4 (in-sample, proxy Group B).** Group C (curled by design,
+  n=4281 samples: guided 1374, old clips 1634, new sets 1273): 2D PIP
+  p5/p50/p95 = 50.3/127.1/174.8°, wrist ratio 0.58/0.69/0.98, 3D PIP
+  51.6/75.0/90.4°. Group B (first-drop fingers, proxy, n=32 = 16 fingers at
+  k-1 and k-6): 2D PIP 1.2/11.5/30.5°, wrist ratio 1.24/1.31/1.40, 3D PIP
+  8.5/21.8/37.4°. At the drop frame (n=16: angles 37–128°, ratio 0.85–1.19,
+  3D 29–71°) no "stay ON" rule got below 10% error in both groups: angle
+  35/45/55 gave C 3.3/4.0/6.3% false ON and B 100/75/50% false OFF; ratio hold
+  gave 4.1% / 37.5%; 3D 35/45/55 gave 1.0/2.3/8.0% / 81.2/68.8/37.5%; best
+  3D sweep (T=65) gave 24.3% / 18.8%. Ratio does not separate the groups well
+  (the lost-data note had folded fingers with ratio up to about 2.5). No rule
+  is proposed or implemented.
 
 ## Run at login (systemd --user)
 

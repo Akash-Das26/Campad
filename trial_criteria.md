@@ -85,8 +85,9 @@ Scores come from `analyse_live.py --cues <cues.json> [--hypr-events <hypr.log>]`
   n_first == 3 and first-300 ms swipe direction equal to the cue direction.
 - Success = one matched run, one contact run for that swipe (a swipe split into
   two runs is a failure: libinput ends a gesture on each re-touch), and at least
-  one Hyprland `workspace>>` or `workspacev2>>` event in the 2 s after the
-  matched touch-down.
+  one Hyprland workspace switch (one per `workspacev2>>id,name` line; use
+  `workspace>>id` only if no `workspacev2>>` line is within 0.05 s) in the 2 s
+  after the matched touch-down.
 - Missed = no matching directional run in the window.
 - Wrong direction = a run with n_first == 3 with a different swipe direction.
 - Extra swipes = n_first >= 3 runs in non-swipe windows, or more than one n>=3
@@ -103,3 +104,43 @@ Scores come from `analyse_live.py --cues <cues.json> [--hypr-events <hypr.log>]`
 - Report p50, p95, max and n frames separately for each HOLD STILL cue, and
   pooled for the same contact count.
 - No contact changes and no presses expected; report count changes and presses.
+
+## Additions (pre-registered 2026-12-17 14:38 +0530)
+
+Appended before any trial scoring; these rules add to the sections above.
+
+### Hyprland event formats and workspace switch counting
+
+- Event lines have the form `<epoch.3f> <event>>>...`: `activewindow>>class,title`,
+  `activewindowv2>>address`, `workspace>>id` and `workspacev2>>id,name`.
+- One workspace switch = one `workspacev2>>` line. A `workspace>>` line counts
+  only when no `workspacev2>>` line is within 0.05 s of it (a pair is one switch,
+  never two). The 8-line fixture has two `workspacev2>>` lines → 2 switches.
+- `hypr_events.py` redacts titles by default: `activewindow>>class,title` becomes
+  `activewindow>>class,<redacted>`; `--keep-titles` opts out. Hypr logs stay out
+  of git (`recordings/` and `*.log` are ignored).
+
+### Fragmentation metric
+
+For SCROLL, DRAG, SWIPE3 (and SWIPE4 if present), and HOLD STILL cue windows:
+
+- Contact runs per cue window = number of contact runs whose start is in the
+  window.
+- Extra-finger count = number of log frames in the cue window where the engine
+  count exceeds the cue's intended maximum. Intended maximum = `expect.contacts`
+  when present; otherwise DRAG 1, SCROLL 2, SWIPE3 3, SWIPE4 4.
+- Report per cue type: n cues, runs per cue (mean, median, max), total
+  extra-finger frames, and cues with any extra-finger frame.
+
+### Hand tracked per cue window
+
+For every cue window, record the chosen hand index and handedness label over the
+window (frame counts per index/label). If the log has no hand identity fields,
+report "not stored".
+
+### Step 4 candidate rule
+
+Step 4 found no "stay ON" rule below 10% error in both groups at the drop
+frame. No candidate rule is registered for the trial. If one were registered,
+it would be evaluated on the trial logs exactly as chosen on the existing data,
+with no sweep on the trial data.

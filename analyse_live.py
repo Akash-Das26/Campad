@@ -308,6 +308,7 @@ def analyse(data):
         events.append((p["t"], "press without pinch", f"min pinch {p['min_pinch']:.2f}"))
     events.sort(key=lambda e: e[0])
     res["timeline"] = events
+    res["hand_identity"] = hand_identity(data, res)
     return res
 
 
@@ -355,6 +356,28 @@ def report(path, data, res):
     lines.append("(e) timeline:")
     for t, kind, detail in res["timeline"]:
         lines.append(f"    [{t:7.2f}] {kind:20s} {detail}")
+    hid = res.get("hand_identity")
+    lines.append("(h) hand identity:")
+    if hid is None:
+        lines.append("    not stored in this log (old log format)")
+    else:
+        if hid["frames_two"] is not None:
+            lines.append("    frames with 2 hands: %d of %d" % (hid["frames_two"], hid["frames"]))
+        else:
+            lines.append("    frames with 2 hands: not stored")
+        lines.append("    chosen-hand index switches between consecutive detected frames: %d"
+                     % len(hid["switches"]))
+        for s in hid["switches"][:20]:
+            lines.append("        at log t=%.2f s: index %d -> %d"
+                         % (s["t"], s["prev"], s["now"]))
+        if len(hid["switches"]) > 20:
+            lines.append("        ... %d more" % (len(hid["switches"]) - 20))
+        lines.append("    handedness label switches: %d" % len(hid["label_switches"]))
+        lines.append("    hand-centre jumps > %.2f ROI: %d (gap %d, consecutive %d); "
+                     "with a chosen-hand index switch: %d (gap %d, consecutive %d)"
+                     % (HAND_JUMP_ROI, len(hid["jumps"]), hid["gap_jumps"],
+                        hid["con_jumps"], len(hid["switch_jumps"]),
+                        hid["gap_switch_jumps"], hid["con_switch_jumps"]))
     return "\n".join(lines)
 
 
@@ -375,6 +398,114 @@ def load_hypr_events(path):
                 continue
             out.append((t, parts[1]))
     return out
+
+
+HYPR_PAIR_S = 0.05
+
+
+def workspace_switches(events, pair_window=HYPR_PAIR_S):
+    """Count one workspace switch per workspacev2 line.
+
+    Hyprland emits both workspace>> and workspacev2>> for one switch.  Use
+    workspacev2 alone for a pair, and fall back to workspace>> only when no
+    workspacev2 line is near it.  Never double-count a pair.
+    """
+    v2 = [(t, ev) for t, ev in events if ev.startswith("workspacev2>>")]
+    out = list(v2)
+    for t, ev in events:
+        if not ev.startswith("workspace>>"):
+            continue
+        if any(abs(t - t2) <= pair_window for t2, _ in v2):
+            continue
+        out.append((t, ev))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+HAND_JUMP_ROI = 0.25
+
+
+def hand_centre_uv(lm_k, roi):
+    """Hand-centre (mean of 21 landmarks) in ROI-normalised coordinates."""
+    x = float(np.mean(lm_k[:, 0]))
+    y = float(np.mean(lm_k[:, 1]))
+    return ((x - roi[0]) / (roi[2] - roi[0]),
+            (y - roi[1]) / (roi[3] - roi[1]))
+
+
+def hand_jumps(data, roi, threshold=HAND_JUMP_ROI):
+    """Hand-centre jumps > threshold ROI between detected frames."""
+    ts = data["ts"]
+    lm = data["lm"]
+    det = data["det"].astype(bool)
+    idx = [k for k in range(len(ts)) if det[k]]
+    out = []
+    prev = None
+    for k in idx:
+        if prev is not None:
+            c0 = hand_centre_uv(lm[prev], roi)
+            c1 = hand_centre_uv(lm[k], roi)
+            d = math.hypot(c1[0] - c0[0], c1[1] - c0[1])
+            if d > threshold:
+                gap = any(not det[m] for m in range(prev + 1, k))
+                out.append(dict(k=k, prev=prev, t=float(ts[k]), dist_mm=float(d),
+                                gap=bool(gap)))
+        prev = k
+    return out
+
+
+def hand_identity(data, res):
+    """Report hand count, chosen-hand switches and jump coincidence."""
+    keys = ("n_hands", "hand_i", "hand_label", "hand_score")
+    if not any(k in data for k in keys):
+        return None
+    ts = data["ts"]
+    det = data["det"].astype(bool)
+    n = len(ts)
+    cst = data.get("constants") or {}
+    roi = cst.get("ROI", campad.ROI)
+    n_hands = data.get("n_hands")
+    hand_i = data.get("hand_i")
+    hand_label = data.get("hand_label")
+    frames_two = int(np.sum(n_hands == 2)) if n_hands is not None else None
+    switches, label_switches = [], []
+    hi = hand_i.astype(int) if hand_i is not None else None
+    labels = [str(x) for x in hand_label] if hand_label is not None else None
+    for k in range(1, n):
+        if not det[k] or not det[k - 1]:
+            continue
+        if hi is not None and hi[k] >= 0 and hi[k - 1] >= 0 and hi[k] != hi[k - 1]:
+            switches.append(dict(t=float(ts[k]), prev=int(hi[k - 1]), now=int(hi[k])))
+        if (labels is not None and labels[k] and labels[k - 1]
+                and labels[k] != labels[k - 1]):
+            label_switches.append(dict(t=float(ts[k]), prev=labels[k - 1], now=labels[k]))
+    jumps = hand_jumps(data, roi)
+    sw_jumps = [j for j in jumps
+                if hi is not None and hi[j["k"]] >= 0 and hi[j["prev"]] >= 0
+                and hi[j["k"]] != hi[j["prev"]]]
+    return dict(frames=n, frames_two=frames_two, switches=switches,
+                label_switches=label_switches, jumps=jumps, switch_jumps=sw_jumps,
+                gap_jumps=sum(1 for j in jumps if j["gap"]),
+                con_jumps=sum(1 for j in jumps if not j["gap"]),
+                gap_switch_jumps=sum(1 for j in sw_jumps if j["gap"]),
+                con_switch_jumps=sum(1 for j in sw_jumps if not j["gap"]))
+
+
+def window_hand(data, a, b):
+    """Counts of (hand index, handedness) over detected frames in [a, b]."""
+    if "hand_i" not in data:
+        return None
+    ts = data["ts"]
+    det = data["det"].astype(bool)
+    hi = data["hand_i"].astype(int)
+    labels = ([str(x) for x in data["hand_label"]] if "hand_label" in data
+              else [""] * len(ts))
+    counts = {}
+    for k in range(len(ts)):
+        if a <= ts[k] <= b and det[k] and hi[k] >= 0:
+            key = (int(hi[k]), labels[k])
+            counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 def hypr_align(data, res, events, window=2.0):
@@ -489,6 +620,7 @@ def score_cues(data, res, cues_data, hypr_events=None):
         raise ValueError("live log has no 'started' start time")
     started = float(started)
     ts = data["ts"]
+    count = data["count"].astype(int)
     runs = res["runs"]
     presses, releases = press_release_times(data)
     cues = cues_data["cues"]
@@ -508,6 +640,18 @@ def score_cues(data, res, cues_data, hypr_events=None):
         row = dict(cue_id=c.get("cue_id"), type=ctype, text=c.get("text", ""),
                    start=float(c["start"]), end=float(c["end"]),
                    w0=w0, w1=w1, runs=wruns, presses=wp, releases=wrel)
+        exp_contacts = exp.get("contacts")
+        if exp_contacts is not None:
+            imax = int(exp_contacts)
+        else:
+            imax = {"DRAG": 1, "SCROLL": 2, "SWIPE3": 3, "SWIPE4": 4}.get(ctype)
+        row["intended_max"] = imax
+        if imax is not None:
+            inwin = (ts >= w0) & (ts <= w1)
+            row["extra_finger_frames"] = int(np.sum(count[inwin] > imax))
+        else:
+            row["extra_finger_frames"] = None
+        row["hand_counts"] = window_hand(data, w0, w1)
         if ctype == "OUT":
             row["success"] = len(wruns) == 0
         elif ctype == "ENTER":
@@ -562,9 +706,8 @@ def score_cues(data, res, cues_data, hypr_events=None):
             ws = []
             if matched and hypr_events is not None:
                 m0 = started + matched[0]["start"]
-                ws = [(t, ev) for t, ev in hypr_events
-                      if 0.0 <= t - m0 <= REACTION_S
-                      and (ev.startswith("workspace>>") or ev.startswith("workspacev2>>"))]
+                ws = [(t, ev) for t, ev in workspace_switches(hypr_events)
+                      if 0.0 <= t - m0 <= REACTION_S]
             row["workspace_events"] = ws
             need_ws = bool(exp.get("workspace_event"))
             ws_ok = (len(ws) > 0) if (need_ws and hypr_events is not None) else True
@@ -627,12 +770,22 @@ def score_cues(data, res, cues_data, hypr_events=None):
                                   p50=float(np.percentile(steps, 50)) if steps else None,
                                   p95=float(np.percentile(steps, 95)) if steps else None,
                                   max=float(max(steps)) if steps else None)
+    fragmentation = {}
+    for ctype in ("SCROLL", "DRAG", "SWIPE3", "SWIPE4", "HOLD STILL"):
+        rows = [r for r in out if r["type"] == ctype]
+        if not rows:
+            continue
+        runs_n = [len(r["runs"]) for r in rows]
+        extra_n = [r["extra_finger_frames"] or 0 for r in rows]
+        fragmentation[ctype] = dict(
+            n=len(rows), runs=runs_n, extra=extra_n,
+            cues_extra=sum(1 for r in rows if (r["extra_finger_frames"] or 0) > 0))
     return dict(started=started, rows=out, stray=stray,
                 unintended_n3=unintended_n3, extra_swipes=extra_swipes,
                 nonswipe_s=nonswipe_s,
                 unintended_n3_per_min=(len(unintended_n3) / (nonswipe_s / 60.0)
                                        if nonswipe_s > 0 else None),
-                pooled_jitter=pooled_stats,
+                pooled_jitter=pooled_stats, fragmentation=fragmentation,
                 frame_gap_p50=res["fps"]["gap_p50"],
                 frame_gap_p95=res["fps"]["gap_p95"])
 
@@ -667,11 +820,36 @@ def report_cues(data, res, sc, cues_path, hypr_path=None):
         if st["n"]:
             lines.append("    HOLD STILL pooled n=%d: frames %d  p50 %.3f mm  p95 %.3f mm  max %.3f mm"
                          % (want, st["n"], st["p50"], st["p95"], st["max"]))
+    frag = sc.get("fragmentation") or {}
+    if frag:
+        lines.append("    fragmentation (contact runs per cue window; extra-finger frames):")
+        for ctype in ("SCROLL", "DRAG", "SWIPE3", "SWIPE4", "HOLD STILL"):
+            f = frag.get(ctype)
+            if not f:
+                continue
+            lines.append("        %-10s cues=%d  runs per cue mean=%.2f median=%.1f max=%d"
+                         "  extra-finger frames=%d  cues with extra=%d"
+                         % (ctype, f["n"], float(np.mean(f["runs"])),
+                            float(np.median(f["runs"])), int(max(f["runs"])),
+                            int(sum(f["extra"])), f["cues_extra"]))
     for r in sc["rows"]:
         tag = "PASS" if r.get("success") is True else ("FAIL" if r.get("success") is False else "----")
         lines.append("    cue %-2s %-12s %s  t=%.2f-%.2f  runs=%d presses=%d releases=%d"
                      % (r["cue_id"], r["type"], tag, r["start"], r["end"],
                         len(r["runs"]), len(r["presses"]), len(r["releases"])))
+        extra = r.get("extra_finger_frames")
+        if extra is not None:
+            lines.append("        intended_max=%d extra_finger_frames=%d"
+                         % (r["intended_max"], extra))
+        hc = r.get("hand_counts")
+        if hc is None:
+            lines.append("        hand: not stored in this log")
+        elif hc:
+            lines.append("        hand: " + ", ".join(
+                "index %d %s %d frames" % (k, lab or "?", v)
+                for (k, lab), v in sorted(hc.items())))
+        else:
+            lines.append("        hand: none tracked in window")
         for run in r["runs"]:
             lines.append("        run t=%.2f dur=%.2f n=%d counts=%s cls=%s swipe=%s dir300=%s changes=%d"
                          % (run["start"], run["dur"], run["n_first"], run["counts"],

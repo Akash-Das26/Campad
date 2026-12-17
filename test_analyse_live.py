@@ -25,16 +25,23 @@ class Synth:
         return [(0.5 + tx + 0.001 * i, 0.5 + ty + 0.002 * i) for i in range(21)]
 
     def add(self, t, count, click=False, contacts=None, pinch=0.5, tx=0.0, ty=0.0,
-            flags=(True, False, False, False)):
+            flags=(True, False, False, False), n_hands=1, hand_i=0,
+            hand_label="Right", hand_score=0.9):
         lm = self.hand(tx, ty)
         lmw = [(float(i) * 0.01, 0.02, 0.03) for i in range(21)]
         self.frames.append((t, lm, lmw, list(flags), [10.0, 10.0, 80.0, 80.0],
-                            pinch, 1.5, count, click, contacts or []))
+                            pinch, 1.5, count, click, contacts or [],
+                            n_hands, hand_i, hand_label, hand_score))
 
-    def build(self, path):
+    def build(self, path, old_format=False):
         log = campad.LiveLogger(path, flush_s=1e9)
         for f in self.frames:
-            log.add(*f)
+            if old_format:
+                log.add(*f[:10])
+            else:
+                log.add(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8],
+                        f[9], n_hands=f[10], hand_i=f[11], hand_label=f[12],
+                        hand_score=f[13])
         ok, info = log.close(ok=True)
         assert ok, info
 
@@ -158,10 +165,90 @@ class TestAnalyseLive(unittest.TestCase):
         self.assertIn("press without pinch", kinds)
         text = analyse_live.report(self.path, self.data, self.res)
         for part in ("(a) contact runs", "(b) runs shorter than 250 ms", "(c) frame gaps",
-                     "(d) pointer jitter", "(e) timeline", "constants:"):
+                     "(d) pointer jitter", "(e) timeline", "(h) hand identity", "constants:"):
             self.assertIn(part, text)
         self.assertIn("scroll", text)
         self.assertIn("left", text)
+        self.assertIn("frames with 2 hands: 0", text)
+        self.assertIn("chosen-hand index switches between consecutive detected frames: 0", text)
+
+    def test_hypr_fixture_formats_and_workspace_switch_dedup(self):
+        lines = [
+            "1797496993.643 activewindow>>kitty,antigravityide",
+            "1797496993.643 activewindowv2>>62aaaedce4c0",
+            "1797496993.643 workspace>>7",
+            "1797496993.643 workspacev2>>7,7",
+            "1797496994.665 activewindow>>antigravity-ide,Campad - Antigravity IDE",
+            "1797496994.665 activewindowv2>>62aaaee13a80",
+            "1797496994.665 workspace>>9",
+            "1797496994.665 workspacev2>>9,9",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "hypr_fixture.log")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            ev = analyse_live.load_hypr_events(path)
+        self.assertEqual(len(ev), 8)
+        self.assertIn("activewindow>>antigravity-ide,Campad - Antigravity IDE",
+                      [e for _, e in ev])
+        self.assertIn("activewindowv2>>62aaaee13a80", [e for _, e in ev])
+        self.assertIn("workspacev2>>9,9", [e for _, e in ev])
+        ws = analyse_live.workspace_switches(ev)
+        self.assertEqual(len(ws), 2)
+        self.assertTrue(all(e.startswith("workspacev2>>") for _, e in ws))
+        # A lone workspace>> line is used when there is no v2 pair.
+        lone = analyse_live.workspace_switches([
+            (1.0, "workspace>>3"),
+            (2.0, "workspace>>4"),
+            (2.02, "workspacev2>>4,4"),
+        ])
+        self.assertEqual([e for _, e in lone], ["workspace>>3", "workspacev2>>4,4"])
+
+    def test_hand_identity_switches_and_jump_coincidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_switch.npz")
+            s = Synth()
+            t = 0.0
+            dt = 1.0 / 30.0
+            for _ in range(10):
+                t += dt
+                s.add(t, 0, n_hands=1, hand_i=0, hand_label="Right")
+            for _ in range(10):
+                t += dt
+                # jump the hand centre > 0.25 ROI and switch chosen hand
+                s.add(t, 0, tx=0.3, n_hands=2, hand_i=1, hand_label="Left")
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+        hid = res["hand_identity"]
+        self.assertEqual(hid["frames_two"], 10)
+        self.assertEqual(len(hid["switches"]), 1)
+        self.assertEqual(len(hid["label_switches"]), 1)
+        self.assertEqual(len(hid["jumps"]), 1)
+        self.assertEqual(len(hid["switch_jumps"]), 1)
+        self.assertEqual(hid["con_switch_jumps"], 1)
+        text = analyse_live.report("live_switch.npz", data, res)
+        self.assertIn("chosen-hand index switches between consecutive detected frames: 1", text)
+        self.assertIn("with a chosen-hand index switch: 1 (gap 0, consecutive 1)", text)
+
+    def test_old_log_without_hand_identity_fields_loads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_old.npz")
+            s = Synth()
+            for k in range(5):
+                s.add(0.1 + 0.03 * k, 0)
+            s.build(path)
+            # Drop the new fields to model an old log file.
+            with np.load(path, allow_pickle=False) as d:
+                old = {k: d[k] for k in d.files
+                       if k not in ("n_hands", "hand_i", "hand_label", "hand_score")}
+            np.savez(path, **old)
+            data = analyse_live.load(path)
+            self.assertNotIn("hand_i", data)
+            res = analyse_live.analyse(data)
+            self.assertIsNone(res["hand_identity"])
+            text = analyse_live.report(path, data, res)
+            self.assertIn("not stored in this log (old log format)", text)
 
     def test_cli(self):
         out = subprocess.run([sys.executable, os.path.join(os.path.dirname(

@@ -7,7 +7,8 @@
 It connects to Hyprland's event socket (`.socket2.sock`, read-only) and never
 sends a command or a dispatch request. Each event line is written with a wall
 clock timestamp (Unix epoch, 3 decimals) to
-~/.local/share/campad/recordings/hypr_<epoch>.log.
+~/.local/share/campad/recordings/hypr_<epoch>.log. Window titles in `activewindow`
+events are replaced by `<redacted>` by default (`--keep-titles` keeps them).
 
 Offline only; it does not change Hyprland. To test with a fake socket use
 --socket PATH and --out FILE.
@@ -48,14 +49,27 @@ def log_path_for(epoch, rec_dir=None):
     return os.path.join(rec_dir, "hypr_%d.log" % int(epoch))
 
 
+def redact_line(line):
+    """Keep only the window class in activewindow events; hide the title."""
+    if not line.startswith("activewindow>>"):
+        return line
+    prefix, payload = line.split(">>", 1)
+    if "," not in payload:
+        return line
+    cls, _title = payload.split(",", 1)
+    return "%s>>%s,<redacted>" % (prefix, cls)
+
+
 class HyprEventLogger:
     """Read lines from an AF_UNIX stream socket and write timestamped lines."""
 
-    def __init__(self, path=None, out=None, rec_dir=None, clock=time.time):
+    def __init__(self, path=None, out=None, rec_dir=None, clock=time.time,
+                 redact_titles=True):
         self.path = path or socket_path()
         self.started = float(clock())
         self.out = out or log_path_for(self.started, rec_dir)
         self.clock = clock
+        self.redact_titles = bool(redact_titles)
 
     def run(self, max_seconds=None):
         """Connect, read until EOF/stop/max_seconds. Returns number of lines."""
@@ -100,6 +114,8 @@ class HyprEventLogger:
                         line = raw.decode("utf-8", "replace").strip()
                         if not line:
                             continue
+                        if self.redact_titles:
+                            line = redact_line(line)
                         fh.write("%.3f %s\n" % (float(self.clock()), line))
                         fh.flush()
                         count += 1
@@ -121,10 +137,15 @@ def main(argv=None):
     ap.add_argument("--socket", default=None, help="event socket path (default: Hyprland .socket2.sock)")
     ap.add_argument("--out", default=None, help="output log (default: ~/.local/share/campad/recordings/hypr_<epoch>.log)")
     ap.add_argument("--duration", type=float, default=None, help="stop after N seconds (default: until stopped)")
+    ap.add_argument("--redact-titles", dest="redact_titles", action="store_true", default=True,
+                    help="keep only the window class in activewindow events (default)")
+    ap.add_argument("--keep-titles", dest="redact_titles", action="store_false",
+                    help="write full window titles (do not commit the log)")
     args = ap.parse_args(argv)
     if args.out and not args.socket and not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         ap.error("no socket path found: set HYPRLAND_INSTANCE_SIGNATURE")
-    log = HyprEventLogger(path=args.socket, out=args.out)
+    log = HyprEventLogger(path=args.socket, out=args.out,
+                          redact_titles=args.redact_titles)
     print("hypr events -> %s" % log.out)
     try:
         n = log.run(max_seconds=args.duration)

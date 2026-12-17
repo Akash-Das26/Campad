@@ -13,6 +13,7 @@ Offline only: it never opens the camera or the touchpad.
 """
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -156,7 +157,14 @@ def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
                 printer(banner(ph["text"]))
                 notify(ph["text"])
                 p0 = float(clock())
-                sleep(ph["duration"])
+                remaining = float(ph["duration"])
+                while remaining > 1e-6:
+                    left = max(int(math.ceil(remaining - 1e-9)), 0)
+                    printer("    >>> TIME LEFT: %2d s  |  %s <<<"
+                            % (left, ph["text"].upper()))
+                    step = min(1.0, remaining)
+                    sleep(step)
+                    remaining -= step
                 phases.append(dict(text=ph["text"], start=p0, end=float(clock()),
                                    duration=ph["duration"]))
             c1 = float(clock())

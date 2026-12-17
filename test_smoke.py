@@ -54,6 +54,19 @@ class FakeLandmarker:
         self.closed = True
 
 
+class OneHandLandmarker:
+    def detect_for_video(self, img, ts):
+        lm = [types.SimpleNamespace(x=0.45 + 0.01 * i, y=0.45 + 0.005 * i)
+              for i in range(21)]
+        lmw = [types.SimpleNamespace(x=0.0, y=0.0, z=0.02 * i) for i in range(21)]
+        hd = types.SimpleNamespace(category_name="Right", score=0.95)
+        return types.SimpleNamespace(hand_landmarks=[lm], hand_world_landmarks=[lmw],
+                                     handedness=[[hd]])
+
+    def close(self):
+        self.closed = True
+
+
 class FakePad:
     closed = False
 
@@ -75,9 +88,9 @@ class TestMainSmoke(unittest.TestCase):
         campad.REC_DIR = self.tmp.name
         self.addCleanup(lambda: setattr(campad, "REC_DIR", self._rec))
 
-    def _run(self, argv, cap, kmi=None, clean_exit=True, name="live"):
+    def _run(self, argv, cap, kmi=None, clean_exit=True, name="live", expect_hand=False):
         pad = FakePad()
-        lm = FakeLandmarker()
+        lm = OneHandLandmarker() if expect_hand else FakeLandmarker()
         self._cap = cap
         self._pad = pad
         self._lm = lm
@@ -120,10 +133,25 @@ class TestMainSmoke(unittest.TestCase):
         self.assertIn("ts", data)
         self.assertGreater(len(data["ts"]), 0)
         self.assertIn("constants", data)
+        for k in ("n_hands", "hand_i", "hand_label", "hand_score"):
+            self.assertIn(k, data.files)
+        if expect_hand:
+            self.assertTrue((data["n_hands"] == 1).all())
+            self.assertTrue((data["hand_i"] == 0).all())
+            self.assertTrue(all(str(x) == "Right" for x in data["hand_label"]))
+            self.assertTrue(np.allclose(data["hand_score"], 0.95, atol=1e-5))
+        else:
+            self.assertTrue((data["n_hands"] == 0).all())
+            self.assertTrue((data["hand_i"] == -1).all())
+            self.assertTrue(all(str(x) == "" for x in data["hand_label"]))
         return path
 
     def test_normal_end(self):
         self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True)
+
+    def test_hand_identity_through_main(self):
+        self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True,
+                  expect_hand=True)
 
     def test_sigterm(self):
         self._run(["--dry-run", "--log"],

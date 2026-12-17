@@ -79,6 +79,27 @@ class TestTrialCues(unittest.TestCase):
             self.assertAlmostEqual(loaded["finished"], prev_end)
             self.assertEqual(len(seen), sum(len(c["phases"]) for c in cues))
 
+    def test_countdown_is_printed_one_second_at_a_time(self):
+        cues = [trial_cues.cue(1, "OUT", "OUT: hand down", 3)]
+        state = {"t": 100.0}
+        out = []
+
+        def clock():
+            return state["t"]
+
+        def sleep(dt):
+            state["t"] += dt
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cues.json")
+            trial_cues.run_plan(cues, out_path=path, clock=clock, sleep=sleep,
+                                notify=lambda _t: False, printer=out.append)
+        text = "\n".join(out)
+        self.assertIn("OUT: HAND DOWN", text)          # large banner, uppercase
+        self.assertIn("TIME LEFT:  3 s", text)
+        self.assertIn("TIME LEFT:  2 s", text)
+        self.assertIn("TIME LEFT:  1 s", text)
+        self.assertEqual(sum(1 for line in out if "TIME LEFT:" in line), 3)
+
     def test_cli_fake_clock(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "cues_cli.json")
