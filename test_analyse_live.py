@@ -342,6 +342,95 @@ class TestAnalyseLive(unittest.TestCase):
         self.assertAlmostEqual(st["range_pct_h"], 100.0 * 1 / 1080)
         self.assertAlmostEqual(st["jitter_p50"], 2.0, delta=0.1)
 
+    def _build_marks_log(self, path):
+        s = Synth()
+        dt = 1.0 / 30.0
+        t = 0.0
+        for _ in range(5):
+            t += dt
+            s.add(t, 0)
+        t += dt
+        s.add(t, 1, contacts=[(1000.0, 400.0)])           # touch-down
+        t += dt
+        s.add(t, 1, click=True, contacts=[(1000.0, 400.0)])   # press
+        t += dt
+        s.add(t, 0, click=True)                           # lift
+        t += dt
+        s.add(t, 0, click=False)                          # release
+        t += dt
+        s.add(t, 0, n_hands=1, hand_i=-1)                 # rejected frame
+        t += dt
+        s.add(t, 0, hand_i=0)
+        t += dt
+        s.add(t, 0, hand_i=1)                             # hand switch
+        s.build(path)
+        return t
+
+    def test_marks_timeline_ranking_and_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_marks.npz")
+            end_t = self._build_marks_log(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            started = float(data["started"])
+            mark = started + end_t + 0.01
+            cursor = [(mark - 0.10, 0.0, 0.0), (mark - 0.05, 200.0, 0.0)]
+            an = analyse_live.marks_timeline(data, [mark], cursor=cursor)
+            kinds = [k for _, k, _ in an["items"][0]["items"]]
+            for want in ("touch-down", "press", "lift", "release",
+                         "rejected-frames", "hand-switch", "outlier-cursor-step"):
+                self.assertIn(want, kinds)
+            ranking = {k: v for k, v in an["ranking"]}
+            self.assertEqual(ranking["press"][0], 1)
+            self.assertEqual(ranking["outlier-cursor-step"][1], 1)
+            text = analyse_live.report_marks(data, res, [mark], cursor=cursor,
+                                              path="marks_x.txt")
+            self.assertIn("(m) marks from marks_x.txt: n = 1", text)
+            self.assertIn("n = 1 is small", text)
+            self.assertIn("outlier-cursor-step", text)
+            self.assertIn("event types that precede marks", text)
+            # No cursor given: outlier steps are not checked.
+            text2 = analyse_live.report_marks(data, res, [mark], cursor=None)
+            self.assertIn("cursor not given", text2)
+            # A mark outside the log window is flagged and has no events.
+            text3 = analyse_live.report_marks(data, res,
+                                              [started + end_t + 100.0])
+            self.assertIn("OUTSIDE LOG WINDOW", text3)
+
+    def test_marks_empty_file_and_load_marks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mp = os.path.join(tmp, "marks_x.txt")
+            with open(mp, "w", encoding="utf-8") as fh:
+                fh.write("# comment\n\n12.345\n")
+            self.assertEqual(analyse_live.load_marks(mp), [12.345])
+            with open(mp, "w", encoding="utf-8") as fh:
+                fh.write("")
+            self.assertEqual(analyse_live.load_marks(mp), [])
+            text = analyse_live.report_marks(self.data, self.res, [])
+            self.assertIn("no marks in this file", text)
+
+    def test_marks_cli_with_synthetic_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_marks.npz")
+            end_t = self._build_marks_log(path)
+            data = analyse_live.load(path)
+            started = float(data["started"])
+            mark = started + end_t + 0.01
+            mp = os.path.join(tmp, "marks_x.txt")
+            with open(mp, "w", encoding="utf-8") as fh:
+                fh.write("%.3f\n" % mark)
+            cp = os.path.join(tmp, "cursor_x.csv")
+            with open(cp, "w", encoding="utf-8") as fh:
+                fh.write("wall_time,x,y\n%.3f,0,0\n%.3f,200,0\n"
+                         % (mark - 0.10, mark - 0.05))
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
+                os.path.abspath(__file__)), "analyse_live.py"), path,
+                "--marks", mp, "--cursor", cp], capture_output=True, text=True,
+                timeout=120)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("(m) marks", out.stdout)
+            self.assertIn("outlier-cursor-step", out.stdout)
+
     def test_hypr_log_end_reads_stop_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = os.path.join(tmp, "hypr.log")

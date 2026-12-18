@@ -93,6 +93,11 @@ only count changes, presses and releases with timestamps.
 `--max-contacts 2` to test pointer, click, drag and scroll with the 3/4-finger
 binds unreachable.
 
+**Safe daily mode.** The toggle script and `systemd/campad.service.example`
+start campad with `--max-contacts 2` by default ("safe mode: pointer, click,
+scroll": 3/4-finger Hyprland binds cannot fire). `campad-toggle.sh --full`
+starts `campad-full.service` (full mode, up to 4 contacts).
+
 Read-only Hyprland event logger: `hypr_events.py` connects to `.socket2.sock`,
 never sends a command, and writes wall-clock timestamps (`<epoch.3f> <event>`)
 to `~/.local/share/campad/recordings/hypr_<epoch>.log`. Window titles in
@@ -844,27 +849,62 @@ what would change the rank.
 
 ## Run at login (systemd --user)
 
-A unit file is provided as `systemd/campad.service.example`. Copy it, replace
-`/path/to/Campad` with your checkout path, then:
+Two unit examples are provided: `systemd/campad.service.example` (safe mode,
+`--max-contacts 2`) and `systemd/campad-full.service.example` (full mode, up to
+4 contacts). Copy one or both, replace `/path/to/Campad` with your checkout path,
+then:
 
 ```bash
 cp systemd/campad.service.example ~/.config/systemd/user/campad.service
-# edit the paths in ~/.config/systemd/user/campad.service
+cp systemd/campad-full.service.example ~/.config/systemd/user/campad-full.service
+# edit the paths in the copied files
 systemctl --user daemon-reload
-systemctl --user start campad      # or: systemctl --user stop campad
+systemctl --user start campad      # safe mode; or: systemctl --user stop campad
 ```
 
 The camera is exclusive while campad runs, so it is usually better to start it on
 demand than to `enable` it permanently. campad handles SIGTERM, so `stop` releases
 the camera and lifts all contacts cleanly.
 
+**Marks and free-use sessions.** `scripts/campad-mark.sh` appends one
+wall-clock timestamp `<epoch.3f>` to
+`~/.local/share/campad/recordings/marks_<epoch>.txt` for the newest live
+session (fallback `marks_fallback.txt`) and shows `notify-send "mark"` when
+available. It reads or sends nothing else. `run_trial.py --script FREE
+--minutes 10` starts `hypr_events.py`, `cursor_log.py` and `campad.py
+--max-contacts 2 --log --log-events --ready-file` with no cues, waits for the
+ready file, notifies `campad on, free use, N minutes` and
+`campad off, free use ended`, stops campad first, then the loggers, verifies
+complete files and prints their paths and sizes. `raw_lm` / `raw_accepted` are
+stored in that session's `live_<epoch>.npz`. Follow-up analysis (offline):
+
+```bash
+.venv/bin/python replay_roi.py ~/.local/share/campad/recordings/live_<epoch>.npz
+.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \\
+  --marks ~/.local/share/campad/recordings/marks_<epoch>.txt \\
+  --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log \\
+  --cursor ~/.local/share/campad/recordings/cursor_<epoch>.csv
+```
+
+`--marks` lists a compact 3 s timeline before each mark (touch-downs, count
+changes, lifts, presses/releases, rejected frames, hand-index switches,
+outlier cursor steps) and ranks event types that precede marks; it says how
+small n is. The ROI replay study (measurements, V0/V1/V2 variants, validity and
+support rule) is pre-registered in `trial_criteria.md` (2026-12-18 18:03
++0530) before any `raw_lm` session exists; `replay_roi.py` reuses the real
+`campad.pick_hand()` code. `raw_lm` holds only the best raw hand per frame, so
+two-hand frames are excluded and reported. Nothing is adopted automatically.
+
 ## Toggle keybind
 
 The camera is exclusive while campad runs, so start it on demand. The helper script
-starts or stops the user service and shows a notification:
+starts or stops the user service and shows a notification. By default it starts
+the safe unit (`campad`, `--max-contacts 2`); `campad-toggle.sh --full` starts
+the full unit (`campad-full`, up to 4 contacts):
 
 ```bash
 install -m 755 scripts/campad-toggle.sh ~/.config/hypr/scripts/campad-toggle.sh
+install -m 755 scripts/campad-mark.sh ~/.config/hypr/scripts/campad-mark.sh
 ```
 
 Then bind it (hyprlang, Hyprland 0.54 and older):
@@ -874,6 +914,12 @@ bindd = SUPER SHIFT, P, Toggle webcam touchpad, exec, $scriptsDir/campad-toggle.
 ```
 
 `SUPER+P` is normally already bound to pseudo-tiling, hence the extra modifier.
+
+A free mark bind (checked with `hyprctl binds`; not applied automatically):
+
+```ini
+bindd = SUPER SHIFT, X, Mark campad moment, exec, $scriptsDir/campad-mark.sh
+```
 
 ### Disable tap-to-click for the virtual pad only
 

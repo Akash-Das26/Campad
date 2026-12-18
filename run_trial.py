@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""One-command launcher for the scripted live trials (A, A2, B or B2).
+"""One-command launcher for the scripted live trials (A, A2, B or B2) and free use.
 
     .venv/bin/python run_trial.py --script A
     .venv/bin/python run_trial.py --script A2
     .venv/bin/python run_trial.py --script B
     .venv/bin/python run_trial.py --script B2
+    .venv/bin/python run_trial.py --script FREE --minutes 10
 
-It prints the active Hyprland gesture lines (and warns for A2 if lines 108-112
-are active; it never edits the config), starts hypr_events.py (unless --no-hypr),
-starts cursor_log.py (unless --no-cursor), starts campad.py with --log and a
-ready file, waits up to 25 s for the ready file (aborts cleanly if it never
-appears), runs trial_cues.py, stops campad first, then cursor_log, then
-hypr_events, and checks that the live log, cue JSON, cursor CSV and Hyprland
-log exist and are complete. It runs no analysis.
+FREE mode runs no cues. It starts hypr_events.py (unless --no-hypr),
+cursor_log.py (unless --no-cursor) and campad.py --max-contacts 2 --log
+--log-events --ready-file, waits up to 25 s for the ready file, notifies
+"campad on, free use, N minutes", waits N minutes (notifies when it stops
+itself), then stops campad first, then cursor_log, then hypr_events, and
+checks that the live log, cursor CSV and Hyprland log exist and are complete
+(FREE has no cue JSON). It runs no analysis.
+
+For scripted trials it prints the active Hyprland gesture lines (and warns for
+A2 if lines 108-112 are active; it never edits the config), runs trial_cues.py,
+stops campad first and checks the live log, cue JSON, cursor CSV and Hyprland
+log. It runs no analysis.
 """
 import argparse
 import glob
@@ -118,7 +124,20 @@ def wait_ready(proc, ready_file, timeout=READY_TIMEOUT_S):
         time.sleep(POLL_S)
 
 
-def verify_files(folder, before, need_hypr=True, need_cursor=True):
+def notify(msg, timeout=3.0):
+    """Show a desktop notification with notify-send when it is available."""
+    exe = shutil.which("notify-send")
+    if not exe:
+        return False
+    try:
+        subprocess.run([exe, "-a", "campad", msg], capture_output=True,
+                       timeout=timeout, check=False)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def verify_files(folder, before, need_hypr=True, need_cursor=True, need_cues=True):
     """Check the new trial files and return (ok, report lines)."""
     found = _new_files(folder, before)
     lines = []
@@ -147,7 +166,9 @@ def verify_files(folder, before, need_hypr=True, need_cursor=True):
                 lines.append("live log: %s (%d bytes, complete, %d frames)"
                              % (live, size, frames))
     cues = found.get("cues")
-    if not cues:
+    if not need_cues:
+        pass
+    elif not cues:
         ok = False
         lines.append("cues: MISSING")
     else:
@@ -242,7 +263,7 @@ def _term_handler(*_):
 
 def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
               ready_timeout=READY_TIMEOUT_S, sticky_hand=False, no_cursor=False,
-              hypr_config=None):
+              hypr_config=None, minutes=10.0):
     folder = rec_dir()
     before = _snapshot(folder)
     ready_dir = tempfile.mkdtemp(prefix="campad_trial_")
@@ -252,14 +273,15 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
     abort_reason = None
     campad_crashed = False
     cues_rc = None
-    print_gesture_lines(script, hypr_config)
+    if script != "FREE":
+        print_gesture_lines(script, hypr_config)
     try:
         if not no_hypr:
             hypr = subprocess.Popen([sys.executable, HYPR], start_new_session=True)
         if not no_cursor:
             cursor = subprocess.Popen([sys.executable, CURSOR], start_new_session=True)
         cmd = [sys.executable, CAMPAD]
-        if script == "A":
+        if script in ("A", "FREE"):
             cmd += ["--max-contacts", "2"]
         if sticky_hand:
             cmd.append("--sticky-hand")
@@ -269,6 +291,22 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
         if not ok:
             abort_reason = why
             print("run_trial: ABORT: %s" % why, file=sys.stderr, flush=True)
+        elif script == "FREE":
+            print("run_trial: campad is ready; free use for %g minutes" % minutes,
+                  flush=True)
+            notify("campad on, free use, %g minutes" % minutes)
+            deadline = time.monotonic() + max(float(minutes), 0.0) * 60.0
+            while time.monotonic() < deadline:
+                if campad.poll() is not None:
+                    campad_crashed = True
+                    print("run_trial: campad exited mid-free-use with code %s"
+                          % campad.returncode, file=sys.stderr, flush=True)
+                    break
+                time.sleep(POLL_S)
+            if not campad_crashed and campad.poll() is None:
+                notify("campad off, free use ended")
+                print("run_trial: free use time is over; stopping campad",
+                      flush=True)
         else:
             print("run_trial: campad is ready; starting script %s cues" % script,
                   flush=True)
@@ -297,8 +335,12 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
                       file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         interrupted = True
-        print("run_trial: interrupted; stopping cues, then campad and hypr_events",
-              file=sys.stderr, flush=True)
+        if script == "FREE":
+            print("run_trial: interrupted; stopping campad, then cursor_log and hypr_events",
+                  file=sys.stderr, flush=True)
+        else:
+            print("run_trial: interrupted; stopping cues, then campad and hypr_events",
+                  file=sys.stderr, flush=True)
         if cues is not None and cues.poll() is None:
             _stop(cues, signal.SIGINT, 5.0)
         if cues is not None:
@@ -314,7 +356,7 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
         shutil.rmtree(ready_dir, ignore_errors=True)
     print("run_trial: checking saved files", flush=True)
     ok, lines = verify_files(folder, before, need_hypr=not no_hypr,
-                             need_cursor=not no_cursor)
+                             need_cursor=not no_cursor, need_cues=(script != "FREE"))
     for line in lines:
         print("  " + line, flush=True)
     if abort_reason is not None:
@@ -330,8 +372,10 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
 
 def main(argv=None):
     signal.signal(signal.SIGTERM, _term_handler)
-    ap = argparse.ArgumentParser(description="One-command scripted trial launcher")
-    ap.add_argument("--script", choices=("A", "A2", "B", "B2"), default="A")
+    ap = argparse.ArgumentParser(description="One-command scripted trial or free-use launcher")
+    ap.add_argument("--script", choices=("A", "A2", "B", "B2", "FREE"), default="A")
+    ap.add_argument("--minutes", type=float, default=10.0,
+                    help="FREE mode duration in minutes (default 10)")
     ap.add_argument("--with-4finger", action="store_true",
                     help="script B/B2: add 4-finger swipe cues")
     ap.add_argument("--with-vertical", action="store_true",
@@ -351,11 +395,15 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.script in ("A", "A2") and (args.with_4finger or args.with_vertical):
         ap.error("--with-4finger/--with-vertical are only for script B/B2")
+    if args.script != "FREE" and args.minutes != 10.0:
+        ap.error("--minutes is only for script FREE")
+    if args.script == "FREE" and args.minutes <= 0:
+        ap.error("--minutes must be > 0")
     return run_trial(args.script, with_4finger=args.with_4finger,
                      with_vertical=args.with_vertical, no_hypr=args.no_hypr,
                      ready_timeout=args.ready_timeout,
                      sticky_hand=args.sticky_hand, no_cursor=args.no_cursor,
-                     hypr_config=args.hypr_config)
+                     hypr_config=args.hypr_config, minutes=args.minutes)
 
 
 if __name__ == "__main__":

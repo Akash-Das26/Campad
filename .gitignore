@@ -20,3 +20,6 @@ data/
 recordings/
 # cursor logs from the scripted trials
 cursor_*.csv
+
+# campad marks files
+marks_*.txt

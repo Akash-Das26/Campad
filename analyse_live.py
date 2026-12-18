@@ -5,6 +5,7 @@
     .venv/bin/python analyse_live.py <path/to/live.npz>
     .venv/bin/python analyse_live.py <path/to/live.npz> --hypr-events <hypr.log>
     .venv/bin/python analyse_live.py <path/to/live.npz> --cues <cues.json> [--hypr-events <hypr.log>]
+    .venv/bin/python analyse_live.py <path/to/live.npz> --marks <marks_<epoch>.txt> [--cursor <cursor.csv>]
 
 Offline only. It reads the .npz, never the camera.
 """
@@ -573,6 +574,154 @@ def report(path, data, res):
             lines.append("    sticky replay (0.25 ROI, 10 frames): frames where the choice "
                          "differs from the logged default: %d; switches: %d"
                          % (hid["sticky_diff"], hid["sticky_switches"]))
+    return "\n".join(lines)
+
+
+MARK_WINDOW_S = 3.0
+CURSOR_OUTLIER_PX = 100.0
+
+
+def load_marks(path):
+    """Read a marks file: one wall-clock epoch per line (blank lines ignored)."""
+    out = []
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                out.append(float(line))
+            except ValueError:
+                continue
+    return out
+
+
+def marks_timeline(data, marks, cursor=None, window=MARK_WINDOW_S,
+                   outlier_px=CURSOR_OUTLIER_PX):
+    """Compact timeline of engine events in the window before each mark."""
+    started = data.get("started")
+    ts = data["ts"]
+    count = data["count"].astype(int)
+    click = data["click"].astype(bool)
+    n = len(ts)
+    n_hands = data.get("n_hands")
+    hand_i = data.get("hand_i")
+    det = data["det"].astype(bool)
+    if started is None:
+        return dict(started=None, marks=list(marks), window=window, items=[],
+                    ranking=[], cursor_used=bool(cursor))
+    started = float(started)
+    wall = started + ts
+    out = []
+    for mi, mark in enumerate(marks, 1):
+        lo, hi = mark - window, mark
+        items = []
+        for k in range(n):
+            if not (lo <= wall[k] <= hi):
+                continue
+            rel = wall[k] - mark
+            if k > 0:
+                if count[k] > 0 and count[k - 1] == 0:
+                    items.append((rel, "touch-down", "count 0 -> %d" % count[k]))
+                elif count[k] == 0 and count[k - 1] > 0:
+                    items.append((rel, "lift", "count %d -> 0" % count[k - 1]))
+                elif count[k] != count[k - 1]:
+                    items.append((rel, "count-change",
+                                  "count %d -> %d" % (count[k - 1], count[k])))
+                if click[k] and not click[k - 1]:
+                    items.append((rel, "press", ""))
+                elif not click[k] and click[k - 1]:
+                    items.append((rel, "release", ""))
+                if (hand_i is not None and det[k] and det[k - 1]
+                        and int(hand_i[k]) >= 0 and int(hand_i[k - 1]) >= 0
+                        and int(hand_i[k]) != int(hand_i[k - 1])):
+                    items.append((rel, "hand-switch",
+                                  "index %d -> %d" % (int(hand_i[k - 1]), int(hand_i[k]))))
+            if (n_hands is not None and hand_i is not None
+                    and int(n_hands[k]) > 0 and int(hand_i[k]) == -1):
+                items.append((rel, "rejected-frame", "n_hands=%d" % int(n_hands[k])))
+        # collapse rejected frames into bursts
+        keep = []
+        burst = []
+        for it in items:
+            if it[1] == "rejected-frame":
+                if burst and it[0] - burst[-1][0] > 0.15:
+                    keep.append((burst[0][0], "rejected-frames",
+                                 "%d frame(s) %.3f..%.3f s" % (len(burst), burst[0][0], burst[-1][0])))
+                    burst = []
+                burst.append(it)
+            else:
+                if burst:
+                    keep.append((burst[0][0], "rejected-frames",
+                                 "%d frame(s) %.3f..%.3f s" % (len(burst), burst[0][0], burst[-1][0])))
+                    burst = []
+                keep.append(it)
+        if burst:
+            keep.append((burst[0][0], "rejected-frames",
+                         "%d frame(s) %.3f..%.3f s" % (len(burst), burst[0][0], burst[-1][0])))
+        if cursor:
+            pts = [(t, x, y) for t, x, y in cursor if lo <= t <= hi]
+            for i in range(1, len(pts)):
+                step = math.hypot(pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2])
+                if step > outlier_px:
+                    keep.append((pts[i][0] - mark, "outlier-cursor-step",
+                                 "%.1f px" % step))
+        keep.sort(key=lambda x: x[0])
+        inside = (wall[0] - window <= mark <= wall[-1] + 0.5)
+        out.append(dict(mark=mark, log_t=mark - started, items=keep, inside=inside))
+    types = ("touch-down", "lift", "count-change", "press", "release",
+             "rejected-frames", "hand-switch", "outlier-cursor-step")
+    tally = {t: [0, 0] for t in types}       # marks with type, occurrences
+    for item in out:
+        seen = set()
+        for rel, kind, detail in item["items"]:
+            if kind not in tally:
+                continue
+            if kind == "rejected-frames":
+                m = detail.split(" ", 1)[0]
+                try:
+                    occ = int(m)
+                except ValueError:
+                    occ = 1
+            else:
+                occ = 1
+            tally[kind][1] += occ
+            if kind not in seen:
+                tally[kind][0] += 1
+                seen.add(kind)
+    ranking = sorted(tally.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))
+    return dict(started=started, marks=list(marks), window=window, items=out,
+                ranking=ranking, cursor_used=bool(cursor))
+
+
+def report_marks(data, res, marks, cursor=None, path=None):
+    an = marks_timeline(data, marks, cursor=cursor)
+    lines = []
+    lines.append("(m) marks%s: n = %d (window %.1f s before each mark)"
+                 % ((" from %s" % path) if path else "", len(marks), an["window"]))
+    if not marks:
+        lines.append("    no marks in this file")
+        return "\n".join(lines)
+    if an["started"] is None:
+        lines.append("    cannot align: this live log has no 'started' start time")
+        return "\n".join(lines)
+    n = len(marks)
+    if n < 10:
+        lines.append("    n = %d is small: no inference; list only, exploratory" % n)
+    if not an["cursor_used"]:
+        lines.append("    cursor not given: outlier cursor steps not checked")
+    else:
+        lines.append("    outlier cursor step threshold: > %.0f px between samples"
+                     % CURSOR_OUTLIER_PX)
+    for i, item in enumerate(an["items"], 1):
+        where = "" if item["inside"] else "  [OUTSIDE LOG WINDOW]"
+        lines.append("    mark %d: wall %.3f  log t %.2f s  events %d%s"
+                     % (i, item["mark"], item["log_t"], len(item["items"]), where))
+        for rel, kind, detail in item["items"]:
+            lines.append("        %+7.3f s  %-20s %s" % (rel, kind, detail))
+    lines.append("    event types that precede marks (marks with type / occurrences):")
+    for kind, (nm, occ) in an["ranking"]:
+        lines.append("        %-20s %2d/%d marks  %d occurrence(s)" % (kind, nm, n, occ))
     return "\n".join(lines)
 
 
@@ -1372,13 +1521,14 @@ def main(argv):
     hypr_path = None
     cues_path = None
     cursor_path = None
+    marks_path = None
     monitor = None
     swipe_net = None
     path = None
     i = 0
     while i < len(args):
         a = args[i]
-        if a in ("--hypr-events", "--cues", "--cursor", "--monitor-size"):
+        if a in ("--hypr-events", "--cues", "--cursor", "--monitor-size", "--marks"):
             if i + 1 >= len(args):
                 print("%s needs a value" % a, file=sys.stderr)
                 return 2
@@ -1389,6 +1539,8 @@ def main(argv):
                 cues_path = val
             elif a == "--cursor":
                 cursor_path = val
+            elif a == "--marks":
+                marks_path = val
             else:
                 try:
                     w, h = val.lower().split("x", 1)
@@ -1405,6 +1557,9 @@ def main(argv):
             i += 1
         elif a.startswith("--cursor="):
             cursor_path = a.split("=", 1)[1]
+            i += 1
+        elif a.startswith("--marks="):
+            marks_path = a.split("=", 1)[1]
             i += 1
         elif a.startswith("--monitor-size="):
             val = a.split("=", 1)[1]
@@ -1449,6 +1604,12 @@ def main(argv):
         cursor = load_cursor(cursor_path)
         if monitor is None:
             monitor = monitor_size()
+    if marks_path is not None:
+        if not os.path.exists(marks_path):
+            print("marks file not found: %s" % marks_path, file=sys.stderr)
+            return 2
+        print(report_marks(data, res, load_marks(marks_path),
+                           cursor=cursor, path=marks_path))
     if cues_path is not None:
         if not os.path.exists(cues_path):
             print("cues file not found: %s" % cues_path, file=sys.stderr)

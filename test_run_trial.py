@@ -173,6 +173,11 @@ class TestRunTrial(unittest.TestCase):
             p = mock.patch.object(run_trial, attr, self.files[name])
             p.start()
             self.addCleanup(p.stop)
+        self.notes = []
+        pn = mock.patch.object(run_trial, "notify",
+                               side_effect=lambda msg: self.notes.append(msg) or True)
+        pn.start()
+        self.addCleanup(pn.stop)
 
     def _pids(self):
         out = []
@@ -317,6 +322,66 @@ class TestRunTrial(unittest.TestCase):
         rc, out, err = self._run("A", ready_timeout=5.0)
         self.assertNotEqual(rc, 0)
         self.assertIn("campad exited mid-trial", err)
+        self._assert_no_children()
+
+    def test_free_mode_no_cues_and_notifications(self):
+        rc, out, err = self._run("FREE", ready_timeout=5.0, minutes=0.005)
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertIn("--max-contacts", argv)
+        self.assertEqual(argv[argv.index("--max-contacts") + 1], "2")
+        self.assertIn("--log", argv)
+        self.assertIn("--log-events", argv)
+        self.assertIn("--ready-file", argv)
+        self.assertIn("live log:", out)
+        self.assertIn("complete", out)
+        self.assertNotIn("cues:", out)
+        self.assertIn("hypr log:", out)
+        self.assertIn("cursor log:", out)
+        self.assertEqual(self.notes, ["campad on, free use, 0.005 minutes",
+                                      "campad off, free use ended"])
+        self.assertFalse(any(f.startswith("cues_") for f in os.listdir(self.rec)))
+        self.assertFalse(os.path.exists(self.cues_argv_log))
+        self._assert_no_children()
+
+    def test_free_mode_waits_for_minutes(self):
+        t0 = time.monotonic()
+        rc, out, err = self._run("FREE", ready_timeout=5.0, minutes=0.01)
+        dt = time.monotonic() - t0
+        self.assertEqual(rc, 0, err)
+        self.assertGreaterEqual(dt, 0.5)
+        self.assertLess(dt, 10.0)
+        self._assert_no_children()
+
+    def test_free_mode_crash_stops_children(self):
+        os.environ["FAKE_CAMPAD_MODE"] = "crash_mid"
+        rc, out, err = self._run("FREE", ready_timeout=5.0, minutes=5.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("campad exited mid-free-use", err)
+        self._assert_no_children()
+
+    def test_free_mode_ready_timeout_stops_children(self):
+        os.environ["FAKE_CAMPAD_MODE"] = "never_ready"
+        rc, out, err = self._run("FREE", ready_timeout=0.4, minutes=5.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("ABORT", err)
+        self._assert_no_children()
+
+    def test_free_mode_ctrl_c_stops_children(self):
+        old = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+
+        def send_int():
+            time.sleep(0.7)
+            os.kill(os.getpid(), signal.SIGINT)
+        th = threading.Thread(target=send_int, daemon=True)
+        th.start()
+        rc, out, err = self._run("FREE", ready_timeout=5.0, minutes=5.0)
+        th.join(timeout=2.0)
+        self.assertEqual(rc, 130, err)
+        self.assertIn("interrupted", err)
         self._assert_no_children()
 
     def test_ctrl_c_during_cues(self):
