@@ -671,6 +671,62 @@ microseconds/frame median (+0.67), `run_loop` 0.209 -> 0.218 ms/frame median
 bytes/frame uncompressed). `HAND_STICKY` (default OFF) now implements the
 pre-registered selection rule; see the Trial v2 protocol.
 
+### Step 5 - sweep gain retraction (post-hoc, in-sample, 2026-12-18)
+
+**Retraction.** The earlier "4-30x" sweep-gain claim is retracted. It mixed
+SWEEP cues that had 2 or 4 contacts (2/4-finger contacts do not move the
+pointer), and the contact moved only 6-35 mm. It is not a valid gain
+measurement and must not be quoted.
+
+New measurement from the five 2026-12-18 runs (post-hoc, in-sample):
+
+- Take maximal stretches where `count == 1` for at least 1.0 s, with at least 2
+  valid contact frames and at least 2 cursor samples in the window. Keep only
+  stretches where the cursor moved: net cursor >= 5 px and net contact >= 1.0
+  mm. There were 39 stretches of at least 1 s; 35 passed the filter (1257: 10,
+  1732: 13, 1919: 12; 1453 and 2107 had no n=1 stretch >= 1 s). The 4 excluded
+  stretches were stationary or tiny motion.
+- Contact distance is the 1-contact centroid in mm (`pad_res = 20 px/mm`);
+  cursor distance is from the 20 Hz cursor CSV in screen px. Contact speed is
+  net contact displacement / stretch duration. Gain is cursor displacement /
+  contact displacement. `net` is first-to-last displacement; `path` is the
+  summed frame/sample path length. Per-stretch spread is large: net gain IQR
+  8.52-11.62 px/mm (min 1.46, max 16.92); path gain IQR 7.65-9.25 px/mm (min
+  2.49, max 10.28). n is shown per speed cell.
+
+| Contact speed, net (mm/s) | n | Median net gain (px/mm) | Median path gain (px/mm) |
+| --- | ---: | ---: | ---: |
+| 0-2 | 11 | 11.42 | 7.99 |
+| 2-5 | 14 | 10.71 | 8.29 |
+| 5-10 | 5 | 10.50 | 8.72 |
+| 10-15 | 3 | 10.38 | 9.94 |
+| 15-20 | 2 | 9.75 | 9.31 |
+| >= 20 | 0 | - | - |
+
+All speeds are slow (max net speed 15.4 mm/s; max path speed 26.9 mm/s). Net
+gain does not rise with speed. Path gain rises from about 8.0 to 9.9 px/mm in
+the small faster cells (n=3 and n=2), then dips at 15-20 mm/s. This is weak
+evidence at best for libinput acceleration; there is no 4-30x effect.
+
+Overall median gain: net 10.57 px/mm (IQR 8.52-11.62); path 8.68 px/mm (IQR
+7.65-9.25).
+
+Implied full-box sweep (usable pad 80 x 60 mm after the 10% margins; screen
+1920 x 1200):
+
+| Measure | Horizontal 80 mm | % of 1920 | Vertical 60 mm | % of 1200 |
+| --- | ---: | ---: | ---: | ---: |
+| Median net gain 10.57 px/mm | 846 px | 44.0% | 634 px | 52.9% |
+| Median path gain 8.68 px/mm | 695 px | 36.2% | 521 px | 43.4% |
+| Net gain IQR 8.52-11.62 px/mm | 682-930 px | 35.5-48.4% | 511-697 px | 42.6-58.1% |
+| Path gain IQR 7.65-9.25 px/mm | 612-740 px | 31.9-38.5% | 459-555 px | 38.3-46.3% |
+
+A full 80 x 60 mm sweep covers about 36-44% of screen width and 43-53% of
+screen height (median), not the whole 1920 x 1200 screen. Reaching across the
+width needs about 2.3-2.8 full sweeps, and across the height about 1.9-2.3 full
+sweeps. These are in-sample, slow-motion estimates; fast swipes where libinput
+acceleration may differ were not measured.
+
 ## Run at login (systemd --user)
 
 A unit file is provided as `systemd/campad.service.example`. Copy it, replace
