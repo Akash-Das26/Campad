@@ -349,3 +349,66 @@ run (one A2 run with the default hand choice and one A2 run with
 `--sticky-hand`). Report cursor displacement in px, contact-centroid
 displacement in mm, contact lifts and hand-index switches in those windows.
 This is a pilot (n = 2 cues per run), not a test.
+
+## ROI replay study (pre-registered 2026-12-18 18:03 +0530)
+
+Written before any session log with `raw_lm` / `raw_accepted` exists. This is an
+offline study of the five 2026-12-18 logs' ROI-rejection pattern; it does not
+change any engine, picker or ROI behaviour.
+
+### Scope and input
+
+- Input: live logs that contain `raw_lm` (21x2 float16 image coordinates of the
+  best raw hand per frame) and `raw_accepted` (bool). The free-use session will
+  be the first such log; old logs are refused with "no raw_lm".
+- `raw_lm` stores only the best raw hand per frame. Frames with `n_hands == 2`
+  are excluded from the replay and reported; two-hand effects cannot be
+  replayed. The comparison is on the single-raw-hand frames.
+- The mapping to pad coordinates is unchanged for all variants (positions clamp
+  to the pad), so gain stays identical.
+
+### Variants (only these)
+
+- V0: current behaviour. A hand is accepted iff its centre lies inside the ROI
+  plus `ROI_SLACK` (0.02 image units), as logged.
+- V1: an already-tracked hand is rejected only if its centre is more than 0.05
+  ROI units outside the ROI (ROI-normalised units; 0.05 ROI = 0.035 image
+  units). Untracked frames use the V0 rule.
+- V2: the same with 0.10 ROI units outside the ROI (0.07 image units).
+
+"Already-tracked": a hand becomes tracked when a frame is accepted under the
+variant; it stays tracked while a raw hand is detected, including while it is
+rejected (drift out and back); it stops being tracked on a frame with no raw
+hand. Untracked frames always use the V0 rule.
+
+### Measurements (per log and per variant)
+
+- Frames where a hand was detected but rejected (`n_hands > 0`, not accepted).
+- The longest run of consecutive rejected frames.
+- Contact lifts caused by rejection: a `count > 0 -> 0` transition at frame j
+  where a rejected frame occurs in `[j - 3, j]`.
+- Pointer displacement in mm at re-acceptance: for each frame accepted after a
+  rejected frame, the distance between the contact centroid (pad units /
+  `PAD_RES`, 20 px/mm) on the last contact frame before the rejection and the
+  first contact frame at or after re-acceptance. Report count and maximum.
+- Frames recovered by each variant: frames rejected by V0 and accepted by the
+  variant.
+
+### Validity check
+
+Replay at V0 must reproduce the logged accepted flags (`raw_accepted`) on every
+replayable frame and the accepted-frame count exactly (0 mismatches). If any
+frame differs, the comparison is INVALID and no support is claimed.
+
+### Support rule
+
+A variant is "supported" only if it removes at least 50% of the contact lifts
+caused by rejection (V0 lifts > 0) AND adds no measured pointer jump over
+5 mm at re-acceptance. The jump condition is met when every measurable
+re-acceptance jump is <= 5 mm; a variant with no re-acceptance event at all
+adds no re-acceptance jump, so the condition is met. If re-acceptance events
+exist but none has contact frames on both sides, the jump cannot be measured
+and the condition is not met. Nothing is adopted automatically; the result is a
+proposal.
+
+Implementation: `replay_roi.py` reuses `campad.pick_hand()` / `campad.in_roi()`.
