@@ -631,6 +631,50 @@ def hypr_log_end(path):
 HYPR_PAIR_S = 0.05
 
 
+def hypr_start_workspace(path):
+    """Read '# start_workspace <id>' from a hypr log, or None."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line.startswith("# start_workspace"):
+                    continue
+                parts = line.split()
+                if len(parts) >= 3:
+                    try:
+                        return int(parts[2])
+                    except ValueError:
+                        return None
+    except OSError:
+        return None
+    return None
+
+
+def workspace_id_from_event(event):
+    """Workspace id from workspace>>id or workspacev2>>id,name, else None."""
+    for prefix in ("workspacev2>>", "workspace>>"):
+        if event.startswith(prefix):
+            first = event[len(prefix):].split(",", 1)[0].strip()
+            try:
+                return int(first)
+            except ValueError:
+                return None
+    return None
+
+
+def workspace_transitions(events, start_workspace=None, pair_window=HYPR_PAIR_S):
+    """Workspace switches with from -> to ids, using the logged start id."""
+    prev = start_workspace
+    out = []
+    for t, ev in workspace_switches(events, pair_window=pair_window):
+        to = workspace_id_from_event(ev)
+        if to is None:
+            continue
+        out.append(dict(t=t, event=ev, frm=prev, to=to))
+        prev = to
+    return out
+
+
 def workspace_switches(events, pair_window=HYPR_PAIR_S):
     """Count one workspace switch per workspacev2 line.
 
@@ -747,7 +791,7 @@ def window_hand(data, a, b):
     return counts
 
 
-def hypr_align(data, res, events, window=2.0):
+def hypr_align(data, res, events, window=2.0, start_workspace=None):
     """For each n>=3 touch-down (n_first >= 3), list Hyprland events 0..window s after it.
 
     Clock alignment: live-log wall time = log['started'] + frame ts.
@@ -756,8 +800,10 @@ def hypr_align(data, res, events, window=2.0):
     """
     started = data.get("started")
     rows = []
+    transitions = workspace_transitions(events, start_workspace)
     if started is None:
-        return dict(started=None, rows=rows, window=window, events=len(events))
+        return dict(started=None, rows=rows, window=window, events=len(events),
+                    start_workspace=start_workspace, transitions=transitions)
     started = float(started)
     for i, r in enumerate(res["runs"], 1):
         if r["n_first"] < 3:
@@ -766,16 +812,20 @@ def hypr_align(data, res, events, window=2.0):
         near = [(t, ev) for t, ev in events if 0.0 <= t - w0 <= window]
         rows.append(dict(run=i, start=r["start"], wall=w0, n_first=r["n_first"],
                          swipe=r["swipe"], events=near))
-    return dict(started=started, rows=rows, window=window, events=len(events))
+    return dict(started=started, rows=rows, window=window, events=len(events),
+                start_workspace=start_workspace, transitions=transitions)
 
 
 def report_hypr(data, res, hypr, path):
     lines = []
     lines.append("(f) Hyprland events within %.1f s after each n>=3 touch-down: %s"
                  % (hypr["window"], path))
+    if hypr.get("start_workspace") is not None:
+        lines.append("    start workspace: %s" % hypr["start_workspace"])
     if hypr.get("started") is None:
         lines.append("    cannot align: this live log has no 'started' start time")
         return "\n".join(lines)
+    trans = {(x["t"], x["event"]): x for x in hypr.get("transitions", [])}
     f = res["fps"]
     lines.append("    clock alignment: wall time = started (%.3f) + log ts; accuracy about "
                  "one frame (frame gap p50 %.1f ms, p95 %.1f ms) plus logger-init to "
@@ -789,7 +839,10 @@ def report_hypr(data, res, hypr, path):
                      % (r["run"], r["start"], r["wall"], r["n_first"], r["swipe"],
                         len(r["events"])))
         for t, ev in r["events"]:
-            lines.append("        +%.3f s  %s" % (t - r["wall"], ev))
+            tr = trans.get((t, ev))
+            extra = ("  [workspace %s -> %s]" % (tr["frm"], tr["to"])
+                     if tr else "")
+            lines.append("        +%.3f s  %s%s" % (t - r["wall"], ev, extra))
     return "\n".join(lines)
 
 
@@ -874,7 +927,7 @@ def _jitter(data, a, b):
 
 
 def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None,
-               hypr_end=None, swipe_net=None):
+               hypr_end=None, swipe_net=None, hypr_start_ws=None):
     """Score a live log against a cues JSON (rules: trial_criteria.md)."""
     started = data.get("started")
     if started is None:
@@ -1009,12 +1062,16 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
             row["extra_in_window"] = sum(1 for r in wruns if r["n_first"] >= 3) > 1
             row["swipe_net"] = bool(swipe_net)
             ws = []
+            ws_trans = []
             ws_evaluable = None
             ws_note = None
             if matched and hypr_events is not None:
                 m0 = started + matched[0]["start"]
+                tr_map = {(x["t"], x["event"]): x for x in
+                          workspace_transitions(hypr_events, hypr_start_ws)}
                 ws = [(t, ev) for t, ev in workspace_switches(hypr_events)
                       if 0.0 <= t - m0 <= REACTION_S]
+                ws_trans = [tr_map[(t, ev)] for t, ev in ws if (t, ev) in tr_map]
                 end = hypr_end
                 if end is None and hypr_events:
                     end = max(t for t, _ in hypr_events)
@@ -1025,6 +1082,7 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
                 else:
                     ws_evaluable = True
             row["workspace_events"] = ws
+            row["workspace_transitions"] = ws_trans
             row["workspace_evaluable"] = ws_evaluable
             row["workspace_note"] = ws_note
             if matched:
@@ -1290,8 +1348,13 @@ def report_cues(data, res, sc, cues_path, hypr_path=None, cursor_path=None,
                             r.get("workspace_evaluable")))
             if r.get("workspace_note"):
                 lines.append("        workspace: %s" % r["workspace_note"])
+            tr_map = {(x["t"], x["event"]): x for x in r.get("workspace_transitions", [])}
             for t, ev in ws:
-                lines.append("            +%.3f s %s" % (t - (sc["started"] + r["matched"][0]["start"]), ev))
+                tr = tr_map.get((t, ev))
+                extra = (" [workspace %s -> %s]" % (tr["frm"], tr["to"])
+                         if tr else "")
+                lines.append("            +%.3f s %s%s"
+                             % (t - (sc["started"] + r["matched"][0]["start"]), ev, extra))
         elif r["type"] == "HOLD STILL":
             if r.get("not_evaluable"):
                 lines.append("        not evaluable: no contact frames in the cue window")
@@ -1369,12 +1432,14 @@ def main(argv):
     res = analyse(data)
     print(report(path, data, res))
     events = None
+    hypr_start_ws = None
     if hypr_path is not None:
         if not os.path.exists(hypr_path):
             print("hypr events file not found: %s" % hypr_path, file=sys.stderr)
             return 2
         events = load_hypr_events(hypr_path)
-        hypr = hypr_align(data, res, events)
+        hypr_start_ws = hypr_start_workspace(hypr_path)
+        hypr = hypr_align(data, res, events, start_workspace=hypr_start_ws)
         print(report_hypr(data, res, hypr, hypr_path))
     cursor = None
     if cursor_path is not None:
@@ -1391,7 +1456,8 @@ def main(argv):
         cues_data = load_cues(cues_path)
         hypr_end = hypr_log_end(hypr_path) if hypr_path is not None else None
         sc = score_cues(data, res, cues_data, events, cursor=cursor,
-                        monitor=monitor, hypr_end=hypr_end, swipe_net=swipe_net)
+                        monitor=monitor, hypr_end=hypr_end, swipe_net=swipe_net,
+                        hypr_start_ws=hypr_start_ws)
         print(report_cues(data, res, sc, cues_path, hypr_path,
                           cursor_path=cursor_path, monitor=monitor))
     return 0

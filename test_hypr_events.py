@@ -8,6 +8,20 @@ import time
 import unittest
 
 import hypr_events
+import analyse_live
+
+
+def _fake_hyprctl(tmp, ws_id=3, rc=0, output=None):
+    path = os.path.join(tmp, "fake_hyprctl.py")
+    argv_log = os.path.join(tmp, "hyprctl_argv.txt")
+    if output is None:
+        output = '{"id": %d, "name": "%d"}\n' % (ws_id, ws_id)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/usr/bin/env python3\nimport sys\n"
+                 "open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                 "sys.stdout.write(%r)\nsys.exit(%d)\n" % (argv_log, output, rc))
+    os.chmod(path, 0o755)
+    return path, argv_log
 
 
 class TestHyprEvents(unittest.TestCase):
@@ -172,13 +186,57 @@ class TestHyprEvents(unittest.TestCase):
             th = threading.Thread(target=serve, daemon=True)
             th.start()
             out = os.path.join(tmp, "hypr.log")
+            fake, _argv = _fake_hyprctl(tmp)
             rc = hypr_events.main(["--socket", spath, "--out", out,
-                                   "--duration", "1", "--keep-titles"])
+                                   "--duration", "1", "--keep-titles",
+                                   "--hyprctl", fake])
             th.join(timeout=2.0)
             self.assertEqual(rc, 0)
             with open(out, encoding="utf-8") as fh:
-                line = fh.readline().strip()
-            self.assertTrue(line.endswith(" activewindow>>kitty,Keep This Title"), line)
+                lines = [ln.strip() for ln in fh if ln.strip()]
+            with open(out, encoding="utf-8") as fh:
+                first = fh.readline().strip()
+            self.assertEqual(first, "# start_workspace 3")
+            payload = next(ln for ln in lines if not ln.startswith("#"))
+            self.assertTrue(payload.endswith(" activewindow>>kitty,Keep This Title"), payload)
+
+    def test_start_workspace_and_from_to_with_fake_hyprctl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spath = os.path.join(tmp, "fake.sock")
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(spath)
+            srv.listen(1)
+
+            def serve():
+                conn, _ = srv.accept()
+                conn.sendall(b"workspacev2>>2,2\n")
+                time.sleep(0.05)
+                conn.sendall(b"workspacev2>>4,4\n")
+                time.sleep(0.05)
+                conn.close()
+                srv.close()
+
+            th = threading.Thread(target=serve, daemon=True)
+            th.start()
+            fake, argv_log = _fake_hyprctl(tmp, ws_id=3)
+            out = os.path.join(tmp, "hypr.log")
+            log = hypr_events.HyprEventLogger(path=spath, out=out, hyprctl=fake)
+            n = log.run(max_seconds=2.0)
+            th.join(timeout=2.0)
+            self.assertEqual(n, 2)
+            self.assertEqual(log.start_workspace, 3)
+            self.assertEqual(log.workspace_id, 4)
+            self.assertEqual(log.previous_workspace_id, 2)
+            with open(argv_log, encoding="utf-8") as fh:
+                self.assertEqual(fh.read().splitlines(), ["activeworkspace -j"])
+            with open(out, encoding="utf-8") as fh:
+                first = fh.readline().strip()
+            self.assertEqual(first, "# start_workspace 3")
+            ev = analyse_live.load_hypr_events(out)
+            self.assertEqual(analyse_live.hypr_start_workspace(out), 3)
+            tr = analyse_live.workspace_transitions(ev, 3)
+            self.assertEqual([(x["frm"], x["to"]) for x in tr], [(3, 2), (2, 4)])
+            self.assertEqual(hypr_events.active_workspace(fake), 3)
 
     def test_source_is_read_only(self):
         src_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hypr_events.py")
@@ -189,9 +247,13 @@ class TestHyprEvents(unittest.TestCase):
         names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
         for bad in ("send", "sendall", "sendto", "sendmsg"):
             self.assertNotIn(bad, attrs)
-        for bad in ("dispatch", "subprocess", "xdotool", "ydotool"):
+        for bad in ("dispatch", "xdotool", "ydotool"):
             self.assertNotIn(bad, names)
             self.assertNotIn(bad, attrs)
+        self.assertNotIn("setcursor", src)
+        self.assertNotIn("keyword", src)
+        self.assertIn("activeworkspace", src)
+        self.assertEqual(src.count("subprocess.run"), 1)
 
 
 if __name__ == "__main__":

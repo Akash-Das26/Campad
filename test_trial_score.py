@@ -176,6 +176,19 @@ class TestCueScoring(unittest.TestCase):
         self.assertEqual(row["workspace_events"][0][1], "workspacev2>>2,2")
         self.assertTrue(row["success"])
 
+    def test_workspace_from_to_direction(self):
+        t = self.started + 6.5
+        ev = [(t, "workspacev2>>2,2"), (t + 0.2, "workspacev2>>3,3")]
+        sc = analyse_live.score_cues(self.data, self.res, self.cues, ev,
+                                     hypr_start_ws=1)
+        row = next(r for r in sc["rows"] if r["cue_id"] == 7)
+        self.assertEqual(len(row["workspace_transitions"]), 2)
+        self.assertEqual([(x["frm"], x["to"]) for x in row["workspace_transitions"]],
+                         [(1, 2), (2, 3)])
+        text = analyse_live.report_cues(self.data, self.res, sc, "cues.json", self.hypr)
+        self.assertIn("[workspace 1 -> 2]", text)
+        self.assertIn("[workspace 2 -> 3]", text)
+
     def test_fragmentation_and_hand_report(self):
         self.assertIn("SCROLL", self.sc["fragmentation"])
         self.assertEqual(self.sc["fragmentation"]["SCROLL"]["n"], 1)

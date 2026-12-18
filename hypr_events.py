@@ -15,9 +15,11 @@ Offline only; it does not change Hyprland. To test with a fake socket use
 """
 import argparse
 import glob
+import json
 import os
 import signal
 import socket
+import subprocess
 import sys
 import time
 
@@ -49,6 +51,38 @@ def log_path_for(epoch, rec_dir=None):
     return os.path.join(rec_dir, "hypr_%d.log" % int(epoch))
 
 
+def active_workspace(hyprctl="hyprctl", timeout=2.0):
+    """Return the active workspace id from a read-only hyprctl query.
+
+    The only command ever run is `hyprctl activeworkspace -j`.  It never
+    dispatches or changes anything.  Returns None when the query fails.
+    """
+    try:
+        out = subprocess.run([hyprctl, "activeworkspace", "-j"],
+                             capture_output=True, text=True, timeout=timeout,
+                             check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    try:
+        return int(json.loads(out.stdout)["id"])
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def workspace_id_from_event(line):
+    """Workspace id from workspace>>id or workspacev2>>id,name, else None."""
+    for prefix in ("workspacev2>>", "workspace>>"):
+        if line.startswith(prefix):
+            first = line[len(prefix):].split(",", 1)[0].strip()
+            try:
+                return int(first)
+            except ValueError:
+                return None
+    return None
+
+
 def redact_line(line):
     """Keep only the window class in activewindow events; hide the title."""
     if not line.startswith("activewindow>>"):
@@ -64,12 +98,16 @@ class HyprEventLogger:
     """Read lines from an AF_UNIX stream socket and write timestamped lines."""
 
     def __init__(self, path=None, out=None, rec_dir=None, clock=time.time,
-                 redact_titles=True):
+                 redact_titles=True, hyprctl="hyprctl"):
         self.path = path or socket_path()
         self.started = float(clock())
         self.out = out or log_path_for(self.started, rec_dir)
         self.clock = clock
         self.redact_titles = bool(redact_titles)
+        self.hyprctl = hyprctl
+        self.start_workspace = None
+        self.workspace_id = None
+        self.previous_workspace_id = None
 
     def run(self, max_seconds=None):
         """Connect, read until EOF/stop/max_seconds. Returns number of lines."""
@@ -99,6 +137,12 @@ class HyprEventLogger:
             sock.connect(self.path)
             buf = b""
             with open(self.out, "a", encoding="utf-8") as fh:
+                start_ws = active_workspace(self.hyprctl)
+                if start_ws is not None:
+                    self.start_workspace = start_ws
+                    self.workspace_id = start_ws
+                    fh.write("# start_workspace %d\n" % start_ws)
+                    fh.flush()
                 while not stop:
                     if t_end is not None and time.monotonic() >= t_end:
                         break
@@ -119,6 +163,10 @@ class HyprEventLogger:
                         fh.write("%.3f %s\n" % (float(self.clock()), line))
                         fh.flush()
                         count += 1
+                        ws = workspace_id_from_event(line)
+                        if ws is not None:
+                            self.previous_workspace_id = self.workspace_id
+                            self.workspace_id = ws
                 # A comment line records when the logger stopped, so the scorer
                 # can tell whether the log covers a cue window.
                 fh.write("# stopped %.3f\n" % float(self.clock()))
@@ -145,11 +193,14 @@ def main(argv=None):
                     help="keep only the window class in activewindow events (default)")
     ap.add_argument("--keep-titles", dest="redact_titles", action="store_false",
                     help="write full window titles (do not commit the log)")
+    ap.add_argument("--hyprctl", default="hyprctl",
+                    help="hyprctl executable for the read-only activeworkspace query")
     args = ap.parse_args(argv)
     if args.out and not args.socket and not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         ap.error("no socket path found: set HYPRLAND_INSTANCE_SIGNATURE")
     log = HyprEventLogger(path=args.socket, out=args.out,
-                          redact_titles=args.redact_titles)
+                          redact_titles=args.redact_titles,
+                          hyprctl=args.hyprctl)
     print("hypr events -> %s" % log.out)
     try:
         n = log.run(max_seconds=args.duration)
