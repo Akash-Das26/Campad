@@ -500,6 +500,55 @@ class TestCueScoring(unittest.TestCase):
             otext = analyse_live.report_cues(oldd, oldr, os_, "cues.json")
             self.assertIn("rejected_hand=not stored", otext)
 
+    def test_load_cues_keeps_script_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p2 = os.path.join(tmp, "cues_v2.json")
+            with open(p2, "w", encoding="utf-8") as fh:
+                json.dump({"script_version": 2, "started": 123.0,
+                           "cues": [{"cue_id": 1, "type": "OUT"}]}, fh)
+            got = analyse_live.load_cues(p2)
+            self.assertEqual(got["script_version"], 2)
+            self.assertEqual(got["started"], 123.0)
+            self.assertEqual(len(got["cues"]), 1)
+            p1 = os.path.join(tmp, "cues_v1.json")
+            with open(p1, "w", encoding="utf-8") as fh:
+                json.dump({"started": 123.0, "cues": []}, fh)
+            self.assertEqual(analyse_live.load_cues(p1)["script_version"], 1)
+
+    def test_empty_hold_still_is_not_evaluable(self):
+        started = self.started
+        cues = dict(script_version=2, started=started, cues=[
+            dict(cue_id=1, type="HOLD STILL", text="HOLD",
+                 start=started + 0.60, end=started + 0.80,
+                 expect={"contacts": 1, "jitter": True}, phases=[]),
+            dict(cue_id=2, type="OUT", text="OUT",
+                 start=started + 0.98, end=started + 1.00,
+                 expect={}, phases=[])])
+        sc = analyse_live.score_cues(self.data, self.res, cues)
+        row = sc["rows"][0]
+        self.assertEqual(row["frames_contact"], 0)
+        self.assertTrue(row["not_evaluable"])
+        self.assertIsNone(row["success"])
+        text = analyse_live.report_cues(self.data, self.res, sc, "cues.json")
+        self.assertIn("NOT EVAL", text)
+        self.assertIn("not evaluable: no contact frames", text)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_hold.npz")
+            s = Synth()
+            for k in range(30):
+                s.add(0.1 + 0.033 * k, 0)
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            cues2 = dict(script_version=2, started=float(data["started"]),
+                         cues=[dict(cue_id=1, type="HOLD STILL", text="HOLD",
+                                    start=float(data["started"]) + 0.1,
+                                    end=float(data["started"]) + 0.9,
+                                    expect={"contacts": 1}, phases=[])])
+            sc2 = analyse_live.score_cues(data, res, cues2)
+            self.assertIsNone(sc2["rows"][0]["success"])
+            self.assertTrue(sc2["rows"][0]["not_evaluable"])
+
 
 if __name__ == "__main__":
     unittest.main()

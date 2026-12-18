@@ -802,6 +802,8 @@ def load_cues(path):
         data = json.load(fh)
     cues = data.get("cues", []) if isinstance(data, dict) else data
     return dict(started=data.get("started") if isinstance(data, dict) else None,
+                script_version=(int(data.get("script_version", 1) or 1)
+                                if isinstance(data, dict) else 1),
                 cues=list(cues))
 
 
@@ -1045,7 +1047,9 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
             row["jitter_max"] = float(max(steps)) if steps else None
             row["count_changes"] = sum(1 for r in wruns
                                        for ch in r.get("changes", []) if ch[1] > 0)
-            row["success"] = len(wp) == 0 and row["count_changes"] == 0
+            row["not_evaluable"] = row["frames_contact"] == 0
+            row["success"] = (None if row["not_evaluable"]
+                              else len(wp) == 0 and row["count_changes"] == 0)
         elif ctype in ("SWEEP", "DISTRACTOR"):
             row["success"] = None
         else:
@@ -1192,7 +1196,8 @@ def report_cues(data, res, sc, cues_path, hypr_path=None, cursor_path=None,
                             float(np.median(f["runs"])), int(max(f["runs"])),
                             int(sum(f["extra"])), f["cues_extra"]))
     for r in sc["rows"]:
-        tag = "PASS" if r.get("success") is True else ("FAIL" if r.get("success") is False else "----")
+        tag = "PASS" if r.get("success") is True else ("FAIL" if r.get("success") is False else
+              ("NOT EVAL" if r.get("not_evaluable") else "----"))
         lines.append("    cue %-2s %-12s %s  t=%.2f-%.2f  runs=%d presses=%d releases=%d"
                      % (r["cue_id"], r["type"], tag, r["start"], r["end"],
                         len(r["runs"]), len(r["presses"]), len(r["releases"])))
@@ -1288,6 +1293,8 @@ def report_cues(data, res, sc, cues_path, hypr_path=None, cursor_path=None,
             for t, ev in ws:
                 lines.append("            +%.3f s %s" % (t - (sc["started"] + r["matched"][0]["start"]), ev))
         elif r["type"] == "HOLD STILL":
+            if r.get("not_evaluable"):
+                lines.append("        not evaluable: no contact frames in the cue window")
             if r["jitter_n"]:
                 lines.append("        jitter frames=%d p50=%.3f mm p95=%.3f mm max=%.3f mm count_changes=%d"
                              % (r["jitter_n"], r["jitter_p50"], r["jitter_p95"],

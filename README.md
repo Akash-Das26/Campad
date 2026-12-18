@@ -211,6 +211,21 @@ on the n = 2 DISTRACTOR cues per run (a pilot, not a test). Step 2 found no
 stray-press candidate that met the pre-registered bar, so no new press rule was
 implemented.
 
+**R5 check (post-hoc and exploratory, not pre-registered).** The `PINCH_ON = 0.20`
+replay called R5 was suggested for an amendment but never pre-registered. No
+Trial v2 rule includes it. Every R5 result is post-hoc and exploratory. The
+trials and the default configuration keep `PINCH_ON = 0.24`; R5 is not adopted
+and no R5 code change is made. The offline replay (post-hoc) removed one stray
+press in each A2 run, delayed some presses, broke the sticky A2 DRAG at cue 16,
+and had no effect on B2. These results do not change any pre-registered score.
+
+**Scorer corrections after Trial v2 (post-hoc reporting only).** `load_cues()` now
+keeps `script_version`, so `analyse_live.py --cues` applies the Trial v2 rules to
+script_version 2 files. A HOLD STILL cue with zero contact frames is now reported
+"not evaluable", not pass. Old vs new (post-hoc): in `live_1797591257`, HOLD STILL
+cues 5 and 6 had 0 contact frames and were pass under the old rule; both are now
+not evaluable. The other 9 HOLD STILL cues across the five runs did not change.
+
 Trial v2 runbook (run in this order; do not run any trial before the
 pre-registration is final):
 
