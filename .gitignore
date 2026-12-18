@@ -18,3 +18,5 @@ __pycache__/
 # recordings and snapshots (campad keeps these outside the repo; extra protection)
 data/
 recordings/
+# cursor logs from the scripted trials
+cursor_*.csv

@@ -144,3 +144,64 @@ Step 4 found no "stay ON" rule below 10% error in both groups at the drop
 frame. No candidate rule is registered for the trial. If one were registered,
 it would be evaluated on the trial logs exactly as chosen on the existing data,
 with no sweep on the trial data.
+
+## Trial v2 (pre-registered 2026-12-17 16:04 +0530)
+
+Written before any Trial v2 recording exists. These rules add to the sections above.
+The original rules stay primary for the existing pairs (script_version 1). Trial v2
+cue files have script_version 2.
+
+### Script A2 (uncapped)
+
+- Script A plus SWEEP and DISTRACTOR; no `--max-contacts` cap.
+- SWEEP (x2): slowly from the left edge of the box to the right edge, then top to
+  bottom. Cue type SWEEP, expect 1 contact.
+- DISTRACTOR (x2): the other hand enters the box for 3 s while the working hand
+  holds the pointer still, then leaves. Cue type DISTRACTOR, expect 1 contact.
+- Score:
+  - Unintended n>=3 touch-downs per minute across the whole script: all contact
+    runs with n_first >= 3 in the script span `[first cue start, last cue end + 2 s]`,
+    divided by the span minutes. A2 has no 3-finger cues, so every n>=3 touch-down
+    is unintended. This metric is not applicable to script A (log max count 2) or
+    script B (ENTER cues expect n>=3).
+  - Hand-index switches: chosen-hand index switches between consecutive detected
+    frames (same rule as `hand_identity`).
+  - DISTRACTOR: cursor displacement in px, contact-centroid displacement in mm,
+    contact lifts (count transitions from >0 to 0), and hand-index switches in the
+    cue window.
+  - SWEEP: cursor range as a % of monitor width and height (monitor size from
+    `hyprctl monitors`).
+  - HOLD STILL: cursor jitter in px (frame-to-frame cursor step) p50/p95/max.
+  - Per cue: real cursor px displacement (first to last cursor sample in the cue
+    window).
+- Cursor log: `cursor_log.py` samples `hyprctl cursorpos` at about 20 Hz with
+  wall-clock times into `cursor_<epoch>.csv`. It is read-only and never dispatches
+  or sets anything. `run_trial.py` starts it with the other loggers and stops it in
+  order.
+- Launcher: before starting, print the active Hyprland gesture lines in the config.
+  For A2, warn if lines 108-112 are active (a stray 3-finger swipe would switch
+  workspace under the cue terminal). The launcher never edits the config.
+
+### Script B2
+
+- Keep script B cues (script_version 2).
+- SWIPE3/SWIPE4 direction: net displacement direction over the n=3 (or n=4) run,
+  from the first to the last frame with `count == n_first`; fourway direction if
+  the net distance is >= 0.5 mm, else "none". This replaces the first-300 ms
+  direction for Trial v2 only. The original first-300 ms score stays primary for
+  script B.
+- Workspace events: use a hypr log that covers the whole script. If the hypr log
+  does not cover the 2 s after the matched touch-down, the workspace sub-criterion
+  is "not evaluable", not fail.
+- Do NOT compute "unintended n>=3 per minute" for B2 (its ENTER cues expect n>=3).
+
+### Hand stickiness (pre-registered 2026-12-17 16:04 +0530)
+
+- Keep the previously chosen hand as long as a hand within 0.25 ROI of its last
+  centre is detected. Switch only after the chosen hand has been absent for 10
+  consecutive frames.
+- Implement as `HAND_STICKY` (default OFF) with `--sticky-hand`. Do not tune the
+  0.25 or the 10 on any data.
+- `hand_centres` is logged for both hands; the logged `hand_i` is the default
+  rule's choice. The sticky rule can be replayed offline from `hand_centres` and
+  compared with the logged default choice.

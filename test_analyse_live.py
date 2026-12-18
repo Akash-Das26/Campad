@@ -299,10 +299,56 @@ class TestAnalyseLive(unittest.TestCase):
                 names.add(node.attr)
             if isinstance(node, ast.Name):
                 names.add(node.id)
-        for bad in ("VirtualTouchpad", "uinput", "VideoCapture", "imshow", "subprocess"):
+        for bad in ("VirtualTouchpad", "uinput", "VideoCapture", "imshow"):
             self.assertNotIn(bad, names)
         self.assertNotIn("xdotool", src)
         self.assertNotIn("ydotool", src)
+        # The only subprocess call is the read-only `hyprctl monitors` query.
+        self.assertNotIn("dispatch", src)
+        self.assertNotIn("setcursor", src)
+        self.assertNotIn("keyword", src)
+
+    def test_monitor_size_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = os.path.join(tmp, "fake_hyprctl.py")
+            argv_log = os.path.join(tmp, "argv.txt")
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write("#!/usr/bin/env python3\nimport os, sys\n"
+                         "open(os.environ['FAKE_ARGV'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                         "print('Monitor eDP-1: 1920x1080@60.00 at 0x0')\n")
+            os.chmod(fake, 0o755)
+            old = os.environ.get("FAKE_ARGV")
+            os.environ["FAKE_ARGV"] = argv_log
+            try:
+                self.assertEqual(analyse_live.monitor_size(fake), (1920, 1080))
+            finally:
+                if old is None:
+                    os.environ.pop("FAKE_ARGV", None)
+                else:
+                    os.environ["FAKE_ARGV"] = old
+            with open(argv_log, encoding="utf-8") as fh:
+                self.assertEqual(fh.read().splitlines(), ["monitors"])
+
+    def test_cursor_stats(self):
+        cursor = [(0.0, 100.0, 200.0), (0.05, 102.0, 200.0),
+                  (0.10, 104.0, 201.0), (0.15, 104.0, 201.0)]
+        st = analyse_live.cursor_stats(cursor, 0.0, 0.0, 0.2, (1920, 1080))
+        self.assertEqual(st["n"], 4)
+        self.assertEqual(st["dx"], 4.0)
+        self.assertEqual(st["dy"], 1.0)
+        self.assertAlmostEqual(st["range_pct_w"], 100.0 * 4 / 1920)
+        self.assertAlmostEqual(st["range_pct_h"], 100.0 * 1 / 1080)
+        self.assertAlmostEqual(st["jitter_p50"], 2.0, delta=0.1)
+
+    def test_hypr_log_end_reads_stop_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "hypr.log")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("10.000 workspace>>1\n# stopped 20.500\n")
+            self.assertEqual(analyse_live.hypr_log_end(p), 20.5)
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("10.000 workspace>>1\n")
+            self.assertEqual(analyse_live.hypr_log_end(p), 10.0)
 
 
 if __name__ == "__main__":

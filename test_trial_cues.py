@@ -33,6 +33,29 @@ class TestTrialCues(unittest.TestCase):
         self.assertTrue(any("HOLD" in p["text"] for p in drag["phases"]))
         self.assertEqual(sum(p["duration"] for p in drag["phases"]), drag["duration"])
 
+    def test_script_a2_plan(self):
+        cues = trial_cues.script_a2()
+        types = [c["type"] for c in cues]
+        self.assertEqual(types[0], "OUT")
+        self.assertEqual(types[-1], "OUT")
+        self.assertEqual(types.count("SWEEP"), 2)
+        self.assertEqual(types.count("DISTRACTOR"), 2)
+        self.assertEqual(types.count("ENTER"), 3)
+        self.assertEqual(types.count("CLICK"), 3)
+        self.assertEqual([c["cue_id"] for c in cues], list(range(1, len(cues) + 1)))
+        sweep = next(c for c in cues if c["type"] == "SWEEP")
+        self.assertEqual(sweep["expect"]["contacts"], 1)
+        self.assertEqual(len(sweep["phases"]), 2)
+        dist = next(c for c in cues if c["type"] == "DISTRACTOR")
+        self.assertEqual(dist["expect"]["contacts"], 1)
+        self.assertEqual(len(dist["phases"]), 3)
+
+    def test_script_b2_same_as_b(self):
+        self.assertEqual([c["type"] for c in trial_cues.script_b2()],
+                         [c["type"] for c in trial_cues.script_b()])
+        self.assertEqual([c["type"] for c in trial_cues.script_b2(with_4finger=True)],
+                         [c["type"] for c in trial_cues.script_b(with_4finger=True)])
+
     def test_script_b_defaults_and_flags(self):
         base = trial_cues.script_b()
         types = [c["type"] for c in base]
@@ -187,6 +210,22 @@ class TestTrialCues(unittest.TestCase):
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
             self.assertEqual(len(data["cues"]), len(trial_cues.script_b()))
+            self.assertEqual(data["script_version"], 1)
+
+    def test_cli_fake_clock_a2_and_b2_version_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for script, fn in (("A2", trial_cues.script_a2),
+                               ("B2", trial_cues.script_b2)):
+                path = os.path.join(tmp, "cues_%s.json" % script)
+                out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
+                    os.path.abspath(__file__)), "trial_cues.py"), "--script", script,
+                    "--fake-clock", "--out", path], capture_output=True, text=True,
+                    timeout=60)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                self.assertEqual(data["script_version"], 2)
+                self.assertEqual(len(data["cues"]), len(fn()))
 
 
 if __name__ == "__main__":

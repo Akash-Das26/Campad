@@ -129,13 +129,19 @@ and are complete. It runs no analysis.
 
 ```bash
 .venv/bin/python run_trial.py --script A
+.venv/bin/python run_trial.py --script A2
 .venv/bin/python run_trial.py --script B
-# optional: --no-hypr; script B: --with-4finger --with-vertical
+.venv/bin/python run_trial.py --script B2
+# optional: --no-hypr, --no-cursor, --sticky-hand, --hypr-config PATH
+# script B/B2: --with-4finger --with-vertical
 ```
 
-Script A passes `--max-contacts 2`; script B uses the default 4 contacts. The
-launcher prints the paths and sizes of the saved files and fails if a file is
-missing or partial. `campad.py` line-buffers stdout when it is not a TTY, and
+Script A passes `--max-contacts 2`; script A2 is uncapped (no
+`--max-contacts`); script B/B2 use the default 4 contacts. The launcher prints
+the active Hyprland gesture lines before starting and warns for A2 if lines
+108-112 are active (it never edits the config). It starts `hypr_events.py`,
+`cursor_log.py` and `campad.py`, stops campad first, then cursor_log, then
+hypr_events, and fails if a file is missing or partial. `campad.py` line-buffers stdout when it is not a TTY, and
 `--ready-file PATH` creates PATH when the camera loop starts.
 
 Manual protocol (three terminals): start `hypr_events.py` first, then
@@ -155,6 +161,56 @@ Protocol: stand about arm's length from the camera with the palm facing it and
 the hand inside the ROI box. Keep the other hand out of the frame. Start on an
 empty workspace. Follow the cue text; the script moves to the next cue by
 itself. Cue windows allow 2 s reaction time and stop at the next cue start.
+
+### Trial v2 protocol (pre-registered 2026-12-17 16:04 +0530)
+
+The full rules are in `trial_criteria.md`. Trial v2 cue files store
+`script_version: 2`; the original first-300 ms SWIPE3 scoring stays primary for
+script B, and the net-displacement rule is the pre-registered Trial v2 rule.
+
+- `cursor_log.py` is read-only: it samples `hyprctl cursorpos` at about 20 Hz
+  with wall-clock times into `cursor_<epoch>.csv` in the recordings folder. It
+  never dispatches or sets anything. `run_trial.py` starts it with the other
+  loggers and stops it after campad.
+- `analyse_live.py --cursor <cursor.csv>` reports, per cue, the real cursor
+  pixel displacement. HOLD STILL gets pixel jitter p50/p95/max; SWEEP gets the
+  cursor range as a % of monitor width/height (monitor size from
+  `hyprctl monitors`); DISTRACTOR gets cursor displacement, contact-centroid
+  displacement, contact lifts and hand-index switches.
+- `--script A2`: script A plus SWEEP (left edge to right edge, then top to
+  bottom, x2) and DISTRACTOR (other hand enters the box for 3 s while the
+  working hand holds still, then leaves, x2). A2 is uncapped, so the
+  whole-script "unintended n>=3 touch-downs per minute" metric is valid. It is
+  marked "not applicable" for A (log max count 2) and B/B2 (ENTER cues expect
+  n>=3).
+- `--script B2`: script B cues with net-displacement SWIPE3 scoring; the
+  Hyprland log must cover the whole script. If the hypr log ends before the 2 s
+  after a matched touch-down, the workspace sub-criterion is "not evaluable",
+  not fail. The workspace log now writes a `# stopped <epoch>` marker.
+- Hand stickiness: pre-registered rule (keep the chosen hand while a hand is
+  within 0.25 ROI of its last centre; switch only after 10 consecutive absent
+  frames). `HAND_STICKY` is default OFF; `campad.py --sticky-hand` and
+  `run_trial.py --sticky-hand` enable it. `hand_centres` is logged, so the rule
+  can be replayed with `campad.replay_sticky_hand`. The existing logs have no
+  `hand_centres` field (the latest `live_1797499967.npz` predates it), so the
+  replay comparison needs a new Trial v2 log.
+
+```bash
+.venv/bin/python run_trial.py --script A2
+.venv/bin/python run_trial.py --script B2
+.venv/bin/python run_trial.py --script A2 --sticky-hand   # optional
+.venv/bin/python analyse_live.py <live.npz> --cues <cues.json> \
+    --hypr-events <hypr.log> --cursor <cursor.csv>
+# post-hoc net SWIPE3 view of an old script B cue file: add --swipe-net
+```
+
+Offline tests:
+
+```bash
+.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite \
+    test_candidates test_live_log test_analyse_live test_smoke test_hypr_events \
+    test_trial_cues test_trial_score test_run_trial test_cursor_log
+```
 
 ## Hyprland configuration
 
@@ -208,6 +264,7 @@ The constants live at the top of `campad.py`.
 | `PREFIX_ONLY`                | Off by default. When on, outside a pinch count > 0 only when the ON flags form a contiguous prefix from the index (I, IM, IMR, IMRP); any other pattern holds the previous output. |
 | `TOUCHDOWN_SETTLE`, `TOUCHDOWN_SETTLE_SPEED`, `TOUCHDOWN_SETTLE_S` | Off by default. When on, a touch-down from 0 contacts also needs the hand-centre speed to stay below the speed (ROI units/s, default 0.20) for the settle time (default 0.15 s). |
 | `SETTLE_MIN_CONTACTS` | With `TOUCHDOWN_SETTLE` on, the settle gate applies only when the new count is at least this (default 1 = current behaviour; 3 leaves pointer and 2-finger scroll untouched). |
+| `HAND_STICKY`, `HAND_STICKY_RADIUS`, `HAND_STICKY_ABSENT_FRAMES` | Off by default. When on (`--sticky-hand`), keep the previously chosen hand while a hand is within 0.25 ROI of its last centre; switch only after 10 consecutive absent frames. |
 | `ONE_EURO`                   | One-euro filter tuning: smooths jitter at rest, stays responsive when moving.    |
 | `CAM_W`, `CAM_H`, `CAM_FPS`  | Requested camera format.                                                        |
 
@@ -225,6 +282,7 @@ the code, default off, evidence thin; "reject" means the code was removed.
 | `SWIPE_LATCH`, `SWIPE_LATCH_FRAMES`, `SWIPE_MOVE_SPEED` | OFF / 8 / 0.10 | ±1 count change during a fast 3/4-finger move | swipe3_right_r2 74 → 76%, changed frames 3 → 2; r3 unchanged; all 83.9 → 84.0%; intended 3 → 4 cost +5 frames ≈ 167 ms | keep off |
 | `PINCH_RELEASE_FRAMES`, `PINCH_OTHERS_MIN` | 1 / 1 | threshold chatter: a held pinch spikes to 0.36 for one frame (> `PINCH_OFF` 0.35), the click releases and re-presses | In-sample old clips: N = 2/3/4 with others ≥ 2 identical on 3 clips: presses 2 → 1, releases → 0, re-presses within 1 s (double click or broken drag) 3 → 0, scroll2_down_r3 `@intended` 82 → 100%, integrity 47 → 100%, click held to clip end (`end` = 3); guided pinch pose 5 count 99.1%, click 90.7% (off 1.0–1.34 s) unchanged. New clips (pre-registered labels; 5 pinch reps with a hand, 4 release events): current OFF=0.35/REL=1 gives 1 press + 1 release on 163411/r2 (64 ms latency), re-presses within 1 s (double click or broken drag) on 163411/r1 and old r1–r3 (fixed by both variants), 3 presses/2 releases (91, 0 ms) on 160026/r3; REL=3 removes the release on 163411/r2 (release delayed past clip end, `end` 7 → 8 over all 33 clips) and adds +99/+184 ms on the 2 releases of 160026/r3; OFF=0.45 has the same chatter result as REL=3, keeps `end` = 7 and keeps the 64 ms release on 163411/r2; guided steady part (1.5–4.5 s) click 100% for all 3 configs; pinch > 0.35: 3 frames at pose entry, > 0.45: 0. Step 4 HOLD-skeleton labels (8 clips, 24 tiles; criteria `labels_phased_pinch_hold_prereg.md` 17:11:49, labels CSV 17:15:26, evaluation after): old r1–r3, 160026/r2, 163411/r3 pinched on all tiles; 160026/r3 pinched then open/open (max pinch 0.695, first > 0.35 at +0.30 s, release at once, 0 ms); 163411/r1 open/pinched/pinched (max 0.399, > 0.35 at +0.10 s, release 0 ms, re-press at +0.38 s); 163411/r2 open/open/pinched (max 0.549, > 0.35 at +0.26 s with palm 0.81 after a missed hand frame, release 0 ms, no re-press). No open label failed to release. Live-log replay: OFF=0.35 REL=1: 21 presses, 843 press frames (logged 845), 10 re-presses within 1 s (double click or broken drag), 0 missed, pinch-release latency 0 ms (n=18; 3 hand lost); OFF=0.35 REL=3: 19 presses, 892 frames, 8 re-presses within 1 s (double click or broken drag), 0 missed, latency p50 71 ms (n=16, 63–98 ms); OFF=0.45 REL=1: 19 presses, 860 frames, 8 re-presses within 1 s (double click or broken drag), 0 missed, 0 ms (n=16); OFF=0.45 REL=3: 19 presses, 901 frames, 8 re-presses within 1 s (double click or broken drag), 0 missed, p50 68 ms (n=16, 62–98 ms). Only n = 4 releases: too thin to adopt; adopt nothing | keep off (thin) |
 | `TOUCHDOWN_SETTLE`, `TOUCHDOWN_SETTLE_SPEED`, `TOUCHDOWN_SETTLE_S`, `SETTLE_MIN_CONTACTS` | OFF / 0.20 / 0.15 s / 1 | touch-down from 0 contacts while the hand is still moving (RAISE, REST); entry starts before MOVE | In-sample (21 old clips, X/D tuned here): RAISE contact frames 504 → 487 (−17); entry mis 11 → 8; `@intended` 83.9 → 83.3%; guided "index" delay 69 → 200 ms, count% 97.2 → 93.4. Out-of-sample (live log, one 178.7 s session): `INDEX_REQUIRED_TOUCHDOWN` on, no retune (X=0.20, D=0.15). Gate OFF: 43 n>=3 touch-downs, 30 bind-direction matches, 19 n=1, 845 press frames. Gate ON all n: 33 n>=3 (17 matches), n=1 19 → 11, 702 press frames. Gate ON n>=3 only (`SETTLE_MIN_CONTACTS=3`): 29 n>=3 touch-downs, 14 bind matches (dispatcher 22 → 8, workspace 5 → 2, swipe no bind dir 9 → 15, below 150u 3 → 4, no motion 4 → 0); of 28 time-matched gestures, delay p50 316 ms, p95 785 ms, max 963 ms, 15 lost (10 with a bind direction); 16/19 n=1 touch-downs at the same frame (0 ms), other 3 start 80–210 ms earlier because a blocked n>=3 touch-down no longer occupies the pad (no n=1 delay). Clips (in-sample for X/D, new 12 out-of-sample): no `@intended` drop on any of 33 clips; swipe3_right_r3 changes 2 → 1; 160049/scroll2_down_r1 84.3 → 88.2%; all 33 85.35 → 85.48%. Intended-swipe mapping is pending the live-trial notes | keep off |
+| `HAND_STICKY`, `HAND_STICKY_RADIUS`, `HAND_STICKY_ABSENT_FRAMES` | OFF / 0.25 / 10 | chosen-hand switching when the other hand enters (pointer jumps without a lift) | Pre-registered 2026-12-17 16:04 +0530; not tuned on any data. Unit tests on synthetic two-hand sequences; no existing log has `hand_centres`, so the replay comparison is pending a new Trial v2 log (the latest `live_1797499967.npz` has 22 switches and jumps up to 14.6 mm) | keep off (default), try in Trial v2 |
 | `OUTLIER_REJECT`, `OUTLIER_REJECT_MM`, `OUTLIER_REJECT_SPEED` | — | single-frame contact centroid jump at low hand speed | Rejected and removed: at 135.89 s the index tip moved 20.48 mm over about 3 frames and stayed there. The hand centre was steady, the index 2D PIP angle went 110.8° → 5.1°, wrist ratio 0.896 → 1.328 and tip-to-MCP 0.0655 → 0.2885 (in-sample, `live_1797419109.npz`). This is an index extension/flex with tip anchoring, not a one-frame landmark jump; holding one frame only delays the move | rejected (code removed) |
 | `ANGLE_OFF` sweep (35/40/45/50) | 35 | bent-finger gate on `scroll2_down` | Old clips (in-sample): only r2 improves 55 → 65 → 69 → 75%, r1/r3 stay 0%. New clips (out-of-sample, pre-registered labels from tiles; 163435 r1/r2 100%/84%, r3 70%; 160049 r1/r2/r3 84%/82%/84% at 35): raising `ANGLE_OFF` to 40–50 gives 100/69/70% on 163435 (r2 drops because ring stays ON, 3 contacts, 10 frames) and 84/82/84% on 160049 (r2 80% at 50); lost frames on the new clips are mostly an extra ring finger (n=3), not an index/middle veto; vetoed frames (160049/r3 entry, 8 frames) fail both angle and ratio (e.g. middle 172° ratio 0.43) and do not recover at 50 | rejected (keep 35) |
 | `PINCH_START_FRAMES` (pinch-start dwell) | — | candidate: pinch must hold N frames before it starts | N = 2/3/4/5: no fix; static pinch pose count 99.1% and click 90.7% unchanged | reject (removed) |
@@ -273,12 +331,14 @@ frame after a detection gap, 33 are between consecutive detected frames, 0 are
 at the exact touch-down frame (the count debounce waits 3 frames; 14 are within
 3 frames of a touch-down). The old log stores only the chosen hand's landmarks, not
 handedness, score or hand index, so it cannot tell if a jump is a switch between
-two hands. New logs store `n_hands`, `hand_i`, `hand_label` and `hand_score`,
+two hands. New logs store `n_hands`, `hand_i`, `hand_label`, `hand_score` and
+`hand_centres`,
 and `analyse_live.py` reports two-hand frames, chosen-hand switches and how many
 hand-centre jumps coincide with a switch; on old logs it reports "not stored".
 Rest jitter (n=1, speed < 0.05): 130 frames; p50 0.137 mm, p95
 0.807 mm, max 20.48 mm; on eDP-1 1920x1200 with a 100x75 mm pad that is about
-2.6/2.2 px p50 and 15.5/12.9 px p95 (x/y). At 135.89 s the hand was detected,
+2.6/2.2 px p50 and 15.5/12.9 px p95 (x/y; ESTIMATE: 16-19 px/mm assumes a
+1:1 pad-to-screen mapping; libinput applies acceleration). At 135.89 s the hand was detected,
 count 1, flags [1,0,0,0], click 0, hand centre stable (0.667,0.700 → 0.666,0.699)
 and speed 0.03 ROI/s. The index 2D PIP angle dropped from 110.8° at 135.72 s to
 28.4° at 135.76, 15.8° at 135.79 and 5.1° at 135.89; wrist ratio rose
@@ -353,6 +413,22 @@ frames and hand identity are post-hoc and labelled. Both logs are old format
 (14 keys) and do not store hand identity: "not stored". One person, two
 sessions; in-sample (nothing was tuned on these pairs).
 
+**Validity notes (2026-12-17).**
+- Script A was capped at `--max-contacts 2` (the log stores `MAX_CONTACTS=4`
+  and no runtime `max_contacts` key). The maximum contact count in
+  `live_1797496288.npz` is 2, so "0 unintended n>=3 per minute" is structurally
+  zero; it is marked "not applicable", not a result.
+- The script B Hyprland log `hypr_1797496559.log` ends at log t 136.9 s, before
+  the SWIPE3 cues (142.9-167.0 s). The workspace-event sub-criterion is "not
+  evaluable" for those six cues, not fail.
+- The 16 workspace switches during script A are outside all cue windows (contact
+  count 0; the first 4 are before the live log start; pairs 7->6 and 7->9).
+  Script A cannot emit a 3-finger swipe. The source (physical touchpad or
+  keybinds) is unknown.
+- All pixel numbers in this README are ESTIMATE: the 16-19 px/mm figure assumes
+  a 1:1 pad-to-screen mapping, and libinput applies acceleration. Trial v2
+  replaces them with measured cursor pixels.
+
 File times and alignment:
 - Script A: `live_1797496288.npz` mtime 14:05:13 (start 14:01:28, 224.0 s),
   `cues_1797496302.json` mtime 14:04:16 (first cue 14.9 s after log start,
@@ -374,14 +450,16 @@ Script A (25 cues; `--max-contacts 2`):
   54.74 s; no count changes). Rest jitter: cue 5 n=198, p50 0.025 mm, p95
   0.245 mm, max 0.544 mm; cue 6 n=214, p50 0.028 mm, p95 0.120 mm, max
   10.116 mm; pooled n=1 n=412, p50 0.026 mm, p95 0.158 mm (about 0.4-0.5 px
-  p50 and 2.5-3.0 px p95 on eDP-1 1920x1200 with a 100x75 mm pad).
+  p50 and 2.5-3.0 px p95 on eDP-1 1920x1200 with a 100x75 mm pad; ESTIMATE).
 - POINTER n=1 and CLUTCH n=3: no criterion in `trial_criteria.md`, not scored.
   Raw: 2 presses in POINTER, 1 press in CLUTCH cue 8, 1 press in cue 10.
 - CLICK n=3: 2 pass (cues 12, 13), 1 fail (cue 11: press at 101.41 s, no
   release in its window; released at 103.08 s in cue 12). Cue 12 has two
   releases in its window (103.08 s from cue 11 and 104.21 s from its own
   press); the scorer passes it, a strict "exactly one release" reading fails
-  it. Missed 0, extra 0.
+  it. Missed 0, extra 0. Attribution: cue 11 press 101.408 s -> release
+  103.076 s; cue 12 press 103.645 s -> release 104.212 s. Re-scored: current
+  2/3; strict exactly-one-release 1/3; attributed 3/3.
 - DOUBLE-CLICK n=2: 0 pass, 2 fail. Cue 14 had 4 presses (extra; first press
   released before the second); cue 15 had 1 press (missed).
 - DRAG n=3: 1 pass (cue 17), 2 fail. Cue 16 had 2 presses; cue 18 had 2 contact
@@ -389,9 +467,10 @@ Script A (25 cues; `--max-contacts 2`):
 - SCROLL n=6: 3 pass (up 2/3, down 1/3), 3 fail. Direction match: up 1/3,
   down 1/3. Contact runs per scroll cue: [1, 0, 1, 1, 0, 0] (up [1,0,1], down
   [1,0,0]).
-- SWIPE3: none. Unintended n>=3 touch-downs: 0 in 155.8 s non-swipe time
-  (2.60 min) = 0.00/min. Stray presses: 6 (30.49, 54.67, 64.51, 68.29, 72.79,
-  94.90 s). Hyprland log: 16 workspace switches (deduped pairs), no swipe cues.
+- SWIPE3: none. Unintended n>=3 per minute: not applicable (log max count 2;
+  `--max-contacts 2` capped the contacts). Stray presses: 6 (30.49, 54.67,
+  64.51, 68.29, 72.79, 94.90 s). Hyprland log: 16 workspace switches (deduped
+  pairs), all outside cue windows (contact count 0), no swipe cues.
 - Post-hoc: extra-finger frames 0; fragmentation runs per cue SCROLL
   [1,0,1,1,0,0], DRAG [1,1,2], HOLD STILL [1,1]; hand identity not stored.
 
@@ -401,21 +480,64 @@ Script B (15 cues; default 4 contacts):
   reached n=3 not 4). n=2 class: cues 2 and 3 scroll; swipe directions: cue 4
   right, cue 5 right, cue 6 down, cue 7 up. Bind-would-fire (current bind
   list): cues 4, 6, 7 match a 3/4-finger bind; cue 5 starts at n=2 (no bind).
-- SWIPE3 n=6: 0 pass, 6 fail. Cue 12 had the right direction (right, n=3) but
-  no workspace event in 2 s; cues 8, 9, 11, 13 had a wrong direction; cue 10
-  started at n=1. Runs per swipe: 1 for all 6. Workspace events matching
-  swipes: 0 (the Hyprland log ends at log t 136.9 s, before the SWIPE3 cues at
-  142.9-167.0 s). Extra-finger frames (post-hoc): 8 in cue 11, 10 in cue 13.
+- SWIPE3 n=6: direction pass 1 (cue 12, right, n=3), direction fail 4 (cues 8,
+  9, 11, 13), missed 1 (cue 10 started at n=1). Runs per swipe: 1 for all 6.
+  Workspace sub-criterion: NOT EVALUABLE for all 6 cues (the Hyprland log ends
+  at log t 136.9 s, before the SWIPE3 cues at 142.9-167.0 s), not fail.
+  Extra-finger frames (post-hoc): 8 in cue 11, 10 in cue 13.
+  Original first-300 ms scoring is primary. Post-hoc direction views:
+  net displacement over the n=3 run gives direction pass for cues 8, 11, 13;
+  fail for 9, 12; missed for 10. libinput cumulative direction at SWIPE_BEGIN
+  (2 mm) gives pass for 12, 13; fail for 8, 9, 11; missed for 10.
 - HOLD STILL n=1: 1 pass (no presses, no count changes); 2 contact runs
   (168.20-171.14 s and 172.37-175.90 s). Rest jitter n=161, p50 0.047 mm,
-  p95 0.157 mm, max 0.591 mm (about 0.8-0.9 px p50, 2.5-3.0 px p95).
-- Unintended n>=3 touch-downs: 5 in 62.4 s non-swipe time (1.04 min) =
-  4.81/min. All 5 are in cues that expect 3 or 4 contacts (ENTER cues 4, 6, 7
-  and two HOLD STILL runs), so this metric is inflated by the script design.
-  Stray presses: 4 (65.36, 78.33, 85.74, 151.29 s); the first three are in the
-  earlier script B attempt, the last is in SWIPE3 cue 10.
+  p95 0.157 mm, max 0.591 mm (about 0.8-0.9 px p50, 2.5-3.0 px p95; ESTIMATE).
+- Unintended n>=3 per minute: not applicable (script B has ENTER cues that
+  expect n>=3 contacts; the old 5 in 62.4 s = 4.81/min count was inflated by
+  the script design). Stray presses: 4 (65.36, 78.33, 85.74, 151.29 s); the
+  first three are in the earlier script B attempt, the last is in SWIPE3 cue
+  10.
 - Post-hoc: fragmentation runs per cue SWIPE3 [1,1,1,1,1,1], HOLD STILL [2];
   extra-finger frames 18 in 2 SWIPE3 cues; hand identity not stored.
+
+### Failure diagnosis (in-sample, 2026-12-17; one person, two sessions, nothing tuned)
+
+Stray presses: 10 (A: 30.49, 54.67, 64.51, 68.29, 72.79, 94.90 s; B: 65.36,
+78.33, 85.74, 151.29 s). Labels were saved from skeleton-only images before
+the traces were read: labels file `labels_stray_presses_20261217_154816.csv`
+(timestamp 15:48:16.03); first trace 15:50:08.57; full per-press traces
+`stray_press_traces_20261217_155008.txt` (both in the recordings folder, not in
+git). Labels at press (and ±0.2 s): A 30.486 pinched; A 54.674 not formed;
+A 64.513 not formed; A 68.285 pinched; A 72.785 pinched; A 94.904 pinched;
+B 65.359 not formed; B 78.330 not formed; B 85.737 not formed; B 151.287 not
+formed (-0.2 s out). Classes: real pinch (probably unintended) 2 (A 30.486,
+A 68.285); thumb brush during a curl/clutch transition 6 (A 54.674, A 64.513,
+A 72.785, A 94.904, B 78.330, B 85.737); tracking error 2 (B 65.359,
+B 151.287). The saved trace file has the per-press cue type, duration, pinch
+trace ±0.5 s, flags, index angle and ratio, 3D thumb-to-index distance, palm
+ratio, hand speed and pointer displacement.
+
+- 10.1 mm jump in HOLD STILL cue 6: at 54.842 s, 100 ms after the 54.742 s
+  release and 168 ms after the 54.674 s press; pointer frozen at (57.82,52.27)
+  then jumps to (60.86,42.62); hand speed 0.06 ROI/s. It is a consequence of
+  the false pinch/hold, not hand motion (n=1).
+- DOUBLE-CLICK cue 14 (4 presses): 108.516-109.315 (0.799 s), 110.383-110.415
+  (0.032 s), 110.547-110.684 (0.137 s, released by middle flag 1100),
+  110.717-112.317 (1.600 s). Cue 15 (1 press): 113.483-114.251 (0.768 s,
+  pinch 0.035, 3D thumb-index 9.53 mm). Cue 16 (2 presses): 115.987-117.519
+  (released by middle flag 1100), 117.587-118.456. Cue 18 (2 contact runs):
+  131.93-135.27 (drag, hand lost 135.07-135.27) and 136.07-136.47 (re-touch,
+  pinch 0.70-0.76, no press).
+- SCROLL: cue 19 pass; cue 20 no run start because the run continues from cue
+  19 (count 2, flags 1100, det 120/120, net up) - a scoring-definition issue;
+  cue 21 run 147.58-151.42 net down (dx -3.30, dy +18.72) against cue UP -
+  a real motion mismatch; cue 22 pass; cues 23/24 no hand (det 0/121 and
+  0/120, count 0). The scroll2_up/down clips confirm up = dy < 0, down =
+  dy > 0 (in-sample).
+- Most important daily-use problem: false/extra presses, 13 in 2 sessions
+  (10 stray + 3 extra in CLICK/DRAG cues). The separate pointer-stability
+  problem is hand-index switching: 22 switches and jumps up to 14.6 mm in the
+  new log `live_1797499967.npz` (one session, 5663 frames).
 
 ### Hand identity in the new log (in-sample, `live_1797499967.npz`)
 
@@ -446,7 +568,8 @@ both detected hands `[u0, v0, u1, v1]` in detection order (NaN for a missing
 hand). Old logs still load. Measured cost: `LiveLogger.add` 8.43 -> 9.10
 microseconds/frame median (+0.67), `run_loop` 0.209 -> 0.218 ms/frame median
 (within noise), +12.5 bytes/frame compressed (150.5 -> 163.1 bytes/frame; 16
-bytes/frame uncompressed). No selection rule is implemented.
+bytes/frame uncompressed). `HAND_STICKY` (default OFF) now implements the
+pre-registered selection rule; see the Trial v2 protocol.
 
 ## Run at login (systemd --user)
 

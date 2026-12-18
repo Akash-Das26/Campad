@@ -119,6 +119,10 @@ class HyprEventLogger:
                         fh.write("%.3f %s\n" % (float(self.clock()), line))
                         fh.flush()
                         count += 1
+                # A comment line records when the logger stopped, so the scorer
+                # can tell whether the log covers a cue window.
+                fh.write("# stopped %.3f\n" % float(self.clock()))
+                fh.flush()
         finally:
             try:
                 sock.close()

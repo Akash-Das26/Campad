@@ -68,6 +68,10 @@ pid_dir = os.environ.get("FAKE_PID_DIR")
 if pid_dir:
     with open(os.path.join(pid_dir, "cues.pid"), "w") as fh:
         fh.write(str(os.getpid()))
+argv_log = os.environ.get("FAKE_CUES_ARGV_LOG")
+if argv_log:
+    with open(argv_log, "w") as fh:
+        fh.write("\n".join(args))
 rec = os.path.join(os.environ["CAMPAD_DATA_DIR"], "recordings")
 os.makedirs(rec, exist_ok=True)
 path = os.path.join(rec, "cues_%d.json" % int(time.time() * 1000))
@@ -94,11 +98,35 @@ pid_dir = os.environ.get("FAKE_PID_DIR")
 if pid_dir:
     with open(os.path.join(pid_dir, "hypr.pid"), "w") as fh:
         fh.write(str(os.getpid()))
+argv_log = os.environ.get("FAKE_HYPR_ARGV_LOG")
+if argv_log:
+    with open(argv_log, "w") as fh:
+        fh.write("\n".join(sys.argv[1:]))
 rec = os.path.join(os.environ["CAMPAD_DATA_DIR"], "recordings")
 os.makedirs(rec, exist_ok=True)
 path = os.path.join(rec, "hypr_%d.log" % int(time.time() * 1000))
 with open(path, "w") as fh:
     fh.write("1.000 workspace>>1\n")
+stop = [False]
+def on_sig(*_):
+    stop[0] = True
+signal.signal(signal.SIGINT, on_sig)
+signal.signal(signal.SIGTERM, on_sig)
+while not stop[0]:
+    time.sleep(0.02)
+'''
+
+FAKE_CURSOR = r'''
+import os, sys, time, signal
+pid_dir = os.environ.get("FAKE_PID_DIR")
+if pid_dir:
+    with open(os.path.join(pid_dir, "cursor.pid"), "w") as fh:
+        fh.write(str(os.getpid()))
+rec = os.path.join(os.environ["CAMPAD_DATA_DIR"], "recordings")
+os.makedirs(rec, exist_ok=True)
+path = os.path.join(rec, "cursor_%d.csv" % int(time.time() * 1000))
+with open(path, "w") as fh:
+    fh.write("wall_time,x,y\n1.000,100,200\n")
 stop = [False]
 def on_sig(*_):
     stop[0] = True
@@ -120,10 +148,13 @@ class TestRunTrial(unittest.TestCase):
         self.pid_dir = os.path.join(self.tmp.name, "pids")
         os.makedirs(self.pid_dir)
         self.argv_log = os.path.join(self.tmp.name, "argv.txt")
+        self.cues_argv_log = os.path.join(self.tmp.name, "cues_argv.txt")
+        self.hypr_argv_log = os.path.join(self.tmp.name, "hypr_argv.txt")
         self.files = {}
         for name, src in (("campad.py", FAKE_CAMPAD),
                           ("trial_cues.py", FAKE_CUES),
-                          ("hypr_events.py", FAKE_HYPR)):
+                          ("hypr_events.py", FAKE_HYPR),
+                          ("cursor_log.py", FAKE_CURSOR)):
             p = os.path.join(self.scripts, name)
             with open(p, "w", encoding="utf-8") as fh:
                 fh.write(src)
@@ -132,11 +163,13 @@ class TestRunTrial(unittest.TestCase):
             "CAMPAD_DATA_DIR": os.path.join(self.tmp.name, "data"),
             "FAKE_PID_DIR": self.pid_dir,
             "FAKE_ARGV_LOG": self.argv_log,
+            "FAKE_CUES_ARGV_LOG": self.cues_argv_log,
+            "FAKE_HYPR_ARGV_LOG": self.hypr_argv_log,
         })
         env.start()
         self.addCleanup(env.stop)
         for attr, name in (("CAMPAD", "campad.py"), ("CUES", "trial_cues.py"),
-                           ("HYPR", "hypr_events.py")):
+                           ("HYPR", "hypr_events.py"), ("CURSOR", "cursor_log.py")):
             p = mock.patch.object(run_trial, attr, self.files[name])
             p.start()
             self.addCleanup(p.stop)
@@ -171,6 +204,7 @@ class TestRunTrial(unittest.TestCase):
         self.assertIn("live log:", out)
         self.assertIn("cues:", out)
         self.assertIn("hypr log:", out)
+        self.assertIn("cursor log:", out)
         self.assertIn("complete", out)
         with open(self.argv_log) as fh:
             argv = fh.read().splitlines()
@@ -187,6 +221,87 @@ class TestRunTrial(unittest.TestCase):
             argv = fh.read().splitlines()
         self.assertNotIn("--max-contacts", argv)
         self._assert_no_children()
+
+    def test_script_a2_uncapped_and_script_version(self):
+        rc, out, err = self._run("A2", ready_timeout=5.0)
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertNotIn("--max-contacts", argv)
+        with open(self.cues_argv_log) as fh:
+            cargv = fh.read().splitlines()
+        self.assertIn("--script", cargv)
+        self.assertEqual(cargv[cargv.index("--script") + 1], "A2")
+        self._assert_no_children()
+
+    def test_hypr_logger_runs_without_duration(self):
+        rc, out, err = self._run("A", ready_timeout=5.0)
+        self.assertEqual(rc, 0, err)
+        with open(self.hypr_argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertNotIn("--duration", argv)
+        self._assert_no_children()
+
+    def test_script_b2_keeps_script_b_and_flags(self):
+        rc, out, err = self._run("B2", ready_timeout=5.0, with_4finger=True)
+        self.assertEqual(rc, 0, err)
+        with open(self.cues_argv_log) as fh:
+            cargv = fh.read().splitlines()
+        self.assertEqual(cargv[cargv.index("--script") + 1], "B2")
+        self.assertIn("--with-4finger", cargv)
+        self._assert_no_children()
+
+    def test_sticky_hand_flag_is_passed_only_when_asked(self):
+        rc, out, err = self._run("A", ready_timeout=5.0, sticky_hand=True)
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertIn("--sticky-hand", argv)
+        self._assert_no_children()
+        rc, out, err = self._run("A", ready_timeout=5.0)
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertNotIn("--sticky-hand", argv)
+        self._assert_no_children()
+
+    def test_no_cursor_skips_cursor_log(self):
+        rc, out, err = self._run("A", ready_timeout=5.0, no_cursor=True)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("cursor log:", out)
+        self._assert_no_children()
+
+    def test_gesture_lines_and_a2_warning(self):
+        cfg = os.path.join(self.tmp.name, "hyprland.conf")
+        lines = ["# comment"] * 107
+        lines += ["gesture = 3, horizontal, workspace",
+                  "# gesture = 4, horizontal, workspace",
+                  "bind = SUPER, 1, workspace, 1",
+                  "gesture = 3, up, workspace",
+                  "gesture = 4, down, workspace"]
+        with open(cfg, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            got = run_trial.print_gesture_lines("A2", cfg)
+        text = out.getvalue()
+        self.assertEqual([n for n, _ in got], [108, 111, 112])
+        self.assertIn("108: gesture = 3, horizontal, workspace", text)
+        self.assertIn("WARNING", text)
+        out2 = io.StringIO()
+        with contextlib.redirect_stdout(out2):
+            run_trial.print_gesture_lines("A", cfg)
+        self.assertNotIn("WARNING", out2.getvalue())
+        # Commented lines 108-112 are not active, so no A2 warning.
+        lines[107] = "# gesture = 3, horizontal, workspace"
+        lines[110] = "# gesture = 3, up, workspace"
+        lines[111] = "# gesture = 4, down, workspace"
+        with open(cfg, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        out3 = io.StringIO()
+        with contextlib.redirect_stdout(out3):
+            run_trial.print_gesture_lines("A2", cfg)
+        self.assertNotIn("WARNING", out3.getvalue())
 
     def test_ready_never_appears_aborts_and_kills_children(self):
         os.environ["FAKE_CAMPAD_MODE"] = "never_ready"

@@ -140,6 +140,13 @@ PAD_W_MM, PAD_H_MM, PAD_RES = 100, 75, 20          # PAD_RES = units per mm
 PAD_W, PAD_H = PAD_W_MM * PAD_RES, PAD_H_MM * PAD_RES
 PAD_MARGIN = 0.10          # stay away from pad edges (libinput palm-rejection zones)
 MAX_CONTACTS = 4
+# Hand stickiness (pre-registered 2026-12-17 16:04 +0530). Default OFF.
+# Keep the previously chosen hand while a hand is within HAND_STICKY_RADIUS ROI
+# of its last centre; switch only after it has been absent for
+# HAND_STICKY_ABSENT_FRAMES consecutive frames. Do not tune on data.
+HAND_STICKY = False
+HAND_STICKY_RADIUS = 0.25
+HAND_STICKY_ABSENT_FRAMES = 10
 SPREAD_GAIN = 3.0          # exaggerate finger spacing so libinput sees "real" touchpad spacing
 ROI_SLACK = 0.02           # how far outside ROI a hand's centre may still be accepted
 
@@ -398,6 +405,126 @@ def pick_hand(result):
         if score > best_score:
             best, best_i, best_score = lm, i, score
     return best, best_i
+
+
+class StickyHandPicker:
+    """Keep the previously chosen hand until it is absent for N frames."""
+
+    def __init__(self, radius=HAND_STICKY_RADIUS,
+                 absent_frames=HAND_STICKY_ABSENT_FRAMES):
+        self.radius = float(radius)
+        self.absent_frames = int(absent_frames)
+        self.last_centre = None
+        self.absent = 0
+
+    def pick(self, result):
+        """Return (landmarks, index) like pick_hand(), with the sticky rule."""
+        hands = []
+        try:
+            landmarks_list = list(result.hand_landmarks)
+        except (AttributeError, TypeError):
+            landmarks_list = []
+        for i, landmarks in enumerate(landmarks_list):
+            try:
+                lm = [(float(p.x), float(p.y)) for p in landmarks]
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if not lm:
+                continue
+            cu = sum(p[0] for p in lm) / len(lm)
+            cv = sum(p[1] for p in lm) / len(lm)
+            u = (cu - ROI[0]) / (ROI[2] - ROI[0])
+            v = (cv - ROI[1]) / (ROI[3] - ROI[1])
+            hands.append((i, lm, u, v))
+        if self.last_centre is not None:
+            best = None
+            for i, lm, u, v in hands:
+                d = math.hypot(u - self.last_centre[0], v - self.last_centre[1])
+                if d <= self.radius and (best is None or d < best[0]):
+                    best = (d, i, lm, u, v)
+            if best is not None:
+                self.absent = 0
+                self.last_centre = (best[3], best[4])
+                return best[2], best[1]
+            self.absent += 1
+            if self.absent < self.absent_frames:
+                return None, None
+        lm, hi = pick_hand(result)
+        if lm is not None and hi is not None:
+            cu = sum(p[0] for p in lm) / len(lm)
+            cv = sum(p[1] for p in lm) / len(lm)
+            self.last_centre = ((cu - ROI[0]) / (ROI[2] - ROI[0]),
+                                (cv - ROI[1]) / (ROI[3] - ROI[1]))
+            self.absent = 0
+        else:
+            self.last_centre = None
+            self.absent = 0
+        return lm, hi
+
+
+def replay_sticky_hand(hand_centres, default_hand_i,
+                       radius=HAND_STICKY_RADIUS,
+                       absent_frames=HAND_STICKY_ABSENT_FRAMES):
+    """Replay the sticky rule from logged hand_centres and the default hand_i.
+
+    hand_centres: (N, 4) array [u0, v0, u1, v1], NaN for a missing hand.
+    default_hand_i: (N,) array of the default rule's choice (-1 if none).
+    Returns a list of chosen hand indices (-1 if none).
+    """
+    n = len(hand_centres)
+    out = []
+    last_centre = None
+    absent = 0
+    for k in range(n):
+        row = hand_centres[k]
+        hands = []
+        for i in range(2):
+            u, v = float(row[2 * i]), float(row[2 * i + 1])
+            if not (math.isnan(u) or math.isnan(v)):
+                hands.append((i, u, v))
+        chosen = -1
+        if last_centre is not None:
+            best = None
+            for i, u, v in hands:
+                d = math.hypot(u - last_centre[0], v - last_centre[1])
+                if d <= radius and (best is None or d < best[0]):
+                    best = (d, i, u, v)
+            if best is not None:
+                chosen = best[1]
+                last_centre = (best[2], best[3])
+                absent = 0
+            else:
+                absent += 1
+                if absent < absent_frames:
+                    chosen = -1
+                else:
+                    chosen = int(default_hand_i[k]) if default_hand_i is not None else -1
+                    if chosen >= 0:
+                        u, v = float(row[2 * chosen]), float(row[2 * chosen + 1])
+                        if not (math.isnan(u) or math.isnan(v)):
+                            last_centre = (u, v)
+                            absent = 0
+                        else:
+                            last_centre = None
+                            absent = 0
+                    else:
+                        last_centre = None
+                        absent = 0
+        else:
+            chosen = int(default_hand_i[k]) if default_hand_i is not None else -1
+            if chosen >= 0:
+                u, v = float(row[2 * chosen]), float(row[2 * chosen + 1])
+                if not (math.isnan(u) or math.isnan(v)):
+                    last_centre = (u, v)
+                    absent = 0
+                else:
+                    last_centre = None
+                    absent = 0
+            else:
+                last_centre = None
+                absent = 0
+        out.append(chosen)
+    return out
 
 
 class OneEuro:
@@ -995,9 +1122,10 @@ def live_log_path():
 
 def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None,
              log_events=False, should_run=None, max_frames=None, engine=None,
-             max_contacts=MAX_CONTACTS):
+             max_contacts=MAX_CONTACTS, sticky=HAND_STICKY):
     """The per-frame loop of the live tool. Returns the GestureEngine."""
     t0, last_ts, last_n, last_click = clock(), -1, 0, False
+    picker = StickyHandPicker() if sticky else None
     fps, last_t, rel0, frames = 0.0, t0, None, 0
     while (should_run() if should_run else True):
         if max_frames is not None and frames >= max_frames:
@@ -1019,7 +1147,7 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
         res = landmarker.detect_for_video(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
         n_hands = len(res.hand_landmarks)
-        lm, hi = pick_hand(res)
+        lm, hi = picker.pick(res) if picker is not None else pick_hand(res)
         hand_label, hand_score = "", float("nan")
         if hi is not None:
             try:
@@ -1365,7 +1493,12 @@ def main():
     ap.add_argument("--max-contacts", type=int, default=MAX_CONTACTS,
                     help=f"cap emitted contacts (1..{MAX_CONTACTS}, default {MAX_CONTACTS}); "
                          "2 keeps 3/4-finger gestures unreachable")
+    ap.add_argument("--sticky-hand", action="store_true",
+                    help="keep the previously chosen hand until it is absent for "
+                         "%d frames (HAND_STICKY, default OFF)" % HAND_STICKY_ABSENT_FRAMES)
     args = ap.parse_args()
+    global HAND_STICKY
+    HAND_STICKY = bool(args.sticky_hand)
     if not (1 <= args.max_contacts <= MAX_CONTACTS):
         ap.error(f"--max-contacts must be 1..{MAX_CONTACTS}")
     if args.guided and not args.dry_run:
@@ -1440,7 +1573,7 @@ def main():
                 fh.flush()
         run_loop(cap, landmarker, pad, preview=args.preview, log=log,
                  log_events=args.log_events, should_run=lambda: running,
-                 max_contacts=args.max_contacts)
+                 max_contacts=args.max_contacts, sticky=HAND_STICKY)
         clean = True
     finally:
         # Always release every resource, even when one close() raises.

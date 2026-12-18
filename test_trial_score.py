@@ -201,6 +201,125 @@ class TestCueScoring(unittest.TestCase):
         self.assertIn("(g) scripted cues", out.stdout)
         self.assertIn("workspace>>2", out.stdout)
 
+    def test_net_direction_scoring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_net.npz")
+            s = Synth()
+            dt = 1.0 / 30.0
+            t = 0.0
+            # 3-finger run: first 10 frames left, then 20 frames right.
+            for k in range(10):
+                t += dt
+                x = 1200.0 - 40.0 * k
+                s.add(t, 3, contacts=[(x, 400.0), (x, 600.0), (x, 800.0)],
+                      flags=(True, True, True, False))
+            for k in range(20):
+                t += dt
+                x = 840.0 + 40.0 * k
+                s.add(t, 3, contacts=[(x, 400.0), (x, 600.0), (x, 800.0)],
+                      flags=(True, True, True, False))
+            for _ in range(10):
+                t += dt
+                s.add(t, 0)
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            started = float(data["started"])
+            run = [r for r in res["runs"] if r["n_first"] == 3][0]
+            self.assertEqual(run["swipe"], "left")
+            self.assertEqual(run["net_dir"], "right")
+            cues = dict(script_version=2, started=started, cues=[
+                dict(cue_id=1, type="SWIPE3", text="SWIPE3 right",
+                     start=started + run["start"] - 0.1,
+                     end=started + run["end"] + 0.1,
+                     expect={"contacts": 3, "swipe": "right", "workspace_event": False},
+                     phases=[])])
+            sc = analyse_live.score_cues(data, res, cues)
+            row = sc["rows"][0]
+            self.assertTrue(row["success"])
+            self.assertTrue(row["swipe_net"])
+            # Original first-300 ms scoring stays available for version 1.
+            cues1 = dict(cues, script_version=1)
+            sc1 = analyse_live.score_cues(data, res, cues1)
+            self.assertFalse(sc1["rows"][0]["success"])
+            self.assertFalse(sc1["rows"][0]["swipe_net"])
+
+    def test_workspace_not_evaluable(self):
+        row = self.row(7)
+        self.assertFalse(row["workspace_evaluable"])
+        self.assertIn("ends at", row["workspace_note"])
+        self.assertTrue(row["success"])
+        # If the log covers the window and has no workspace event, it fails.
+        t = self.started + 6.2
+        ev = [(t, "activewindow>>kitty,title")]
+        sc = analyse_live.score_cues(self.data, self.res, self.cues, ev,
+                                     hypr_end=self.started + 9.0)
+        row2 = next(r for r in sc["rows"] if r["cue_id"] == 7)
+        self.assertTrue(row2["workspace_evaluable"])
+        self.assertFalse(row2["success"])
+
+    def test_cursor_stats_in_hold_still(self):
+        started = self.started
+        cursor = [(started + 0.05 * k, 100.0 + (k % 2), 200.0) for k in range(200)]
+        sc = analyse_live.score_cues(self.data, self.res, self.cues, self.events,
+                                     cursor=cursor, monitor=(1920, 1080))
+        row = next(r for r in sc["rows"] if r["cue_id"] == 8)
+        self.assertIsNotNone(row["cursor"])
+        self.assertGreater(row["cursor"]["n"], 5)
+        text = analyse_live.report_cues(self.data, self.res, sc, "cues.json",
+                                        self.hypr, cursor_path="cursor.csv",
+                                        monitor=(1920, 1080))
+        self.assertIn("cursor jitter", text)
+
+    def test_sweep_and_distractor(self):
+        started = self.started
+        cues = dict(self.cues)
+        cues["cues"] = list(self.cues["cues"]) + [
+            dict(cue_id=10, type="SWEEP", text="SWEEP", start=started + 0.0,
+                 end=started + 0.5, expect={"contacts": 1}, phases=[]),
+            dict(cue_id=11, type="DISTRACTOR", text="DISTRACTOR", start=started + 0.6,
+                 end=started + 1.1, expect={"contacts": 1}, phases=[]),
+        ]
+        cursor = [(started + 0.05 * k, 100.0 + 10.0 * k, 200.0) for k in range(12)]
+        sc = analyse_live.score_cues(self.data, self.res, cues, self.events,
+                                     cursor=cursor, monitor=(1920, 1080))
+        sweep = next(r for r in sc["rows"] if r["cue_id"] == 10)
+        dist = next(r for r in sc["rows"] if r["cue_id"] == 11)
+        self.assertIsNone(sweep["success"])
+        self.assertIsNotNone(sweep["cursor"])
+        self.assertIn("range_pct_w", sweep["cursor"])
+        self.assertIsNone(dist["success"])
+        self.assertIsNotNone(dist["contact_lifts"])
+        self.assertIsNotNone(dist["hand_switches"])
+        text = analyse_live.report_cues(self.data, self.res, sc, "cues.json",
+                                        self.hypr, cursor_path="cursor.csv",
+                                        monitor=(1920, 1080))
+        self.assertIn("cursor range:", text)
+        self.assertIn("distractor:", text)
+
+    def test_n3_metric_status(self):
+        self.assertTrue(self.sc["n3_metric_status"].startswith(
+            "not applicable (script expects"))
+        cues = dict(self.cues)
+        cues["cues"] = [c for c in self.cues["cues"] if c["type"] != "SWIPE3"]
+        sc = analyse_live.score_cues(self.data, self.res, cues, self.events)
+        self.assertEqual(sc["n3_metric_status"], "ok")
+        self.assertGreaterEqual(len(sc["whole_script_n3"]), 1)
+        self.assertIsNotNone(sc["whole_script_n3_per_min"])
+        text = analyse_live.report_cues(self.data, self.res, sc, "cues.json", self.hypr)
+        self.assertIn("unintended n>=3 touch-downs across the whole script", text)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_max2.npz")
+            s = Synth()
+            for k in range(10):
+                s.add(0.1 + 0.03 * k, 2, contacts=[(500.0, 400.0), (600.0, 400.0)])
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            sc2 = analyse_live.score_cues(data, res, cues, [])
+            self.assertEqual(sc2["n3_metric_status"], "not applicable (log max count 2)")
+            self.assertIsNone(sc2["whole_script_n3_per_min"])
+
 
 if __name__ == "__main__":
     unittest.main()

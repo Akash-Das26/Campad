@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""One-command launcher for the scripted live trials (A or B).
+"""One-command launcher for the scripted live trials (A, A2, B or B2).
 
     .venv/bin/python run_trial.py --script A
+    .venv/bin/python run_trial.py --script A2
     .venv/bin/python run_trial.py --script B
+    .venv/bin/python run_trial.py --script B2
 
-It starts hypr_events.py (unless --no-hypr), starts campad.py with --log and a
+It prints the active Hyprland gesture lines (and warns for A2 if lines 108-112
+are active; it never edits the config), starts hypr_events.py (unless --no-hypr),
+starts cursor_log.py (unless --no-cursor), starts campad.py with --log and a
 ready file, waits up to 25 s for the ready file (aborts cleanly if it never
-appears), runs trial_cues.py, stops campad first and then hypr_events, and
-checks that the live log, cue JSON and Hyprland log exist and are complete.
-It runs no analysis.
+appears), runs trial_cues.py, stops campad first, then cursor_log, then
+hypr_events, and checks that the live log, cue JSON, cursor CSV and Hyprland
+log exist and are complete. It runs no analysis.
 """
 import argparse
 import glob
@@ -25,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CAMPAD = os.path.join(HERE, "campad.py")
 HYPR = os.path.join(HERE, "hypr_events.py")
 CUES = os.path.join(HERE, "trial_cues.py")
+CURSOR = os.path.join(HERE, "cursor_log.py")
 
 READY_TIMEOUT_S = 25.0
 STOP_TIMEOUT_S = 15.0
@@ -57,7 +62,10 @@ def _new_files(folder, before):
             if os.path.basename(p) not in before]
     hypr = [p for p in glob.glob(os.path.join(folder, "hypr_*.log"))
             if os.path.basename(p) not in before]
-    return dict(live=_newest(live), cues=_newest(cues), hypr=_newest(hypr))
+    cursor = [p for p in glob.glob(os.path.join(folder, "cursor_*.csv"))
+              if os.path.basename(p) not in before]
+    return dict(live=_newest(live), cues=_newest(cues), hypr=_newest(hypr),
+                cursor=_newest(cursor))
 
 
 def _partial_live(folder, before):
@@ -110,7 +118,7 @@ def wait_ready(proc, ready_file, timeout=READY_TIMEOUT_S):
         time.sleep(POLL_S)
 
 
-def verify_files(folder, before, need_hypr=True):
+def verify_files(folder, before, need_hypr=True, need_cursor=True):
     """Check the new trial files and return (ok, report lines)."""
     found = _new_files(folder, before)
     lines = []
@@ -166,7 +174,66 @@ def verify_files(folder, before, need_hypr=True):
             lines.append("hypr log: MISSING")
         else:
             lines.append("hypr log: %s (%d bytes)" % (hypr, os.path.getsize(hypr)))
+    cursor = found.get("cursor")
+    if need_cursor:
+        if not cursor:
+            ok = False
+            lines.append("cursor log: MISSING")
+        else:
+            lines.append("cursor log: %s (%d bytes)" % (cursor, os.path.getsize(cursor)))
     return ok, lines
+
+
+def hypr_config_path():
+    env = os.environ.get("HYPRLAND_CONFIG")
+    if env:
+        return env
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        p = os.path.join(xdg, "hypr", "hyprland.conf")
+        if os.path.exists(p):
+            return p
+    return os.path.expanduser("~/.config/hypr/hyprland.conf")
+
+
+def gesture_lines(config_path=None):
+    """Active (non-comment) Hyprland config lines that mention 'gesture'."""
+    path = config_path or hypr_config_path()
+    out = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for n, line in enumerate(fh, 1):
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                if "gesture" in s.lower():
+                    out.append((n, s))
+    except OSError:
+        return None
+    return out
+
+
+def print_gesture_lines(script, config_path=None):
+    """Print active gesture lines; warn for A2 if lines 108-112 are active."""
+    path = config_path or hypr_config_path()
+    lines = gesture_lines(path)
+    if lines is None:
+        print("run_trial: Hyprland config not found (%s); gesture lines not checked"
+              % path, flush=True)
+        return []
+    if not lines:
+        print("run_trial: no active Hyprland gesture lines in %s" % path, flush=True)
+        return []
+    print("run_trial: active Hyprland gesture lines in %s:" % path, flush=True)
+    for n, s in lines:
+        print("  %d: %s" % (n, s), flush=True)
+    if script == "A2":
+        risky = [(n, s) for n, s in lines if 108 <= n <= 112]
+        if risky:
+            print("run_trial: WARNING: active gesture line(s) at 108-112 for A2; "
+                  "a stray 3-finger swipe can switch workspace under the cue "
+                  "terminal. The launcher does not edit the config.", flush=True)
+    return lines
 
 
 def _term_handler(*_):
@@ -174,22 +241,28 @@ def _term_handler(*_):
 
 
 def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
-              ready_timeout=READY_TIMEOUT_S):
+              ready_timeout=READY_TIMEOUT_S, sticky_hand=False, no_cursor=False,
+              hypr_config=None):
     folder = rec_dir()
     before = _snapshot(folder)
     ready_dir = tempfile.mkdtemp(prefix="campad_trial_")
     ready_file = os.path.join(ready_dir, "ready")
-    hypr = campad = cues = None
+    hypr = cursor = campad = cues = None
     interrupted = False
     abort_reason = None
     campad_crashed = False
     cues_rc = None
+    print_gesture_lines(script, hypr_config)
     try:
         if not no_hypr:
             hypr = subprocess.Popen([sys.executable, HYPR], start_new_session=True)
+        if not no_cursor:
+            cursor = subprocess.Popen([sys.executable, CURSOR], start_new_session=True)
         cmd = [sys.executable, CAMPAD]
         if script == "A":
             cmd += ["--max-contacts", "2"]
+        if sticky_hand:
+            cmd.append("--sticky-hand")
         cmd += ["--log", "--log-events", "--ready-file", ready_file]
         campad = subprocess.Popen(cmd, start_new_session=True)
         ok, why = wait_ready(campad, ready_file, ready_timeout)
@@ -201,7 +274,7 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
                   flush=True)
             ccmd = [sys.executable, CUES, "--script", script,
                     "--ready-file", ready_file]
-            if script == "B":
+            if script in ("B", "B2"):
                 if with_4finger:
                     ccmd.append("--with-4finger")
                 if with_vertical:
@@ -231,14 +304,17 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
         if cues is not None:
             cues_rc = cues.returncode
     finally:
-        # Always stop campad first, then hypr_events, and never leave children.
+        # Always stop campad first, then cursor_log, then hypr_events; never
+        # leave children.
         _stop(campad, signal.SIGINT, STOP_TIMEOUT_S)
+        _stop(cursor, signal.SIGINT, HYPR_STOP_TIMEOUT_S)
         _stop(hypr, signal.SIGINT, HYPR_STOP_TIMEOUT_S)
         if cues is not None and cues.poll() is None:
             _stop(cues, signal.SIGINT, 5.0)
         shutil.rmtree(ready_dir, ignore_errors=True)
     print("run_trial: checking saved files", flush=True)
-    ok, lines = verify_files(folder, before, need_hypr=not no_hypr)
+    ok, lines = verify_files(folder, before, need_hypr=not no_hypr,
+                             need_cursor=not no_cursor)
     for line in lines:
         print("  " + line, flush=True)
     if abort_reason is not None:
@@ -255,22 +331,31 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
 def main(argv=None):
     signal.signal(signal.SIGTERM, _term_handler)
     ap = argparse.ArgumentParser(description="One-command scripted trial launcher")
-    ap.add_argument("--script", choices=("A", "B"), default="A")
+    ap.add_argument("--script", choices=("A", "A2", "B", "B2"), default="A")
     ap.add_argument("--with-4finger", action="store_true",
-                    help="script B: add 4-finger swipe cues")
+                    help="script B/B2: add 4-finger swipe cues")
     ap.add_argument("--with-vertical", action="store_true",
-                    help="script B: add vertical 3-finger swipe cues")
+                    help="script B/B2: add vertical 3-finger swipe cues")
     ap.add_argument("--no-hypr", action="store_true",
                     help="do not start hypr_events.py")
+    ap.add_argument("--no-cursor", action="store_true",
+                    help="do not start cursor_log.py")
+    ap.add_argument("--sticky-hand", action="store_true",
+                    help="pass --sticky-hand to campad (HAND_STICKY, default OFF)")
+    ap.add_argument("--hypr-config", default=None,
+                    help="Hyprland config path for the gesture-line check "
+                         "(default: $HYPRLAND_CONFIG or ~/.config/hypr/hyprland.conf)")
     ap.add_argument("--ready-timeout", type=float, default=READY_TIMEOUT_S,
                     help="seconds to wait for campad's ready file (default %.0f)"
                          % READY_TIMEOUT_S)
     args = ap.parse_args(argv)
-    if args.script == "A" and (args.with_4finger or args.with_vertical):
-        ap.error("--with-4finger/--with-vertical are only for script B")
+    if args.script in ("A", "A2") and (args.with_4finger or args.with_vertical):
+        ap.error("--with-4finger/--with-vertical are only for script B/B2")
     return run_trial(args.script, with_4finger=args.with_4finger,
                      with_vertical=args.with_vertical, no_hypr=args.no_hypr,
-                     ready_timeout=args.ready_timeout)
+                     ready_timeout=args.ready_timeout,
+                     sticky_hand=args.sticky_hand, no_cursor=args.no_cursor,
+                     hypr_config=args.hypr_config)
 
 
 if __name__ == "__main__":

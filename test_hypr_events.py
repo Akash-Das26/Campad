@@ -64,7 +64,8 @@ class TestHyprEvents(unittest.TestCase):
             self.assertEqual(got, [b"<timeout: no client data>"])
             self.assertEqual(n, 2)
             with open(out, encoding="utf-8") as fh:
-                lines = [ln.rstrip("\n") for ln in fh if ln.strip()]
+                lines = [ln.rstrip("\n") for ln in fh
+                         if ln.strip() and not ln.startswith("#")]
             self.assertEqual(len(lines), 2)
             self.assertTrue(lines[0].endswith(" workspace>>2"), lines)
             self.assertTrue(lines[1].endswith(" changefloatingmode>>1,1"), lines)
@@ -136,7 +137,8 @@ class TestHyprEvents(unittest.TestCase):
             th.join(timeout=2.0)
             self.assertEqual(n, len(lines))
             with open(out, encoding="utf-8") as fh:
-                got = [ln.rstrip("\n").split(" ", 1)[1] for ln in fh if ln.strip()]
+                got = [ln.rstrip("\n").split(" ", 1)[1] for ln in fh
+                       if ln.strip() and not ln.startswith("#")]
             return got
 
     def test_titles_are_redacted_by_default_and_keep_titles_opts_out(self):

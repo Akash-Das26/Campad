@@ -105,6 +105,33 @@ def script_a():
     return out
 
 
+def script_a2():
+    """Script A plus SWEEP (x2) and DISTRACTOR (x2), before the final OUT."""
+    cues = script_a()
+    cues.pop()                                      # remove the final OUT
+    n = len(cues)
+
+    def add(ctype, text, duration, expect=None, phases=None):
+        nonlocal n
+        n += 1
+        cues.append(cue(n, ctype, text, duration, expect, phases))
+    for _ in range(2):
+        add("SWEEP",
+            "SWEEP: slowly from the left edge of the box to the right edge, then top to bottom",
+            10, {"contacts": 1},
+            [("SWEEP LEFT EDGE TO RIGHT EDGE (slow)", 5),
+             ("SWEEP TOP EDGE TO BOTTOM EDGE (slow)", 5)])
+    for _ in range(2):
+        add("DISTRACTOR",
+            "DISTRACTOR: other hand enters the box for 3 s while working hand holds the pointer still, then leaves",
+            6, {"contacts": 1},
+            [("HOLD STILL (working hand)", 1.5),
+             ("OTHER HAND ENTERS - HOLD 3 s", 3),
+             ("OTHER HAND LEAVES", 1.5)])
+    add("OUT", "OUT: hand down and out of view", 6)
+    return cues
+
+
 def script_b(with_4finger=False, with_vertical=False):
     out = []
     n = [0]
@@ -139,6 +166,11 @@ def script_b(with_4finger=False, with_vertical=False):
         {"contacts": 3, "jitter": True})
     add("OUT", "RESTING OUT: hand down, out of view", 10)
     return out
+
+
+def script_b2(with_4finger=False, with_vertical=False):
+    """Script B2 keeps the script B cues; scoring uses the Trial v2 rules."""
+    return script_b(with_4finger, with_vertical)
 
 
 def banner(text, width=72):
@@ -179,7 +211,7 @@ def write_json(path, obj):
 
 
 def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
-             notify=None, printer=print):
+             notify=None, printer=print, script_version=1):
     """Play a cue plan. Clock and sleep can be fakes for tests.
 
     The cue JSON is written at start, after every cue, and in the finally block
@@ -193,8 +225,8 @@ def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
     partial = True
 
     def snapshot():
-        return dict(script_version=1, started=started, finished=float(clock()),
-                    partial=partial, cues=recorded)
+        return dict(script_version=int(script_version), started=started,
+                    finished=float(clock()), partial=partial, cues=recorded)
     try:
         write_json(out_path, snapshot())
         for c in cues:
@@ -231,7 +263,7 @@ def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Scripted live-trial cue tool")
-    ap.add_argument("--script", choices=("A", "B"), default="A")
+    ap.add_argument("--script", choices=("A", "A2", "B", "B2"), default="A")
     ap.add_argument("--with-4finger", action="store_true",
                     help="script B: add 4-finger left/right swipe cues")
     ap.add_argument("--with-vertical", action="store_true",
@@ -250,10 +282,17 @@ def main(argv=None):
         if why:
             print("trial_cues: refused to start: " + why, file=sys.stderr)
             return 3
+    if args.script == "A2" and (args.with_4finger or args.with_vertical):
+        ap.error("--with-4finger/--with-vertical are only for script B/B2")
     if args.script == "A":
         cues = script_a()
-    else:
+    elif args.script == "A2":
+        cues = script_a2()
+    elif args.script == "B":
         cues = script_b(args.with_4finger, args.with_vertical)
+    else:
+        cues = script_b2(args.with_4finger, args.with_vertical)
+    version = 2 if args.script in ("A2", "B2") else 1
     total = sum(c["duration"] for c in cues)
     print("script %s: %d cues, %.1f s total" % (args.script, len(cues), total))
     notify = make_notifier(not args.no_notify and not args.fake_clock)
@@ -267,11 +306,11 @@ def main(argv=None):
             state["t"] += float(dt)
         data, path = run_plan(cues, out_path=args.out, clock=fake_clock,
                               sleep=fake_sleep, notify=lambda _t: False,
-                              printer=lambda _t: None)
+                              printer=lambda _t: None, script_version=version)
         print("fake-clock run saved: %s (%d cues)" % (path, len(data["cues"])))
         return 0
     try:
-        run_plan(cues, out_path=args.out, notify=notify)
+        run_plan(cues, out_path=args.out, notify=notify, script_version=version)
     except KeyboardInterrupt:
         print("\nstopped by user; partial cue file saved")
         return 130

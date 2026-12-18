@@ -79,6 +79,52 @@ class ScriptedFourEngine:
             "flags": [True, True, True, True], "angles": [5.0] * 4, "pinch": 0.5}
 
 
+def _hand_at(u, v):
+    cx = campad.ROI[0] + u * (campad.ROI[2] - campad.ROI[0])
+    cy = campad.ROI[1] + v * (campad.ROI[3] - campad.ROI[1])
+    return [types.SimpleNamespace(x=cx, y=cy) for _ in range(21)]
+
+
+def _result(hands):
+    return types.SimpleNamespace(
+        hand_landmarks=[_hand_at(u, v) for u, v, _ in hands],
+        handedness=[[types.SimpleNamespace(score=s)] for _, _, s in hands])
+
+
+class TwoHandLandmarker:
+    """Frame 0: hand 0 only. Later frames: hand 0 and a higher-scoring hand 1."""
+
+    def __init__(self):
+        self.k = 0
+
+    def detect_for_video(self, img, ts):
+        k = self.k
+        self.k += 1
+        if k == 0:
+            hands = [_hand_at(0.0, 0.0)]
+            scores = [0.5]
+        else:
+            hands = [_hand_at(0.0, 0.0), _hand_at(0.6, 0.0)]
+            scores = [0.5, 0.99]
+        return types.SimpleNamespace(
+            hand_landmarks=hands,
+            hand_world_landmarks=[[types.SimpleNamespace(x=0.0, y=0.0, z=0.0)] * 21
+                                  for _ in hands],
+            handedness=[[types.SimpleNamespace(category_name="Right", score=s)]
+                        for s in scores])
+
+
+class RecordEngine:
+    palm_ratio = 1.5
+
+    def __init__(self):
+        self.xs = []
+
+    def update(self, lm, t):
+        self.xs.append(None if lm is None else lm[0][0])
+        return [], False, {"flags": [False] * 4, "angles": [90.0] * 4, "pinch": 0.1}
+
+
 class TestLiveLog(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -295,6 +341,115 @@ class TestLiveLog(unittest.TestCase):
         open(os.path.join(self.tmp.name, os.path.basename(p1)), "w").close()
         p2 = campad.live_log_path()
         self.assertNotEqual(p1, p2)
+
+    def test_sticky_picker_keeps_chosen_hand_when_other_enters(self):
+        picker = campad.StickyHandPicker()
+        lm, hi = picker.pick(_result([(0.0, 0.0, 0.9)]))
+        self.assertEqual(hi, 0)
+        res = _result([(0.0, 0.0, 0.5), (0.6, 0.0, 0.99)])
+        self.assertEqual(campad.pick_hand(res)[1], 1)
+        lm, hi = picker.pick(res)
+        self.assertEqual(hi, 0)
+        self.assertEqual(picker.absent, 0)
+
+    def test_sticky_picker_lost_hand_short_gap_keeps_hand(self):
+        picker = campad.StickyHandPicker()
+        picker.pick(_result([(0.0, 0.0, 0.9)]))
+        for _ in range(5):
+            lm, hi = picker.pick(_result([]))
+            self.assertIsNone(lm)
+            self.assertIsNone(hi)
+        lm, hi = picker.pick(_result([(0.05, 0.0, 0.9)]))
+        self.assertEqual(hi, 0)
+        self.assertEqual(picker.absent, 0)
+
+    def test_sticky_picker_switches_after_ten_absent_frames(self):
+        picker = campad.StickyHandPicker()
+        picker.pick(_result([(0.0, 0.0, 0.9)]))
+        for k in range(9):
+            lm, hi = picker.pick(_result([(0.6, 0.0, 0.99)]))
+            self.assertIsNone(lm, "frame %d should still wait" % k)
+            self.assertIsNone(hi)
+        lm, hi = picker.pick(_result([(0.6, 0.0, 0.99)]))
+        self.assertEqual(hi, 0)              # new result has one hand, index 0
+        self.assertIsNotNone(lm)
+        self.assertAlmostEqual(lm[0][0], _hand_at(0.6, 0.0)[0].x)
+
+    def test_sticky_picker_clears_after_ten_absent_frames_no_hand(self):
+        picker = campad.StickyHandPicker()
+        picker.pick(_result([(0.0, 0.0, 0.9)]))
+        for _ in range(10):
+            lm, hi = picker.pick(_result([]))
+            self.assertIsNone(lm)
+            self.assertIsNone(hi)
+        self.assertIsNone(picker.last_centre)
+        lm, hi = picker.pick(_result([(0.6, 0.0, 0.9)]))
+        self.assertEqual(hi, 0)
+
+    def test_sticky_picker_radius_boundary(self):
+        picker = campad.StickyHandPicker()
+        picker.pick(_result([(0.0, 0.0, 0.9)]))
+        lm, hi = picker.pick(_result([(0.24, 0.0, 0.5), (0.7, 0.0, 0.99)]))
+        self.assertEqual(hi, 0)
+        picker2 = campad.StickyHandPicker()
+        picker2.pick(_result([(0.0, 0.0, 0.9)]))
+        lm, hi = picker2.pick(_result([(0.26, 0.0, 0.5)]))
+        self.assertIsNone(lm)
+        self.assertIsNone(hi)
+
+    def test_replay_sticky_hand(self):
+        nan = float("nan")
+        centres = np.array([
+            [0.0, 0.0, nan, nan],
+            [0.0, 0.0, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+            [nan, nan, 0.6, 0.0],
+        ])
+        default = np.array([0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])
+        out = campad.replay_sticky_hand(centres, default)
+        self.assertEqual(out[:2], [0, 0])
+        self.assertEqual(out[2:11], [-1] * 9)
+        self.assertEqual(out[11], 1)
+        centres2 = np.array([
+            [0.0, 0.0, nan, nan],
+            [nan, nan, nan, nan],
+            [nan, nan, nan, nan],
+            [nan, nan, nan, nan],
+            [nan, nan, nan, nan],
+            [nan, nan, nan, nan],
+            [0.05, 0.0, nan, nan],
+        ])
+        default2 = np.array([0, -1, -1, -1, -1, -1, 0])
+        self.assertEqual(campad.replay_sticky_hand(centres2, default2),
+                         [0, -1, -1, -1, -1, -1, 0])
+
+    def test_run_loop_sticky_hand_keeps_first_hand(self):
+        for sticky in (False, True):
+            path = os.path.join(self.tmp.name, "live_sticky_%s.npz" % sticky)
+            log = campad.LiveLogger(path)
+            eng = RecordEngine()
+            campad.run_loop(FakeCap(), TwoHandLandmarker(), FakePad(),
+                            clock=_tick_clock(), log=log, max_frames=3,
+                            engine=eng, sticky=sticky)
+            ok, info = log.close(ok=True)
+            self.assertTrue(ok, info)
+            x0 = _hand_at(0.0, 0.0)[0].x
+            x1 = _hand_at(0.6, 0.0)[0].x
+            self.assertEqual(eng.xs[0], x0)
+            if sticky:
+                self.assertEqual(eng.xs[1], x0)
+                self.assertEqual(eng.xs[2], x0)
+            else:
+                self.assertEqual(eng.xs[1], x1)
+                self.assertEqual(eng.xs[2], x1)
 
 
 if __name__ == "__main__":
