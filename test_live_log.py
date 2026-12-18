@@ -151,8 +151,8 @@ class TestLiveLog(unittest.TestCase):
         with np.load(path, allow_pickle=False) as d:
             for k in ("ts", "lm", "lmw", "det", "flags", "angles", "pinch", "palm",
                       "count", "click", "contacts", "n_hands", "hand_i",
-                      "hand_label", "hand_score", "hand_centres", "started",
-                      "partial", "constants"):
+                      "hand_label", "hand_score", "hand_centres", "raw_lm",
+                      "raw_accepted", "started", "partial", "constants"):
                 self.assertIn(k, d.files)
             self.assertEqual(len(d["ts"]), 12)
             self.assertFalse(bool(d["partial"]))
@@ -182,6 +182,10 @@ class TestLiveLog(unittest.TestCase):
             self.assertAlmostEqual(float(d["hand_centres"][0, 1]), 0.5, places=5)
             self.assertTrue(np.isnan(d["hand_centres"][0, 2]))
             self.assertTrue(np.isnan(d["hand_centres"][0, 3]))
+            self.assertEqual(tuple(d["raw_lm"].shape), (12, 21, 2))
+            self.assertEqual(d["raw_lm"].dtype, np.dtype("float16"))
+            self.assertAlmostEqual(float(d["raw_lm"][0, 0, 0]), 0.5, places=3)
+            self.assertTrue(bool(d["raw_accepted"].all()))
             import json
             cst = json.loads(str(d["constants"]))
             self.assertEqual(cst["ANGLE_OFF"], campad.ANGLE_OFF)
@@ -215,6 +219,37 @@ class TestLiveLog(unittest.TestCase):
             self.assertTrue(all(str(x) == "" for x in d["hand_label"]))
             self.assertTrue(np.all(np.isnan(d["hand_score"])))
             self.assertTrue(np.all(np.isnan(d["hand_centres"])))
+            self.assertTrue(np.all(np.isnan(d["raw_lm"])))
+            self.assertFalse(bool(d["raw_accepted"].any()))
+
+    def test_raw_hand_fields_roundtrip_and_float16(self):
+        path = os.path.join(self.tmp.name, "live_raw.npz")
+        raw = [(0.1234 + 0.01 * i, 0.5678 - 0.01 * i) for i in range(21)]
+        log = campad.LiveLogger(path)
+        log.add(0.0, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [],
+                raw_lm=raw, raw_accepted=False)
+        log.add(1.0, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [],
+                raw_lm=raw, raw_accepted=True)
+        log.add(2.0, None, None, [False] * 4, [0.0] * 4, 0.1, 1.0, 0, False, [])
+        ok, info = log.close(ok=True)
+        self.assertTrue(ok, info)
+        with np.load(path, allow_pickle=False) as d:
+            self.assertEqual(d["raw_lm"].dtype, np.dtype("float16"))
+            self.assertAlmostEqual(float(d["raw_lm"][0, 0, 0]), 0.1234, places=3)
+            self.assertAlmostEqual(float(d["raw_lm"][0, 20, 1]), 0.3678, places=3)
+            self.assertEqual(d["raw_accepted"].tolist(), [False, True, False])
+            self.assertTrue(np.isnan(d["raw_lm"][2]).all())
+
+    def test_best_raw_hand_ignores_roi_and_uses_score(self):
+        res = _result([(-0.5, 0.0, 0.99), (0.0, 0.0, 0.5)])
+        raw, idx = campad.best_raw_hand(res)
+        self.assertEqual(idx, 0)
+        out_x = _hand_at(-0.5, 0.0)[0].x
+        self.assertAlmostEqual(raw[0][0], out_x)
+        # The normal picker rejects hand 0 outside the ROI and picks hand 1.
+        picked, pidx = campad.pick_hand(res)
+        self.assertEqual(pidx, 1)
+        self.assertIsNotNone(picked)
 
     def test_hand_identity_roundtrip(self):
         path = os.path.join(self.tmp.name, "live_identity.npz")

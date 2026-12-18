@@ -407,6 +407,35 @@ def pick_hand(result):
     return best, best_i
 
 
+def best_raw_hand(result):
+    """(best detected hand as [(x, y)], index) by score, without the ROI check.
+
+    This is the candidate hand before pick_hand() applies the ROI. It is only used
+    for logging, so rejected frames keep the landmarks needed to replay them.
+    """
+    best, best_i, best_score = None, None, -1.0
+    try:
+        hands = list(result.hand_landmarks)
+    except (AttributeError, TypeError):
+        return None, None
+    handed = getattr(result, "handedness", None)
+    for i, landmarks in enumerate(hands):
+        try:
+            lm = [(float(p.x), float(p.y)) for p in landmarks]
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if not lm:
+            continue
+        score = 1.0
+        try:
+            score = float(handed[i][0].score)
+        except (IndexError, AttributeError, TypeError, ValueError):
+            pass
+        if score > best_score:
+            best, best_i, best_score = lm, i, score
+    return best, best_i
+
+
 class StickyHandPicker:
     """Keep the previously chosen hand until it is absent for N frames."""
 
@@ -961,13 +990,15 @@ class LiveLogger:
     _SHAPES = {"ts": (), "lm": (21, 2), "lmw": (21, 3), "det": (), "flags": (4,),
                "angles": (4,), "pinch": (), "palm": (), "count": (), "click": (),
                "contacts": (MAX_CONTACTS, 2), "n_hands": (), "hand_i": (),
-               "hand_label": (), "hand_score": (), "hand_centres": (4,)}
+               "hand_label": (), "hand_score": (), "hand_centres": (4,),
+               "raw_lm": (21, 2), "raw_accepted": ()}
     _DTYPES = {"ts": "float64", "lm": "float32", "lmw": "float32", "det": "bool",
                "flags": "bool", "angles": "float32", "pinch": "float32",
                "palm": "float32", "count": "int16", "click": "bool",
                "contacts": "float32", "n_hands": "int8", "hand_i": "int8",
                "hand_label": "U8", "hand_score": "float32",
-               "hand_centres": "float32"}
+               "hand_centres": "float32", "raw_lm": "float16",
+               "raw_accepted": "bool"}
 
     def _grow(self, need):
         np = self._np
@@ -986,7 +1017,7 @@ class LiveLogger:
 
     def add(self, t, lm, lmw, flags, angles, pinch, palm, count, click, contacts,
             n_hands=0, hand_i=-1, hand_label="", hand_score=float("nan"),
-            hand_centres=None):
+            hand_centres=None, raw_lm=None, raw_accepted=False):
         np = self._np
         if self.t_start is None:
             self.t_start = t
@@ -1031,6 +1062,14 @@ class LiveLogger:
             vals = [float(x) for x in list(hand_centres)[:4]]
             vals += [float("nan")] * (4 - len(vals))
             b["hand_centres"][i] = vals
+        raw = np.full((21, 2), np.nan, dtype=np.float16)
+        if raw_lm is not None:
+            arr = np.asarray(raw_lm, dtype=np.float16)
+            if arr.ndim == 2 and arr.shape[1] >= 2:
+                m = min(arr.shape[0], 21)
+                raw[:m] = arr[:m, :2]
+        b["raw_lm"][i] = raw
+        b["raw_accepted"][i] = bool(raw_accepted)
 
     def arrays(self, n=None, bufs=None):
         n = self.n if n is None else n
@@ -1147,7 +1186,9 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
         res = landmarker.detect_for_video(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
         n_hands = len(res.hand_landmarks)
+        raw_lm, raw_i = best_raw_hand(res)
         lm, hi = picker.pick(res) if picker is not None else pick_hand(res)
+        raw_accepted = bool(hi is not None and raw_i == hi)
         hand_label, hand_score = "", float("nan")
         if hi is not None:
             try:
@@ -1177,7 +1218,8 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
                     info["pinch"], engine.palm_ratio, len(contacts), click, contacts,
                     n_hands=n_hands, hand_i=(-1 if hi is None else hi),
                     hand_label=hand_label, hand_score=hand_score,
-                    hand_centres=hand_centres_uv(res))
+                    hand_centres=hand_centres_uv(res),
+                    raw_lm=raw_lm, raw_accepted=raw_accepted)
             log.maybe_flush()
 
         if log_events:

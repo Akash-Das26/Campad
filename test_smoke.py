@@ -85,6 +85,21 @@ class TwoHandLandmarker:
         self.closed = True
 
 
+class RejectedHandLandmarker:
+    """One detected hand well outside the ROI, at the bottom of the image."""
+
+    def detect_for_video(self, img, ts):
+        lm = [types.SimpleNamespace(x=0.50 + 0.002 * i, y=0.96 + 0.001 * i)
+              for i in range(21)]
+        lmw = [types.SimpleNamespace(x=0.0, y=0.0, z=0.02 * i) for i in range(21)]
+        hd = types.SimpleNamespace(category_name="Right", score=0.95)
+        return types.SimpleNamespace(hand_landmarks=[lm], hand_world_landmarks=[lmw],
+                                     handedness=[[hd]])
+
+    def close(self):
+        self.closed = True
+
+
 class FakePad:
     closed = False
 
@@ -152,8 +167,10 @@ class TestMainSmoke(unittest.TestCase):
         self.assertIn("ts", data)
         self.assertGreater(len(data["ts"]), 0)
         self.assertIn("constants", data)
-        for k in ("n_hands", "hand_i", "hand_label", "hand_score", "hand_centres"):
+        for k in ("n_hands", "hand_i", "hand_label", "hand_score", "hand_centres",
+                  "raw_lm", "raw_accepted"):
             self.assertIn(k, data.files)
+        self.assertEqual(data["raw_lm"].dtype, np.dtype("float16"))
         if expect_hand:
             self.assertTrue((data["n_hands"] == 1).all())
             self.assertTrue((data["hand_i"] == 0).all())
@@ -161,11 +178,15 @@ class TestMainSmoke(unittest.TestCase):
             self.assertTrue(np.allclose(data["hand_score"], 0.95, atol=1e-5))
             self.assertTrue(np.isfinite(data["hand_centres"][:, :2]).all())
             self.assertTrue(np.isnan(data["hand_centres"][:, 2:]).all())
+            self.assertTrue(np.isfinite(data["raw_lm"]).all())
+            self.assertTrue(bool(data["raw_accepted"].all()))
         elif landmarker is None:
             self.assertTrue((data["n_hands"] == 0).all())
             self.assertTrue((data["hand_i"] == -1).all())
             self.assertTrue(all(str(x) == "" for x in data["hand_label"]))
             self.assertTrue(np.isnan(data["hand_centres"]).all())
+            self.assertTrue(np.isnan(data["raw_lm"]).all())
+            self.assertFalse(bool(data["raw_accepted"].any()))
         return path
 
     def test_normal_end(self):
@@ -186,6 +207,22 @@ class TestMainSmoke(unittest.TestCase):
             self.assertAlmostEqual(float(c[1]), (0.4 - 0.15) / 0.7, places=5)
             self.assertAlmostEqual(float(c[2]), (0.7 - 0.15) / 0.7, places=5)
             self.assertAlmostEqual(float(c[3]), (0.6 - 0.15) / 0.7, places=5)
+            self.assertTrue(bool(data["raw_accepted"].all()))
+            self.assertAlmostEqual(float(data["raw_lm"][0, 0, 0]), 0.3, places=3)
+            self.assertAlmostEqual(float(data["raw_lm"][0, 0, 1]), 0.4, places=3)
+
+    def test_rejected_hand_keeps_raw_landmarks_through_main(self):
+        path = self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True,
+                         landmarker=RejectedHandLandmarker())
+        with np.load(path, allow_pickle=False) as data:
+            self.assertTrue((data["n_hands"] == 1).all())
+            self.assertTrue((data["hand_i"] == -1).all())
+            self.assertFalse(bool(data["det"].any()))
+            self.assertTrue(np.isnan(data["lm"]).all())
+            self.assertTrue(np.isfinite(data["raw_lm"]).all())
+            self.assertAlmostEqual(float(data["raw_lm"][0, 0, 0]), 0.50, places=3)
+            self.assertAlmostEqual(float(data["raw_lm"][0, 0, 1]), 0.96, places=3)
+            self.assertFalse(bool(data["raw_accepted"].any()))
 
     def test_sigterm(self):
         self._run(["--dry-run", "--log"],
