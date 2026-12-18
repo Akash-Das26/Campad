@@ -671,6 +671,104 @@ microseconds/frame median (+0.67), `run_loop` 0.209 -> 0.218 ms/frame median
 bytes/frame uncompressed). `HAND_STICKY` (default OFF) now implements the
 pre-registered selection rule; see the Trial v2 protocol.
 
+### Steps 1-4 - ROI, logging, double-click, swipe/scroll (post-hoc, in-sample, 2026-12-18)
+
+All results in this subsection are post-hoc and in-sample on the five
+2026-12-18 runs unless noted. No picker, ROI, selection or threshold behaviour
+was changed; `PINCH_ON` stays 0.24.
+
+**Step 1 - ROI rejection vs hand identity (post-hoc).**
+
+- Rejected frames (`n_hands > 0, hand_i = -1`): 1257 690, 1453 122, 1732 652,
+  1919 13, 2107 70. Rejected frames keep `hand_centres` and a blank
+  `hand_label`, but no `lm` landmarks. Most are at the bottom edge; median
+  outside distance is 0.068-0.092 ROI units. Only the centre can be replayed;
+  the landmarks cannot.
+- `StickyHandPicker.pick()` skips `in_roi` for a tracked hand within the sticky
+  radius. The A2 default-vs-sticky comparison therefore changes both ROI
+  handling and hand identity at once.
+- DISTRACTOR cues 27-28: in 1732 default the chosen hand switches from working
+  Left (real right) to open other Right (real left) in cues 27-28. In 1919
+  sticky stays on working Left at about (0.76, 0.65) for 11.94 s; the other
+  hand enters only during the two 3 s distractor phases. The n=4 run is the
+  working hand, not the distractor. The sticky pilot's lower disturbance is
+  confounded by wrong pose and ROI handling; "locked onto the open distractor"
+  is not supported.
+- Working-hand centre outside ROI during POINTER, CLICK, DRAG, HOLD STILL:
+  35.8%, 52.2%, 31.8%, 40.0%. Within 0.05 of an edge: 22.2%, 9.0%, 18.8%,
+  19.3%. Within 0.10: 54.8%, 14.2%, 40.3%, 33.2%. In 1257 HOLD STILL cues 5
+  and 6, 321/321 frames are rejected and outside the bottom edge with 0
+  contact frames, so both cues are not evaluable. User notes remain blank.
+
+**Step 2 - raw-hand logging (post-hoc).** Per-frame `raw_lm` (21x2 float16
+image coordinates, best raw hand by handedness score without ROI) and
+`raw_accepted` are now logged; `best_raw_hand()` finds that hand. Old logs load
+unchanged. Synthetic 5000-frame benchmark: 0.199 -> 0.220 ms/frame and 148.5 ->
+199.3 bytes/frame; added logging cost 9.45 us/frame. No selection or ROI logic
+changed. `test_smoke.py` covers real `main()` with a rejected hand.
+
+**Step 3 - double-click (post-hoc; labels saved first).** 0/6 pass in the three
+A2 runs. Criteria file `labels_double_click_prereg.md` mtime 17:24:15.813;
+labels file `labels_double_click_20261218_172555.csv` mtime 17:25:55.056;
+first trace `double_click_trace_20261218_172639.csv` mtime 17:26:39.746
+(44.69 s after labels). No cue had 2 presses, so there is no click-to-click
+interval.
+
+- 1257 cue 14: press local frame 20 / k2820 / t0.669 s; release frame 61 /
+  t2.037 s; pinch stayed >OFF for frames 61-90 (30 frames); no second pinch
+  (rhythm). Frame 18 blocked the first pinch start by `idx_ratio 0.833 <= 0.85`.
+- 1257 cue 15: press frame 12 / t0.424 s; release frame 52 / t1.756 s; pinch
+  stayed >OFF 25 frames, then ratio stayed 0.24-0.35 and never went <ON;
+  count -> 0 at frame 77 (rhythm/pose).
+- 1732 cue 14: press frame 42 / t1.430 s; accepted 0-65, rejected 66-68,
+  accepted 69-70, rejected 71-89; `LOST_FRAMES` ended the click at frame 78
+  (ROI loss).
+- 1732 cue 15: press frame 69 / t2.314 s, held to window end; rejected 85-90
+  (late rhythm and loss hold).
+- 1919 cue 14: press frame 13 / t0.467 s; no hand (`n_hands=0`) frames 37-89;
+  click ended at frame 44 via `LOST_FRAMES` (detection loss).
+- 1919 cue 15: no hand in all 91 frames; no press (detection loss).
+
+Cause: 3 rhythm/pose, 3 detection/ROI loss; no engine limit blocked a valid
+second pinch.
+
+**Step 4 - swipe/scroll protocol and workspace logging (post-hoc, except 4c).**
+
+- Exact SWIPE3 cue text: `SWIPE3 LEFT: 3 fingers up, swipe left` and
+  `SWIPE3 RIGHT: 3 fingers up, swipe right`. Exact SCROLL cue text:
+  `SCROLL: 2 fingers UP` and `SCROLL: 2 fingers DOWN`. No cue asked for a FIST
+  before lowering. Since fist means lift in the hand language, this is a
+  protocol flaw of mine. In 2107 the swipe-start direction matched the cue for
+  at least one run in 5/6 cues (4/6 on the first run), while the net run
+  direction matched 0/6; cue 13 had 25 lowering frames with count >= 3.
+- Workspace switches (post-hoc view; locked criteria unchanged; run end = last
+  frame with count >= 3):
+
+| Run | Switch log s | Event | Preceding run start | Since start | Run end | Since end | Net dir |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 2107 | 60.744 | workspacev2>>6,6 | 58.876 | 1.868 s | 60.477 | 0.267 s | left |
+| 2107 | 64.589 | workspacev2>>4,4 | 61.544 | 3.045 s | 64.312 | 0.277 s | down |
+| 1453 | 52.906 | workspacev2>>3,3 | 51.169 | 1.738 s | 52.636 | 0.270 s | right |
+| 1453 | 57.409 | workspacev2>>2,2 | 55.040 | 2.370 s | 57.140 | 0.270 s | right |
+| 1453 | 62.955 | workspacev2>>3,3 | 61.208 | 1.748 s | 62.576 | 0.380 s | left |
+| 1453 | 64.925 | workspacev2>>4,4 | 63.411 | 1.515 s | 64.648 | 0.277 s | left |
+
+  The 2107 cue 13 switch came 8.7 ms after run 14 touch-down (64.580 s), but
+  run 14 ended at 66.379 s. It was produced by run 13's end (64.312 s, 0.277 s
+  before) with net direction down.
+- 4c code: `hypr_events.py` writes `# start_workspace <id>` at start using a
+  read-only `hyprctl activeworkspace -j` query, tracks the previous workspace
+  id, and `analyse_live.py` reports workspace events as `from -> to` using
+  that header. Tests use a fake socket and fake `hyprctl`; the fake records
+  only `activeworkspace -j`. No dispatch or set command exists.
+- Trial v3 draft (NOT FINAL, not in `trial_criteria.md`): saved at
+  `~/.local/share/campad/recordings/trial_v3_amendment_DRAFT_NOT_FINAL.md`.
+  Proposed: every SWIPE and SCROLL cue ends `close your hand into a FIST, then
+  lower it`; clean SWEEP cue `SWEEP: index finger only, whole box, slowly,
+  fist between sweeps`; workspace sub-criterion measured in
+  `[run_end, run_end + 2.0 s]` with run end = last frame count >= n_first. It
+  becomes final only when the user says so.
+
 ### Step 5 - sweep gain retraction (post-hoc, in-sample, 2026-12-18)
 
 **Retraction.** The earlier "4-30x" sweep-gain claim is retracted. It mixed
@@ -726,6 +824,23 @@ screen height (median), not the whole 1920 x 1200 screen. Reaching across the
 width needs about 2.3-2.8 full sweeps, and across the height about 1.9-2.3 full
 sweeps. These are in-sample, slow-motion estimates; fast swipes where libinput
 acceleration may differ were not measured.
+
+### Step 6 - defect priorities (post-hoc, in-sample, 2026-12-18)
+
+Ranked by combined daily harm, frequency and evidence strength in the five
+2026-12-18 runs (in-sample, post-hoc) plus the earlier labelled traces where
+noted. Scores: H/M/L. n is tiny; the "What data would settle it" column says
+what would change the rank.
+
+| Rank | Defect | Frequency | Harm | Evidence | What data would settle it |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | ROI rejection | H: 1,547 rejected frames / 5 runs (690/122/652/13/70); 32-52% of working centres outside ROI | H: empty HOLD STILL cues, lost clicks/drags | H: centre stats + double-click traces + 1257 empty cues | Next run with `raw_lm`/`raw_accepted`; replay ROI margin and centre-guided placement; correlate per-frame rejection with missed contact |
+| 2 | Pointer reach / gain | H: affects all n=1 motion; 35 clean stretches | H: full 80x60 mm sweep covers 36-44% W, 43-53% H | H slow / M fast: 35 slow stretches; max 15.4 mm/s net | Controlled straight sweeps at 5-100+ mm/s across the full pad and each axis; measure px/mm and the libinput acceleration profile, then full-screen reach |
+| 3 | Stray presses | M: 5 in five runs (0/1/2/2/0); 13 (10 stray + 3 extra) in 2 older sessions | H: unintended clicks at the cursor, any duration | H: labelled press traces; no candidate rule passed | More labelled intended vs stray presses (real pinch, brush, curl); test R1/R2/R5 on out-of-sample logs; false-positive vs latency curve |
+| 4 | Double-click | M: 0/6 pass in 3 A2 runs; single press in all 6 | H: common action fails | M-H: full per-frame traces; 3 rhythm/pose, 3 loss; n=6 | More double-click cues with hand kept in ROI and `raw_lm`; compare click-to-click interval with debounce; fixed rhythm/lowering protocol |
+| 5 | Swipe | H: 0/12 SWIPE3 cues pass (1453 and 2107); 14 unmatched n>=3 runs | H: workspace gesture fails or fires from the wrong run | M: failure is clear, cause is protocol + run-end scoring | Trial v3 FIST cue text and run-end window; record start workspace; compare pass rate and direction at start vs net |
+| 6 | Scroll direction | M: 8/18 A2 SCROLL cues pass (1257 2/6, 1732 2/6, 1919 4/6) | M: scrolls wrong way or not at all | M: 18 cues, mixed rhythm/pose/loss; net rule post-hoc | More clean 2-finger SCROLL cues with FIST lowering; log scroll event start and per-frame contact; test v3 rules |
+| 7 | Hand identity | L-M: 2-hand frames 5-178 per run; index switches 0-10 per run | M: pointer jump or wrong hand if the chosen hand changes | L-M: clear default switch in 1732; 1919 sticky pilot confounded | Two-hand/distractor task with labelled intended hand, ROI held constant, and `raw_lm` + `hand_centres`; compare default vs sticky |
 
 ## Run at login (systemd --user)
 
