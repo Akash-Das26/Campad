@@ -1,0 +1,20 @@
+[Unit]
+Description=campad webcam touchpad (full mode, up to 4 contacts)
+Documentation=https://github.com/Akash-Das26/Campad
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Replace /path/to/Campad with the checkout location.
+WorkingDirectory=/path/to/Campad
+# Full mode: no contact cap. 3/4-finger Hyprland binds are reachable.
+ExecStart=/path/to/Campad/.venv/bin/python /path/to/Campad/campad.py
+Restart=on-failure
+RestartSec=2
+# campad turns SIGTERM into a clean shutdown (releases the camera and lifts contacts).
+KillSignal=SIGTERM
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target

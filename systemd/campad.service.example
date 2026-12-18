@@ -8,7 +8,8 @@ PartOf=graphical-session.target
 Type=simple
 # Replace /path/to/Campad with the checkout location.
 WorkingDirectory=/path/to/Campad
-ExecStart=/path/to/Campad/.venv/bin/python /path/to/Campad/campad.py
+# Safe mode (default): at most 2 contacts, so 3/4-finger binds cannot fire.
+ExecStart=/path/to/Campad/.venv/bin/python /path/to/Campad/campad.py --max-contacts 2
 Restart=on-failure
 RestartSec=2
 # campad turns SIGTERM into a clean shutdown (releases the camera and lifts contacts).
