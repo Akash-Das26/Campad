@@ -195,21 +195,60 @@ script B, and the net-displacement rule is the pre-registered Trial v2 rule.
   `hand_centres` field (the latest `live_1797499967.npz` predates it), so the
   replay comparison needs a new Trial v2 log.
 
+**Trial v2 amendments (pre-registered 2026-12-18 16:15 +0530).** The rules are
+now final: nothing may be amended after the first Trial v2 run. The additions in
+`trial_criteria.md` are: (a) SWIPE3 secondary metrics (peak 500 ms window
+direction, libinput cumulative direction at SWIPE_BEGIN = 2.0 mm path, and
+whether count stayed >= n_first during the lowering after the peak window);
+(b) SCROLL success = net centroid direction over frames with count 2 in the cue
+window (not a new run start), keeping runs per cue as fragmentation;
+(c) CLICK success = exactly one press and its attributed release (the release
+that ends its own click run); the old rule is reported as secondary;
+(d) per-cue window counts of contact frames, no-detection frames and detected
+but ROI-rejected frames (`n_hands > 0, hand_i == -1`), with old logs marked
+"not stored" for rejects; (e) A2 default vs A2 `--sticky-hand` is compared only
+on the n = 2 DISTRACTOR cues per run (a pilot, not a test). Step 2 found no
+stray-press candidate that met the pre-registered bar, so no new press rule was
+implemented.
+
+Trial v2 runbook (run in this order; do not run any trial before the
+pre-registration is final):
+
+1. A2 baseline (default hand choice): `.venv/bin/python run_trial.py --script A2`
+   - 29 cues, 185 s (3.1 min); about 3.5 min with start and stop.
+   - Writes new `live_<epoch>.npz`, `cues_<epoch>.json` (script_version 2),
+     `hypr_<epoch>.log` and `cursor_<epoch>.csv` in the recordings folder.
+     A `live_*_partial.npz` may be left; it is not the complete log.
+2. A2 with sticky hand: `.venv/bin/python run_trial.py --script A2 --sticky-hand`
+   - Same 29 cues, 185 s; about 3.5 min. Same four files with new epochs; the
+     live log records `hand_centres` and the chosen hand uses the sticky rule.
+3. B2: `.venv/bin/python run_trial.py --script B2`
+   - 15 cues, 84 s (1.4 min); about 2 min with start and stop.
+   - Same four files with new epochs (`cues_<epoch>.json` has script_version 2).
+     The Hyprland log must cover the whole script; `run_trial.py` starts it
+     first and stops it last.
+
+After each run, score it with:
+
 ```bash
-.venv/bin/python run_trial.py --script A2
-.venv/bin/python run_trial.py --script B2
-.venv/bin/python run_trial.py --script A2 --sticky-hand   # optional
 .venv/bin/python analyse_live.py <live.npz> --cues <cues.json> \
     --hypr-events <hypr.log> --cursor <cursor.csv>
+```
+
+```bash
+.venv/bin/python run_trial.py --script A2
+.venv/bin/python run_trial.py --script A2 --sticky-hand
+.venv/bin/python run_trial.py --script B2
 # post-hoc net SWIPE3 view of an old script B cue file: add --swipe-net
 ```
 
-Offline tests:
+Offline tests (run with `-W error::ResourceWarning`):
 
 ```bash
-.venv/bin/python -m unittest test_placement test_foreshorten test_no_overwrite \
-    test_candidates test_live_log test_analyse_live test_smoke test_hypr_events \
-    test_trial_cues test_trial_score test_run_trial test_cursor_log
+.venv/bin/python -W error::ResourceWarning -m unittest test_placement \
+    test_foreshorten test_no_overwrite test_candidates test_live_log \
+    test_analyse_live test_smoke test_hypr_events test_trial_cues \
+    test_trial_score test_run_trial test_cursor_log
 ```
 
 ## Hyprland configuration
@@ -538,6 +577,52 @@ ratio, hand speed and pointer displacement.
   (10 stray + 3 extra in CLICK/DRAG cues). The separate pointer-stability
   problem is hand-index switching: 22 switches and jumps up to 14.6 mm in the
   new log `live_1797499967.npz` (one session, 5663 frames).
+
+### Step 0-2 follow-up (2026-12-18, offline only)
+
+- **Test hygiene.** Before the fix the suite gave 1 `ResourceWarning`
+  (`test_no_overwrite.py:72`, an unclosed `open(out, "rb").read()`); after
+  with-blocks the same suite run with `-W error::ResourceWarning` gives 0
+  warnings. 126 tests pass, including the new Trial v2 scoring tests.
+- **Press groups** (two old pairs, script A and B): STRAY 10, EXTRA 3,
+  INTENDED 9, protocol group 15 (1 guided pinch steady-part press + 14 phased
+  pinchdrag presses across the 3 flat clips and 2 pinchdrag sets). The raw
+  per-press table is kept out of git at
+  `~/.local/share/campad/recordings/press_features_20261218_1611.csv`.
+- **Candidate rules** (blocked / total; allow-condition rules, pre-registered
+  2026-12-18 16:11 +0530 with no sweeps):
+
+  | Rule | STRAY | EXTRA | INTENDED | PROTOCOL |
+  | ---- | ----- | ----- | -------- | -------- |
+  | R1 3D < 15 mm | 10/10 | 2/3 | 8/9 | 15/15 |
+  | R1b 3D < 20 mm | 8/10 | 2/3 | 8/9 | 12/15 |
+  | R2 armed (index ON within 1 s) | 5/10 | 0/3 | 2/9 | 5/15 |
+  | R4 palm >= 1.2 | 0/10 | 0/3 | 0/9 | 1/15 |
+  | R1+R2 | 10/10 | 2/3 | 8/9 | 15/15 |
+  | R3 dwell 100 ms | 2/10 | 0/3 | 1/9 | 0/15 |
+  | R3 dwell 150 ms | 2/10 | 1/3 | 1/9 | 0/15 |
+
+  R3 added latency: 100 ms p50 109.5 ms (min 100.1, max 151.8, n=34); 150 ms
+  p50 167.5 ms (min 151.0, max 200.1, n=32; one R3-150 press at B 151.287 s
+  has no click-true frame at or after +150 ms before its release). No rule met
+  >= 80% of STRAY+EXTRA and <= 10% of INTENDED and the protocol group, so
+  **nothing was implemented**. n is tiny; these are hypotheses, not proof. A
+  26 ms stray press is still a click for the application, so duration is not a
+  measure of harm.
+- **Labels vs classes.** The saved labels are pose calls from skeleton images:
+  "pinched" = thumb and index tips touch at the press frame, not "intended
+  pinch". The Step 2 classes add the cause/context: real pinch A 30.486 and
+  A 68.285 (ENTER/POINTER, no curl), thumb brush A 72.785 and A 94.904 (CLUTCH,
+  index curled: angle 101/104 deg, ratio 0.80/0.86, flags 0000) plus four
+  "not formed" brush cases, and tracking error B 65.359 and B 151.287. The two
+  pinched-labelled brush cases are consistent with the label (tips did touch)
+  and with the class (the cue was a curl/clutch transition, not a pinch
+  gesture). The labels stay as saved.
+- **Trial v2 scoring code.** `analyse_live.py` now computes the pre-registered
+  amendments: peak-500 ms and SWIPE_BEGIN secondary directions and lowering
+  count, SCROLL net-direction success for `script_version >= 2`, CLICK
+  attributed press/release pairs (old rule reported as secondary), and
+  per-window contact / no-detection / ROI-rejected frame counts.
 
 ### Hand identity in the new log (in-sample, `live_1797499967.npz`)
 

@@ -52,9 +52,11 @@ class TestNoOverwrite(unittest.TestCase):
 
     def test_unique_path_adds_suffix(self):
         p = os.path.join(self.dir, "clip.npz")
-        open(p, "wb").close()
+        with open(p, "wb"):
+            pass
         self.assertEqual(calibrate.unique_path(p), os.path.join(self.dir, "clip_2.npz"))
-        open(os.path.join(self.dir, "clip_2.npz"), "wb").close()
+        with open(os.path.join(self.dir, "clip_2.npz"), "wb"):
+            pass
         self.assertEqual(calibrate.unique_path(p), os.path.join(self.dir, "clip_3.npz"))
 
     def test_new_set_dir_private_and_unique(self):
@@ -69,12 +71,14 @@ class TestNoOverwrite(unittest.TestCase):
         with open(out, "wb") as f:
             f.write(b"old")
         calibrate.record(_FakeCap(), _FakeLandmarker(), "test", "label", 0.05, out)
-        self.assertEqual(open(out, "rb").read(), b"old")
+        with open(out, "rb") as f:
+            self.assertEqual(f.read(), b"old")
         self.assertTrue(os.path.exists(os.path.join(self.dir, "campad_dyn_test_r1_2.npz")))
 
     def test_phased_all_writes_new_set_folder_when_clip_exists(self):
         old = os.path.join(self.dir, "campad_dyn_swipe3_left_r1.npz")
-        open(old, "wb").close()
+        with open(old, "wb"):
+            pass
         calibrate.make_camera = lambda: _FakeCap()
         calibrate.make_landmarker = lambda: _FakeLandmarker()
         calibrate.ensure_model = lambda: None

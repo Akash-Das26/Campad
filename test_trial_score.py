@@ -321,5 +321,185 @@ class TestCueScoring(unittest.TestCase):
             self.assertIsNone(sc2["whole_script_n3_per_min"])
 
 
+    def test_swipe_secondary_metrics_and_lowering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_swipe_sec.npz")
+            s = Synth()
+            dt = 1.0 / 30.0
+            t = 0.0
+            # frame 0 at 60 mm; jump left 3 mm then right 4 mm/frame 4x;
+            # slow downward drift 0.05 mm/frame for 20 frames (0.67 s tail).
+            pts = [(60.0, 50.0), (57.0, 50.0), (61.0, 50.0), (65.0, 50.0),
+                   (69.0, 50.0)]
+            for k in range(5):
+                t += dt
+                x, y = pts[k]
+                s.add(t, 3, contacts=[(x * 20.0, y * 20.0),
+                                      ((x + 2) * 20.0, y * 20.0),
+                                      ((x + 4) * 20.0, y * 20.0)],
+                      flags=(True, True, True, False))
+            for k in range(1, 21):
+                t += dt
+                y = 50.0 + 0.05 * k
+                s.add(t, 3, contacts=[(69.0 * 20.0, y * 20.0),
+                                      (71.0 * 20.0, y * 20.0),
+                                      (73.0 * 20.0, y * 20.0)],
+                      flags=(True, True, True, False))
+            for _ in range(3):
+                t += dt
+                s.add(t, 0)
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            run = [r for r in res["runs"] if r["n_first"] == 3][0]
+            self.assertEqual(run["swipe_begin_dir"], "left")
+            self.assertEqual(run["peak500_dir"], "right")
+            self.assertGreater(run["peak500_mm"], 5.0)
+            self.assertGreater(run["lower_frames"], 0)
+            self.assertTrue(run["lower_any_n"])
+            started = float(data["started"])
+            cues = dict(script_version=2, started=started, cues=[
+                dict(cue_id=1, type="SWIPE3", text="SWIPE3 right",
+                     start=started + run["start"] - 0.05,
+                     end=started + run["end"] + 0.05,
+                     expect={"contacts": 3, "swipe": "right",
+                             "workspace_event": False}, phases=[])])
+            sc = analyse_live.score_cues(data, res, cues)
+            row = sc["rows"][0]
+            self.assertTrue(row["success"])
+            self.assertEqual(row["peak500_dir"], "right")
+            self.assertEqual(row["swipe_begin_dir"], "left")
+            self.assertGreater(row["lower_frames"], 0)
+            self.assertTrue(row["lower_any_n"])
+            text = analyse_live.report_cues(data, res, sc, "cues.json")
+            self.assertIn("secondary: peak500=right", text)
+            self.assertIn("swipe_begin=left", text)
+            self.assertIn("lowering_count_ge_n=True", text)
+
+    def test_scroll_v2_net_direction_without_run_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_scroll_cont.npz")
+            s = Synth()
+            dt = 1.0 / 30.0
+            t = 0.0
+            for k in range(40):
+                t += dt
+                x = 60.0 - 2.0 * k
+                s.add(t, 2, contacts=[(x * 20.0, 400.0 * 20.0),
+                                      (x * 20.0, 600.0 * 20.0)])
+            t += dt
+            s.add(t, 0)
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            started = float(data["started"])
+            cues = dict(script_version=2, started=started, cues=[
+                dict(cue_id=1, type="SCROLL", text="SCROLL left",
+                     start=started + 0.6, end=started + 0.9,
+                     expect={"contacts": 2, "direction": "left"}, phases=[])])
+            sc = analyse_live.score_cues(data, res, cues)
+            row = sc["rows"][0]
+            self.assertTrue(row["success"])
+            self.assertTrue(row["scroll_net"]["dir"] == "left")
+            self.assertFalse(row["scroll_old_success"])
+            old = analyse_live.score_cues(data, res, dict(cues, script_version=1))
+            self.assertFalse(old["rows"][0]["success"])
+            text = analyse_live.report_cues(data, res, sc, "cues.json")
+            self.assertIn("scroll_net: dir=left", text)
+
+    def test_click_v2_attributed_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_click_attr.npz")
+            s = Synth()
+            dt = 1.0 / 30.0
+            t = 0.0
+            for k in range(30):
+                t += dt
+                s.add(t, 1, click=(5 <= k <= 21),
+                      contacts=[(500.0, 400.0)])
+            t += dt
+            s.add(t, 0)
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            started = float(data["started"])
+            cues = dict(script_version=2, started=started, cues=[
+                dict(cue_id=1, type="CLICK", text="CLICK",
+                     start=started + 0.08, end=started + 0.22,
+                     expect={"presses": 1, "releases": 1}, phases=[]),
+                dict(cue_id=2, type="OUT", text="OUT",
+                     start=started + 0.33, end=started + 0.45,
+                     expect={}, phases=[])])
+            sc = analyse_live.score_cues(data, res, cues)
+            row = sc["rows"][0]
+            self.assertTrue(row["success"])
+            self.assertFalse(row["click_old_success"])
+            self.assertTrue(row["click_attributed_ok"])
+            self.assertEqual(len(row["click_attributed"]), 1)
+            self.assertIsNotNone(row["click_attributed"][0][1])
+            old = analyse_live.score_cues(data, res, dict(cues, script_version=1))
+            self.assertFalse(old["rows"][0]["success"])
+            text = analyse_live.report_cues(data, res, sc, "cues.json")
+            self.assertIn("click attributed=", text)
+            self.assertIn("old_rule_success=False", text)
+
+    def test_window_detection_and_rejection_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_reject.npz")
+            s = Synth()
+            t = 0.0
+            for _ in range(10):
+                t += 1.0 / 30.0
+                s.add(t, 0, n_hands=1, hand_i=0)
+            for _ in range(5):
+                t += 1.0 / 30.0
+                s.add(t, 0, n_hands=2, hand_i=-1)
+            for _ in range(5):
+                t += 1.0 / 30.0
+                s.add(t, 0, n_hands=0, hand_i=-1)
+            for _ in range(5):
+                t += 1.0 / 30.0
+                s.add(t, 1, contacts=[(500.0, 400.0)])
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            started = float(data["started"])
+            cues = dict(script_version=2, started=started, cues=[
+                dict(cue_id=1, type="HOLD STILL", text="HOLD",
+                     start=started + 0.0, end=started + 0.85,
+                     expect={"contacts": 1}, phases=[])])
+            sc = analyse_live.score_cues(data, res, cues)
+            row = sc["rows"][0]
+            self.assertEqual(row["frames_window"], 25)
+            self.assertEqual(row["frames_contact"], 5)
+            self.assertEqual(row["frames_rejected_hand"], 5)
+            self.assertEqual(row["frames_no_detection"], 5)
+            text = analyse_live.report_cues(data, res, sc, "cues.json")
+            self.assertIn("window frames: 25 contact=5 no_detection=5 rejected_hand=5", text)
+            # Old log: reject count is not stored; no-detection uses det.
+            oldp = os.path.join(tmp, "live_old.npz")
+            s2 = Synth()
+            for k in range(5):
+                s2.add(0.03 * (k + 1), 0)
+            s2.build(oldp, old_format=True)
+            with np.load(oldp, allow_pickle=False) as d:
+                old = {k: d[k] for k in d.files
+                       if k not in ("n_hands", "hand_i", "hand_label", "hand_score",
+                                    "hand_centres")}
+            np.savez(oldp, **old)
+            oldd = analyse_live.load(oldp)
+            oldr = analyse_live.analyse(oldd)
+            st = float(oldd["started"])
+            oc = dict(script_version=1, started=st, cues=[
+                dict(cue_id=1, type="OUT", text="OUT",
+                     start=st + 0.01, end=st + 0.2, expect={}, phases=[])])
+            os_ = analyse_live.score_cues(oldd, oldr, oc)
+            orow = os_["rows"][0]
+            self.assertIsNone(orow["frames_rejected_hand"])
+            self.assertFalse(orow["rejected_stored"])
+            otext = analyse_live.report_cues(oldd, oldr, os_, "cues.json")
+            self.assertIn("rejected_hand=not stored", otext)
+
+
 if __name__ == "__main__":
     unittest.main()

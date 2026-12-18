@@ -205,3 +205,147 @@ cue files have script_version 2.
 - `hand_centres` is logged for both hands; the logged `hand_i` is the default
   rule's choice. The sticky rule can be replayed offline from `hand_centres` and
   compared with the logged default choice.
+
+## Stray-press classification and candidate rules (pre-registered 2026-12-18 16:11 +0530)
+
+Written before any feature table was computed for this amendment. Offline only;
+no new recording. Existing logs: script A pair (`live_1797496288.npz` +
+`cues_1797496302.json`) and script B pair (`live_1797496572.npz` +
+`cues_1797496672.json`). The saved labels stay as they are.
+
+### Press groups
+
+A press is the frame where the engine `click` flag goes false -> true. Each
+press belongs to one group:
+
+- INTENDED: a press inside a CLICK, DOUBLE-CLICK or DRAG cue window, up to the
+  number of presses the cue expects (`expect.presses`; CLICK 1, DOUBLE-CLICK 2,
+  DRAG 1). Cue window = `[cue.start, min(cue.end + 2.0 s, next_cue.start)]`.
+- EXTRA: a press in a CLICK, DOUBLE-CLICK or DRAG cue window beyond the cue's
+  expected number of presses (later presses in the window).
+- STRAY: a press in a POINTER, CLUTCH, HOLD STILL, ENTER, OUT, SCROLL, SWEEP,
+  DISTRACTOR or SWIPE3/SWIPE4 window, or outside all cue windows.
+- INTENDED BY PROTOCOL (separate group): `click` presses in the steady part of
+  the guided pinch pose (pose `pinch`, pose index 5, `guided_1797348807`,
+  `t` in `[1.0, 4.5]` s), and in all phased `campad_dyn_pinchdrag_r*.npz` clips
+  (the 3 flat clips in the recordings folder and all sets that contain
+  pinchdrag: `set_20261216_160026`, `set_20261216_163411`; 9 clips, replayed
+  with the current engine because those clips do not store `click`).
+
+### Features (at the press frame and over the 1.0 s before it)
+
+- 2D pinch ratio: stored `pinch` at the press frame.
+- 3D thumb-tip to index-tip distance in mm: Euclidean distance between world
+  landmarks 4 and 8 at the press frame, multiplied by 1000.
+- Index flag: `flags[0]` at the press frame.
+- Index angle: `angles[0]` in degrees at the press frame.
+- Index ratio: wrist-to-index-tip (landmark 8) / wrist-to-index-PIP (landmark 6)
+  with the aspect correction, at the press frame.
+- Armed (time since index flag last ON): press time minus the last time at or
+  before the press frame with `flags[0] == True`; "none" if not ON in the 1.0 s
+  lookback.
+- Palm ratio: stored `palm` at the press frame.
+- Hand speed: hand-centre speed at the press frame in ROI units/s, from the
+  mean of the 21 image landmarks between the previous and current frame.
+- Press duration: time from the press frame to the frame where `click` goes
+  true -> false.
+- Count history: contact count at the press frame, the maximum count in the
+  1.0 s before the press, and the number of count changes in that 1.0 s.
+
+### Candidate rules (no sweeps; only these values)
+
+Each rule is an allow condition for a press: a press that fails the condition is
+"blocked".
+
+- R1: allow only if 3D thumb-index distance < 15 mm at the press frame.
+- R1b: allow only if 3D thumb-index distance < 20 mm at the press frame.
+- R2: allow only if armed (index flag ON within the previous 1000 ms,
+  including the press frame).
+- R3: allow only after the `click` (pinch) state has stayed true for 100 ms, or
+  for 150 ms. Blocked = the click run lasts less than the dwell. Added click
+  latency = time from the original press frame to the first frame at or after
+  press + dwell while click is still true (p50 / min / max over emitted
+  presses).
+- R4: allow only if palm ratio >= 1.2 at the press frame.
+- R1+R2: allow only if both R1 and R2 pass.
+
+Report per candidate: STRAY blocked / total, EXTRA blocked / total, INTENDED
+blocked / total, protocol group blocked / total, and the R3 latency. Report the
+raw per-press feature table. n is small (about 10 stray vs about 8 intended in
+the cue windows); this generates hypotheses and proves nothing. A 26 ms stray
+press is still a click for the application, so press duration is not a measure
+of harm.
+
+## Trial v2 amendments (pre-registered 2026-12-18 16:15 +0530)
+
+Written before any Trial v2 recording exists. Nothing below may be amended
+after the first Trial v2 run. These rules apply to cue files with
+`script_version >= 2`; script A and script B (`script_version 1`) keep their
+original primary rules unless a secondary metric is named.
+
+### a) SWIPE3 / SWIPE4 direction
+
+- Primary for Trial v2 stays the net displacement direction over the
+  `count == n_first` run (Trial v2 panel above).
+- Secondary metric 1, peak 500 ms window: over the frames of that run with
+  `count == n_first`, take every contiguous frame window whose time span is at
+  most 500 ms; take the centroid displacement from the first to the last frame
+  of the window; the peak window is the one with the largest Euclidean
+  displacement. Its direction is fourway (left/right/up/down) if that
+  displacement is >= 0.5 mm, else "none".
+- Secondary metric 2, libinput cumulative direction at SWIPE_BEGIN: from the
+  first frame of the `count == n_first` run, accumulate centroid path length
+  frame to frame; SWIPE_BEGIN is the first frame where cumulative path length
+  reaches 2.0 mm; direction is fourway of the centroid displacement from the
+  first frame to that SWIPE_BEGIN frame. "none" if 2.0 mm is never reached.
+- Note: the run includes the raise and the lowering of the hand. In old cue 12
+  the net direction turned downward (+12 mm y) as the hand lowered. For every
+  SWIPE3/SWIPE4 run, report whether the count was still >= n_first during the
+  lowering, defined as the frames of the run after the end of the peak 500 ms
+  window (report the number of such frames and whether any has
+  `count >= n_first`).
+- Workspace events per swipe are scored as before.
+
+### b) SCROLL
+
+- For Trial v2, success = the net contact displacement direction over the cue
+  window while `count == 2` equals the expected direction. Use the centroid of
+  the two valid contacts from the first to the last frame in the cue window
+  with `count == 2`; direction is fourway if the net displacement is >= 0.5 mm,
+  else "none". A new run start in the window is not required (old cue 20
+  continued a run from cue 19: that was a scoring artifact).
+- Keep contact runs per cue window as the fragmentation metric.
+- For `script_version 1` the original "a run in the window has libinput class
+  scroll" rule stays primary; report the net-direction view as secondary.
+
+### c) CLICK
+
+- For Trial v2, success = exactly one press in the cue window and that press
+  has an attributed release: a press is paired with the release that ends its
+  own click run (the next click true -> false transition before any later
+  press). The release need not be inside the same cue window.
+- The previous rule ("one press and at least one release in the cue window") is
+  a scoring artifact: old cue 12 got cue 11's release. Report the old rule as
+  secondary.
+- For `script_version 1` the old rule stays primary; report the attributed
+  pairs as secondary.
+
+### d) Per-cue window detection and rejection counts
+
+For every cue window report:
+- frames with `n_hands > 0` and `hand_i == -1` (a hand was detected but
+  rejected by the ROI),
+- frames with no detection (`n_hands == 0`; for old logs without `n_hands`,
+  use `det == False` and mark the reject count "not stored"),
+- frames with a contact (`count > 0`).
+
+Old logs lacked `n_hands` and `hand_i`, so SCROLL cues 23 and 24 (0/121 and
+0/120 frames detected) could not be explained. New logs store both fields.
+
+### e) A2 default hand choice vs A2 with --sticky-hand
+
+The comparison is on the DISTRACTOR cue windows only: n = 2 DISTRACTOR cues per
+run (one A2 run with the default hand choice and one A2 run with
+`--sticky-hand`). Report cursor displacement in px, contact-centroid
+displacement in mm, contact lifts and hand-index switches in those windows.
+This is a pilot (n = 2 cues per run), not a test.

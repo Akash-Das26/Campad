@@ -152,6 +152,31 @@ def window_contact_disp(data, w0, w1, res_mm):
     return math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1])
 
 
+def window_net_dir(data, w0, w1, res_mm, want_count=2):
+    """Net centroid direction over frames in [w0, w1] with count == want_count."""
+    ts = data["ts"]
+    count = data["count"].astype(int)
+    contacts = data["contacts"].astype(float)
+    pts = []
+    for k in range(len(ts)):
+        if not (w0 <= ts[k] <= w1) or count[k] != want_count:
+            continue
+        c = contacts[k]
+        v = ~np.isnan(c[:, 0]) & ~np.isnan(c[:, 1])
+        if int(v.sum()) != want_count:
+            continue
+        pts.append((float(ts[k]),
+                    float(c[v][:, 0].mean()) / res_mm,
+                    float(c[v][:, 1].mean()) / res_mm))
+    if len(pts) < 2:
+        return dict(frames=len(pts), dx=0.0, dy=0.0, dist=0.0, dir="none")
+    dx = pts[-1][1] - pts[0][1]
+    dy = pts[-1][2] - pts[0][2]
+    dist = math.hypot(dx, dy)
+    return dict(frames=len(pts), dx=dx, dy=dy, dist=dist,
+                dir=fourway(dx, dy) if dist >= 0.5 else "none")
+
+
 # --- libinput 2-finger scroll/pinch rule (port, same as the step-4 check) ---
 def xy_dir(x, y):
     if abs(x) < 2.0 and abs(y) < 2.0:
@@ -360,6 +385,11 @@ def analyse(data):
         # Trial v2 net direction: first to last frame with count == n_first.
         net_dx = net_dy = 0.0
         net_dir = "-"
+        peak500_dir = "-"
+        peak500_mm = 0.0
+        swipe_begin_dir = "-"
+        lower_frames = 0
+        lower_any_n = None
         if nn[0] >= 3:
             nf = int(nn[0])
             nf_j = [j for j in range(len(idx))
@@ -369,6 +399,44 @@ def analyse(data):
                 net_dy = cen[nf_j[-1]][1] - cen[nf_j[0]][1]
                 net_dir = (fourway(net_dx, net_dy)
                            if math.hypot(net_dx, net_dy) >= 0.5 else "none")
+            pts = [(float(tt[j]), cen[j][0], cen[j][1]) for j in nf_j]
+            peak500_dir = "none"
+            peak_end_j = None
+            best = -1.0
+            if len(pts) >= 2:
+                for a_i in range(len(pts)):
+                    b_i = a_i
+                    while (b_i + 1 < len(pts)
+                           and pts[b_i + 1][0] - pts[a_i][0] <= 0.5 + 1e-6):
+                        b_i += 1
+                    if b_i > a_i:
+                        d = math.hypot(pts[b_i][1] - pts[a_i][1],
+                                       pts[b_i][2] - pts[a_i][2])
+                        if d > best:
+                            best = d
+                            peak_end_j = nf_j[b_i]
+                            peak_dx = pts[b_i][1] - pts[a_i][1]
+                            peak_dy = pts[b_i][2] - pts[a_i][2]
+                if best >= 0.0:
+                    peak500_mm = best
+                    peak500_dir = fourway(peak_dx, peak_dy) if best >= 0.5 else "none"
+            swipe_begin_dir = "none"
+            cum = 0.0
+            for q in range(1, len(pts)):
+                cum += math.hypot(pts[q][1] - pts[q - 1][1],
+                                  pts[q][2] - pts[q - 1][2])
+                if cum >= 2.0 - 1e-9:
+                    bdx = pts[q][1] - pts[0][1]
+                    bdy = pts[q][2] - pts[0][2]
+                    swipe_begin_dir = (fourway(bdx, bdy)
+                                       if math.hypot(bdx, bdy) > 1e-9 else "none")
+                    break
+            if peak_end_j is not None:
+                lower = [j for j in range(peak_end_j + 1, len(idx))]
+                lower_frames = len(lower)
+                lower_any_n = any(count[idx[j]] >= nf for j in lower)
+            else:
+                lower_any_n = False
         runs.append(dict(start=float(ts[a]), end=float(ts[b]), dur=float(ts[b] - ts[a]),
                          counts=sorted(set(int(x) for x in nn)),
                          n_first=int(nn[0]), dx=dx, dy=dy, dist=math.hypot(dx, dy),
@@ -376,6 +444,9 @@ def analyse(data):
                          dir300=compass8(*d3), mm300=math.hypot(*d3),
                          cls=cls, cls_t=(None if cls_t is None else float(cls_t - two[0][0])),
                          swipe=swipe, net_dx=net_dx, net_dy=net_dy, net_dir=net_dir,
+                         peak500_dir=peak500_dir, peak500_mm=peak500_mm,
+                         swipe_begin_dir=swipe_begin_dir,
+                         lower_frames=lower_frames, lower_any_n=lower_any_n,
                          changes=changes, presses=presses, releases=releases,
                          frames=len(idx)))
     res["runs"] = runs
@@ -748,6 +819,25 @@ def press_release_times(data):
     return presses, releases
 
 
+def press_release_pairs(data):
+    """Attribute each release to the press that opened its click run."""
+    ts = data["ts"]
+    click = data["click"].astype(bool)
+    pairs = []
+    open_t = None
+    for k in range(len(ts)):
+        on = bool(click[k])
+        prev = bool(click[k - 1]) if k > 0 else False
+        if on and not prev:
+            open_t = float(ts[k])
+        if prev and not on and open_t is not None:
+            pairs.append((open_t, float(ts[k])))
+            open_t = None
+    if open_t is not None:
+        pairs.append((open_t, None))
+    return pairs
+
+
 def _in(t, a, b):
     return a <= t <= b
 
@@ -797,6 +887,7 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
     if swipe_net is None:
         swipe_net = script_version >= 2
     presses, releases = press_release_times(data)
+    pair_map = {p: r for p, r in press_release_pairs(data)}
     cues = cues_data["cues"]
     out = []
     next_starts = [float(cues[i + 1]["start"]) if i + 1 < len(cues) else None
@@ -819,6 +910,21 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
         row["contact_disp_mm"] = window_contact_disp(data, w0, w1, res_mm)
         row["contact_lifts"] = window_contact_lifts(data, w0, w1)
         row["hand_switches"] = window_hand_switches(data, w0, w1)
+        inwin = (ts >= w0) & (ts <= w1)
+        row["frames_window"] = int(inwin.sum())
+        row["frames_contact"] = int(np.sum(count[inwin] > 0))
+        if "n_hands" in data and "hand_i" in data:
+            nh = data["n_hands"].astype(int)
+            hi = data["hand_i"].astype(int)
+            row["frames_no_detection"] = int(np.sum(nh[inwin] == 0))
+            row["frames_rejected_hand"] = int(np.sum((nh[inwin] > 0) & (hi[inwin] == -1)))
+            row["rejected_stored"] = True
+        else:
+            det = data.get("det")
+            row["frames_no_detection"] = (int(np.sum(~det[inwin].astype(bool)))
+                                           if det is not None else None)
+            row["frames_rejected_hand"] = None
+            row["rejected_stored"] = False
         exp_contacts = exp.get("contacts")
         if exp_contacts is not None:
             imax = int(exp_contacts)
@@ -826,7 +932,6 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
             imax = {"DRAG": 1, "SCROLL": 2, "SWIPE3": 3, "SWIPE4": 4}.get(ctype)
         row["intended_max"] = imax
         if imax is not None:
-            inwin = (ts >= w0) & (ts <= w1)
             row["extra_finger_frames"] = int(np.sum(count[inwin] > imax))
         else:
             row["extra_finger_frames"] = None
@@ -842,7 +947,13 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
             row["reached"] = bool(hit)
             row["unintended_n3"] = bad3
         elif ctype == "CLICK":
-            row["success"] = len(wp) == 1 and len(wrel) >= 1
+            old_ok = len(wp) == 1 and len(wrel) >= 1
+            attr = [(float(p), pair_map.get(float(p))) for p in wp]
+            attr_ok = bool(len(wp) == 1 and pair_map.get(float(wp[0])) is not None)
+            row["click_attributed"] = attr
+            row["click_attributed_ok"] = attr_ok
+            row["click_old_success"] = old_ok
+            row["success"] = attr_ok if script_version >= 2 else old_ok
             row["missed"] = len(wp) == 0
             row["extra"] = len(wp) > 1
         elif ctype == "DOUBLE-CLICK":
@@ -868,9 +979,20 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
         elif ctype == "SCROLL":
             scroll = [r for r in wruns if r.get("cls") == "scroll"]
             want = exp.get("direction")
-            row["success"] = bool(scroll)
+            net = window_net_dir(data, w0, w1, res_mm, 2)
+            old_ok = bool(scroll)
+            old_match = bool(scroll and want and want in scroll[0].get("dir300", ""))
+            new_ok = bool(want and net.get("dir") == want)
+            row["scroll_net"] = net
+            row["scroll_old_success"] = old_ok
+            row["scroll_old_direction_match"] = old_match
+            if script_version >= 2:
+                row["success"] = new_ok
+                row["direction_match"] = new_ok
+            else:
+                row["success"] = old_ok
+                row["direction_match"] = old_match
             row["fragments"] = len(wruns)
-            row["direction_match"] = bool(scroll and want and want in scroll[0].get("dir300", ""))
         elif ctype in ("SWIPE3", "SWIPE4"):
             want_n = int(exp.get("contacts", 3 if ctype == "SWIPE3" else 4))
             want_d = exp.get("swipe")
@@ -903,6 +1025,12 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
             row["workspace_events"] = ws
             row["workspace_evaluable"] = ws_evaluable
             row["workspace_note"] = ws_note
+            if matched:
+                m = matched[0]
+                row["peak500_dir"] = m.get("peak500_dir")
+                row["swipe_begin_dir"] = m.get("swipe_begin_dir")
+                row["lower_frames"] = m.get("lower_frames")
+                row["lower_any_n"] = m.get("lower_any_n")
             need_ws = bool(exp.get("workspace_event"))
             if need_ws and hypr_events is not None and ws_evaluable is False:
                 ws_ok = True                    # not evaluable, not a fail
@@ -1072,6 +1200,15 @@ def report_cues(data, res, sc, cues_path, hypr_path=None, cursor_path=None,
         if extra is not None:
             lines.append("        intended_max=%d extra_finger_frames=%d"
                          % (r["intended_max"], extra))
+        fw = r.get("frames_window")
+        if fw is not None:
+            nd = r.get("frames_no_detection")
+            rj = r.get("frames_rejected_hand")
+            lines.append("        window frames: %d contact=%s no_detection=%s rejected_hand=%s"
+                         % (fw,
+                            ("n/a" if r.get("frames_contact") is None else r["frames_contact"]),
+                            ("n/a" if nd is None else nd),
+                            ("not stored" if rj is None else rj)))
         hc = r.get("hand_counts")
         if hc is None:
             lines.append("        hand: not stored in this log")
@@ -1110,18 +1247,35 @@ def report_cues(data, res, sc, cues_path, hypr_path=None, cursor_path=None,
                          % (run["start"], run["dur"], run["n_first"], run["counts"],
                             run["cls"], run["swipe"], run.get("net_dir", "-"),
                             run["dir300"], len(run["changes"])))
+            if run.get("peak500_dir") not in (None, "-"):
+                lines.append("        secondary: peak500=%s (%.1f mm) swipe_begin=%s "
+                             "lowering_frames=%d lowering_count_ge_n=%s"
+                             % (run["peak500_dir"], run.get("peak500_mm", 0.0),
+                                run.get("swipe_begin_dir", "-"),
+                                run.get("lower_frames", 0),
+                                run.get("lower_any_n")))
         if r["type"] == "ENTER":
             lines.append("        want n=%d reached=%s" % (r["want"], r["reached"]))
         elif r["type"] in ("CLICK", "DOUBLE-CLICK"):
             lines.append("        missed=%s extra=%s%s" % (r["missed"], r["extra"],
                          (" released_between=%s" % r["released_between"])
                          if r["type"] == "DOUBLE-CLICK" else ""))
+            if r["type"] == "CLICK":
+                pairs = ", ".join("%.3f->%s" % (p, "none" if q is None else "%.3f" % q)
+                                  for p, q in r.get("click_attributed", []))
+                lines.append("        click attributed=%s old_rule_success=%s"
+                             % (pairs or "none", r.get("click_old_success")))
         elif r["type"] == "DRAG":
             lines.append("        release_in_hold=%s changes=%d split=%s"
                          % (r["release_in_hold"], r["changes"], r["split"]))
         elif r["type"] == "SCROLL":
             lines.append("        fragments=%d direction_match=%s"
                          % (r["fragments"], r["direction_match"]))
+            sn = r.get("scroll_net")
+            if sn:
+                lines.append("        scroll_net: dir=%s dist=%.2f mm frames=%d old_rule_success=%s"
+                             % (sn.get("dir"), sn.get("dist", 0.0), sn.get("frames", 0),
+                                r.get("scroll_old_success")))
         elif r["type"] in ("SWIPE3", "SWIPE4"):
             ws = r["workspace_events"]
             lines.append("        missed=%s wrong_direction=%s runs_per_swipe=%d split=%s "
