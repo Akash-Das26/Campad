@@ -847,6 +847,131 @@ what would change the rank.
 | 6 | Scroll direction | M: 8/18 A2 SCROLL cues pass (1257 2/6, 1732 2/6, 1919 4/6) | M: scrolls wrong way or not at all | M: 18 cues, mixed rhythm/pose/loss; net rule post-hoc | More clean 2-finger SCROLL cues with FIST lowering; log scroll event start and per-frame contact; test v3 rules |
 | 7 | Hand identity | L-M: 2-hand frames 5-178 per run; index switches 0-10 per run | M: pointer jump or wrong hand if the chosen hand changes | L-M: clear default switch in 1732; 1919 sticky pilot confounded | Two-hand/distractor task with labelled intended hand, ROI held constant, and `raw_lm` + `hand_centres`; compare default vs sticky |
 
+### Hand position findings and ROI replay amendment (2026-12-19, offline, post-hoc)
+
+All numbers are offline, post-hoc and in-sample. Inputs: the five Trial v2
+logs (1257, 1453, 1732, 1919, 2107) and the two older pairs (old A:
+`live_1797496288.npz` + `cues_1797496302.json`; old B: `live_1797496572.npz` +
+`cues_1797496672.json`). Pointing-type cues are POINTER, CLICK, DRAG, HOLD
+STILL, CLUTCH and SCROLL, with the `trial_criteria.md` window
+`[start, min(end+2 s, next start)]`. The centre is the ROI-normalised mean of
+the 21 landmarks (logged `hand_centres` for new logs; mean `lm` for old logs).
+Accepted = chosen hand accepted (`hand_i >= 0`); rejected = `n_hands > 0` and
+`hand_i == -1`; lost = `n_hands == 0` (no centre; invisible to the analysis);
+unknown = old log `det == False` (old logs do not store `n_hands` or
+`hand_centres`, so lost and rejected cannot be separated). One rejected
+two-hand frame in 1732 was assigned to the working hand by nearest centre.
+
+Pooled over all 7 runs: 14,096 frames = 9,940 accepted, 1,073 rejected, 1
+rejected two-hand frame, 2,188 lost (`n_hands = 0`, all in the five Trial v2
+logs) and 894 old-log unknown. Accepted centres: u median 0.653, v median
+0.803, v p5/p95 0.405/1.027, 11.2% outside the ROI. Rejected centres: u median
+0.696, v median 1.089, v p5/p95 0.553/1.194, v max 1.271, 100% outside the ROI
+and 89.6% below v=1. Overshoot below the ROI in rejected frames: p50 0.091 and
+p95 0.196 ROI (about 31 px and 66 px; the ROI is 336 px high).
+
+| Run | Frames | Accepted | Rejected | Lost (`n_hands=0`) | Unknown (old) | Accepted v med | Rejected v med |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v2 1257 | 3343 | 2035 | 584 | 724 | 0 | 0.596 | 1.089 |
+| v2 1453 | 241 | 241 | 0 | 0 | 0 | 0.782 | - |
+| v2 1732 | 3343 | 2311 | 487 (+1 two-hand) | 544 | 0 | 0.903 | 1.091 |
+| v2 1919 | 3342 | 2420 | 2 | 920 | 0 | 0.949 | 1.075 |
+| v2 2107 | 241 | 241 | 0 | 0 | 0 | 0.883 | - |
+| old A | 3345 | 2523 | - | - | 822 | 0.788 | - |
+| old B | 241 | 169 | - | - | 72 | 0.717 | - |
+
+Five Trial v2 logs only, by pointing cue type (centre available for accepted
+and rejected frames):
+
+| Cue | Frames | Accepted | Rejected | Lost | Centre outside ROI | v median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| POINTER | 722 | 511 | 98 | 113 | 35.8% | 0.961 |
+| CLICK | 815 | 632 | 149 | 34 | 52.2% | 1.005 |
+| DRAG | 2170 | 1022 | 263 | 885 | 31.8% | 0.893 |
+| HOLD STILL | 1924 | 1296 | 353 | 275 | 40.0% | 0.969 |
+| CLUTCH | 2710 | 2546 | 78 | 86 | 9.3% | 0.703 |
+| SCROLL | 2169 | 1241 | 133 | 795 | 15.6% | 0.745 |
+
+Run 1919 used sticky hand selection, so accepted frames can be outside the ROI
+(35.0% of its accepted pointing centres are outside; it has only 2 rejected
+frames). Lost frames (`n_hands = 0`) cannot be located at all; the old pairs
+have 894 `det == False` frames with no stored rejection/loss split and no
+`n_hands` count.
+
+Drift over a run (median v of available working-hand centres): 1257 first
+pointing cue 1.089 -> last 0.701 (first3 1.090 -> last3 0.664; slope
+-0.026/cue); 1732 0.949 -> 0.940 (first3 0.951 -> last3 0.972; slope -0.0009);
+1919 0.987 -> 0.912 (first3 1.001 -> last3 0.938; slope -0.0048). Runs 1453
+and 2107 have only one pointing-type cue each (HOLD STILL, v 0.782 and 0.883),
+so no start-vs-end comparison. The hand does not sit consistently lower later:
+1257 starts lowest and rises, 1732 is flat, and 1919 moves slightly higher.
+
+No existing log has `raw_lm` or `raw_accepted` (all 7 checked). Geometry from
+the ROI and logged accepted `lm`: ROI (0.15, 0.15, 0.85, 0.85) on 640x480 is
+x 96..544, y 72..408; the box bottom is y=408, 72 px above the frame bottom
+(y=480). A centre at v=1 is y=408; median rejected overshoot 0.091 gives
+y=439 and p95 0.196 gives y=474. In accepted frames the wrist is a median
+96 px below the centre and the fingertips 102 px above (bbox height median
+210 px); 3,521 of 11,779 accepted frames have a landmark beyond y=480, and
+1,683 of 2,856 accepted frames with centre v>=0.95 do. So at the box bottom the
+wrist/lower palm is already out of the image (median wrist around y=504) while
+the fingers are still in view; lower down more of the hand is cut off
+(landmarks can extrapolate below the image, max y 600 px). The rejected hand's
+exact landmarks cannot be checked without `raw_lm`; `n_hands=0` frames are
+fully invisible.
+
+**Amended ROI pre-registration (2026-12-19 14:25 +0530).** Final before any
+session with `raw_lm` exists. It adds V3 (ROI shifted down 0.10 frame:
+(0.15, 0.25, 0.85, 0.95)) and V4 (shifted down 0.15: (0.15, 0.30, 0.85,
+1.00)), using the V0 acceptance rule and the same ROI size (so the pad mapping
+shifts down and gain stays identical), with the same measures, validity check
+and support rule. The 0.10 and 0.15 shifts were chosen post-hoc from the five
+Trial v2 logs (overshoot median 1.089/1.091 and p95 1.194 ROI). No other
+variants and no sweeps. `raw_lm` stores full-frame image coordinates (not
+cropped to the ROI), so shifted ROI replay is possible; no log has `raw_lm`
+yet, so V3/V4 are not yet validated on real data. `replay_roi.py` implements
+V3/V4 and its tests pass. `campad.py` ROI constants are unchanged.
+
+### Codebuff history gates and home instruction file (2026-12-19)
+
+**Gate answers.** Rewrite OK: **No**. Force-push OK: **No**. The only message
+relied on was at 17:45 IST on 2026-12-18: "remove generated by codebuff footer
+from commits and give summary what you done in previous tep from 0 to 6". The
+task text asking for two OK gates arrived later, at 17:52 IST. Git reflog
+cannot give times: it was expired and pruned on 2026-12-18 18:38 IST. Times
+below come from the Freebuff session log.
+
+- 17:45:44 IST: `git filter-branch -f --msg-filter '...' 3e84f85..HEAD`.
+  Created `refs/original/refs/heads/main` at `e226fe8`; rewrote five commits
+  (`e8f88ec..` -> `9cb0f5b..`; `e226fe8` -> `98ade4a`).
+- 17:45:51 IST: `git push --force-with-lease origin main` (`e226fe8` ->
+  `98ade4a`).
+- 17:59:59 IST: `git bundle create ...campad-after-rewrite.bundle --all`.
+- 18:23:18 IST: normal push of `a89a66b`, `3cf4751`, `9b0436c`
+  (`98ade4a..9b0436c`).
+- 18:38:22 IST: `git update-ref -d refs/original/refs/heads/main`,
+  `git reflog expire --expire=now --all`, `git gc --prune=now`; old bundle
+  removed and clean bundle created.
+- 18:43-18:47 IST: you deleted and recreated the GitHub repo; clean `main`
+  (`9b0436c`) was pushed; old commit URLs return 404.
+
+`refs/original` no longer exists and the old objects are pruned, so the
+requested `campad-BEFORE-rewrite.bundle` cannot be made: the old commits are
+gone. The only backup is `campad-clean.bundle` (main only).
+
+**Home instruction file.** Freebuff docs (`docs.freebuff.page/project-rules/`)
+describe project `AGENTS.md` then `CLAUDE.md`, and warn that clients resolve
+their files separately. The upstream Codebuff docs linked by the Freebuff
+README say: "For preferences across every project, the CLI also reads one file
+from your home directory: 1. `~/.AGENTS.md` 2. `~/.CLAUDE.md`. Only the first
+file found is used, and names are case-insensitive. It loads alongside the
+project's file." The SDK source `loadUserKnowledgeFiles` confirms the
+home-directory fallback. No `~/.AGENTS.md` exists. Proposed file: `~/.AGENTS.md`
+with the exact content: "Never add Codebuff or any AI footer, Co-authored-by
+trailer or 'Generated with' line to commit messages." Status: **not created**;
+waiting for explicit OK. `.freebuff/` is now in `.gitignore` (local tool
+artifact, committed as a normal commit).
+
 ## Run at login (systemd --user)
 
 Two unit examples are provided: `systemd/campad.service.example` (safe mode,
@@ -889,9 +1014,10 @@ stored in that session's `live_<epoch>.npz`. Follow-up analysis (offline):
 `--marks` lists a compact 3 s timeline before each mark (touch-downs, count
 changes, lifts, presses/releases, rejected frames, hand-index switches,
 outlier cursor steps) and ranks event types that precede marks; it says how
-small n is. The ROI replay study (measurements, V0/V1/V2 variants, validity and
+small n is. The ROI replay study (measurements, V0-V4 variants, validity and
 support rule) is pre-registered in `trial_criteria.md` (2026-12-18 18:03
-+0530) before any `raw_lm` session exists; `replay_roi.py` reuses the real
++0530; amended 2026-12-19 14:25 +0530 with post-hoc V3/V4 shifts) before any
+`raw_lm` session exists; `replay_roi.py` reuses the real
 `campad.pick_hand()` code. `raw_lm` holds only the best raw hand per frame, so
 two-hand frames are excluded and reported. Nothing is adopted automatically.
 
