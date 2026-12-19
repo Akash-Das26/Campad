@@ -1107,32 +1107,54 @@ single-finger strokes at 5, 20, 50, 100 and 150 mm/s, 3 reps per cell,
 horizontal and vertical. Strokes are 20 mm long, except at 100 and 150 mm/s
 where they are 40 mm long (both within 20-40 mm). Each speed/axis cell starts
 with one dummy warm-up stroke at the target speed, so libinput has velocity
-history before the measured strokes. Strokes are sent at a nominal 60 Hz and
-paced with sleeps against `time.monotonic`; real sleep jitter is not measured.
+history before the measured strokes, and every warm-up and measured stroke
+starts with the cursor re-centred. Strokes are sent at a nominal 60 Hz and
+paced with sleeps against `time.monotonic`; the real event timestamps and sleep
+lateness are recorded per stroke (monotonic clock), with p50, p95 and max
+lateness per speed. A stroke is flagged late when its max lateness is above
+20 ms; the summary prints medians both with and without late strokes.
 The probe records the cursor position before and after each stroke with
 `hyprctl cursorpos` (read-only), so it needs no 20 Hz sampling, no clicks, no
 multi-finger contacts and no hand. Before creating any device it refuses to
 start if `campad.py` is running, if `campad.service` or `campad-full.service`
-is active, or if a device named `campad-virtual-touchpad` already exists. It
-then checks that the cursor is in the central 50% of the screen; if not it
-stops, or with `--move-cursor` (needs the user's OK) moves the cursor once to
-the screen centre with `hyprctl dispatch movecursor` (position move only). It
-runs three separate blocks: default settings; `sensitivity +0.5` via
+is active, or if a device named `campad-virtual-touchpad` already exists.
+After preflight, the only dispatched command is
+`hyprctl dispatch movecursor`, which moves the cursor to the screen centre
+(inside the central 50% region) before every warm-up and measured stroke.
+The dry run lists every planned move and makes no hyprctl calls. A stroke is
+clamped when the cursor ends within 3 px of a screen edge, or its net cursor
+travel is less than 50% of the median net travel of the same cell. Clamped
+strokes stay in the CSV with a flag, are counted per cell (`CLAMPED`), and
+are excluded from medians. The CSV also has `event_mono_s`, `lateness_ms` and
+`late` fields.
+
+It runs three separate blocks: default settings; `sensitivity +0.5` via
 `hyprctl keyword 'device[campad-virtual-touchpad]:sensitivity' 0.5`; and
 `accel_profile flat` via `hyprctl keyword 'device[campad-virtual-touchpad]:accel_profile' flat`.
-For each block the option is applied BEFORE the virtual device is created,
-because Hyprland may apply device options only at device creation. The device
-is closed and `hyprctl reload` runs after each block and on exit, including
-Ctrl-C and SIGTERM. On Hyprland 0.53.3 `hyprctl getoption` rejects per-device
-options (`no such option`). The script tries to parse "default speed" for the
-device from `hyprctl devices` and says when it is not shown; a change in
-measured gain between blocks is the real check. Results go to
+For each block the order is: remove options (`hyprctl reload`), apply the
+option (`hyprctl keyword`), then create the device, because Hyprland may apply
+device options only at device creation. The device is closed and `hyprctl
+reload` runs after each block and on exit, including Ctrl-C and SIGTERM. On
+Hyprland 0.53.3 `hyprctl getoption` rejects per-device options (`no such
+option`). The script tries to parse "default speed" for the device from
+`hyprctl devices` and says when it is not shown. The summary prints for each
+block that the script cannot confirm from hyprctl that a keyword applies to a
+device created after the keyword; the block-to-block change in measured gain
+is the only evidence.
+
+The pre-registered validity check is in `probes.md` (timestamp 2026-12-19
+20:29 IST, before any run): each default block cell at 5 and 20 mm/s
+(horizontal and vertical) must have median gain 8.0 to 13.0 px/mm inclusive
+from the primary summary (late strokes included). If a cell is missing, has
+no non-clamped strokes, or falls outside that range, the probe is INVALID and
+must be fixed. The sensitivity and flat blocks have no expectation; their
+results are compared with the default block. Results go to
 `~/.local/share/campad/recordings/gain_<epoch>.csv` and a summary table prints
-px/mm per speed and axis with n and the spread (max minus min). The script has
-a hard timeout of 60 s per block (the full 3-block matrix takes about 2-3 min,
-so run one `--block` at a time for a single 60 s limit). Cleanup on any exit
-lifts all contacts, closes the device and reloads Hyprland. `--dry-run` only
-prints the planned strokes and makes no hyprctl calls. Proposed commands:
+px/mm per speed and axis with n and the spread (max minus min), with and
+without late strokes, clamped counts, latency lines, and the validity result.
+The script has a hard timeout of 60 s per block, so run one `--block` at a
+time. Cleanup on any exit lifts all contacts, closes the device and reloads
+Hyprland. The planned commands are:
 
 ```bash
 .venv/bin/python gain_probe.py --dry-run
