@@ -89,10 +89,31 @@ class TestReplayRoi(unittest.TestCase):
         self.assertTrue(rows["V1"]["supported"])
         self.assertEqual(rows["V2"]["recovered"], 4)
         self.assertTrue(rows["V2"]["supported"])
+        self.assertEqual(rows["V3"]["recovered"], 4)
+        self.assertTrue(rows["V3"]["supported"])
+        self.assertEqual(rows["V4"]["recovered"], 4)
+        self.assertTrue(rows["V4"]["supported"])
         text = replay_roi.report(p, ev)
         self.assertIn("VALID", text)
         self.assertIn("raw_lm holds only the best raw hand", text)
-        self.assertIn("V1", text)
+        for name in ("V1", "V2", "V3", "V4"):
+            self.assertIn(name, text)
+        self.assertIn("V3/V4 = V0 rule on the ROI shifted down", text)
+
+    def test_v3_v4_shifted_roi_and_roi_restored(self):
+        p = self._path()
+        # 0.18 ROI outside the bottom: V3 limit 0.95 + 0.02 slack = 0.97 rejects
+        # (centre 0.976); V4 limit 1.00 + 0.02 slack = 1.02 accepts it.
+        build_log(p, make_frames(drift_outside=0.18))
+        ev = replay_roi.evaluate(replay_roi.load(p))
+        rows = ev["rows"]
+        self.assertEqual(rows["V1"]["recovered"], 0)
+        self.assertEqual(rows["V3"]["recovered"], 0)
+        self.assertEqual(rows["V4"]["recovered"], 4)
+        self.assertEqual(rows["V4"]["lifts"], 0)
+        self.assertTrue(rows["V4"]["supported"])
+        self.assertEqual(campad.ROI, (0.15, 0.15, 0.85, 0.85))
+        self.assertEqual(campad.ROI_SLACK, 0.02)
 
     def test_v1_rejects_beyond_005_and_jump_over_5mm_fails(self):
         p = self._path()

@@ -412,3 +412,32 @@ and the condition is not met. Nothing is adopted automatically; the result is a
 proposal.
 
 Implementation: `replay_roi.py` reuses `campad.pick_hand()` / `campad.in_roi()`.
+
+## ROI replay study amendment (pre-registered 2026-12-19 14:25 +0530)
+
+Written before any session log with `raw_lm` / `raw_accepted` exists. This
+amends the ROI replay study above. V0, V1 and V2 stay as written, with the
+same measurements, validity check and support rule. No other variants and no
+sweeps are added.
+
+The two shift values below were chosen post-hoc from the five Trial v2 logs
+(working-hand centre overshoot below the ROI in rejected frames: median
+1.089/1.091 ROI, p95 1.194 ROI). These V3/V4 variants are therefore labelled
+post-hoc.
+
+### Additional variants (only these)
+
+- V3: the same ROI size shifted down by 0.10 of the frame: ROI
+  (0.15, 0.25, 0.85, 0.95). A hand is accepted iff its centre lies inside this
+  shifted ROI plus `ROI_SLACK` (0.02 image units), the same rule as V0. No
+  tracking margin is added.
+- V4: the same with the ROI shifted down by 0.15 of the frame: ROI
+  (0.15, 0.30, 0.85, 1.00), same acceptance rule as V3.
+
+The ROI size is unchanged (0.70 of the frame height). The pad mapping shifts
+down with the ROI, so gain stays identical.
+
+`raw_lm` stores full-frame image coordinates (not cropped to the ROI), so a
+shifted ROI can be replayed from it. Frames with no detected hand
+(`n_hands == 0`) or no finite raw landmarks still cannot be recovered. No
+existing log has `raw_lm`, so V3/V4 cannot yet be validated on real data.

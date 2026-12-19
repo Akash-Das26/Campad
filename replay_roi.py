@@ -4,13 +4,18 @@
     .venv/bin/python replay_roi.py [live_*.npz ...]
 
 Reads logs that contain raw_lm / raw_accepted.  It reuses campad.pick_hand()
-and campad.in_roi() (no copy of the ROI rule) to replay three variants:
+and campad.in_roi() (no copy of the ROI rule) to replay five variants:
 
   V0  current behaviour (ROI + ROI_SLACK, as logged)
   V1  an already-tracked hand is rejected only if its centre is more than
       0.05 ROI units outside the ROI
   V2  the same with 0.10 ROI units
+  V3  the same ROI size shifted down by 0.10 of the frame (V0 rule on the
+      shifted ROI; same ROI size, so pad mapping and gain are unchanged)
+  V4  the same ROI size shifted down by 0.15 of the frame
 
+V3/V4 shifts were chosen post-hoc from the five Trial v2 logs (see
+ trial_criteria.md, 2026-12-19 amendment).
 No picker or engine behaviour is changed.  The output is a proposal only.
 
 raw_lm stores only the best raw hand per frame.  Frames with n_hands == 2
@@ -30,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import campad  # noqa: E402
 
 MARGINS = (0.05, 0.10)          # ROI-normalised units outside the ROI edge
+ROI_SHIFTS = (("V3", 0.10), ("V4", 0.15))   # frame-height fractions, downward
 JUMP_LIMIT_MM = 5.0
 LIFT_WITHIN_FRAMES = 3
 
@@ -63,19 +69,36 @@ def _slack(value):
         campad.ROI_SLACK = old
 
 
+@contextlib.contextmanager
+def _roi(value):
+    old = campad.ROI
+    campad.ROI = value
+    try:
+        yield
+    finally:
+        campad.ROI = old
+
+
 def _margin_to_image_slack(margin):
     """ROI-normalised outside margin -> image-coordinate slack for in_roi()."""
     return margin * (campad.ROI[2] - campad.ROI[0])
 
 
-def pick_in_roi(lm, slack=None):
-    """Run the real campad.pick_hand() with the current or a given slack."""
+def shifted_roi(shift):
+    """ROI shifted down by shift (frame-height fraction); same ROI size."""
+    return (campad.ROI[0], campad.ROI[1] + shift,
+            campad.ROI[2], campad.ROI[3] + shift)
+
+
+def pick_in_roi(lm, slack=None, roi=None):
+    """Run the real campad.pick_hand() with current/given slack and ROI."""
     res = FakeResult(lm)
-    if slack is None:
+    with contextlib.ExitStack() as stack:
+        if slack is not None:
+            stack.enter_context(_slack(slack))
+        if roi is not None:
+            stack.enter_context(_roi(roi))
         out_lm, hi = campad.pick_hand(res)
-    else:
-        with _slack(slack):
-            out_lm, hi = campad.pick_hand(res)
     return out_lm is not None and hi is not None
 
 
@@ -152,6 +175,19 @@ def replay(data):
             if ok:
                 tracked = True
             # A rejected but detected hand stays tracked (drift out and back).
+        variants[name] = out
+    for name, shift in ROI_SHIFTS:
+        roi_shift = shifted_roi(shift)
+        out = np.zeros(n, dtype=bool)
+        for k in range(n):
+            if not replayable[k]:
+                out[k] = bool(hand_i[k] >= 0)
+                continue
+            if not finite[k]:
+                out[k] = False
+                continue
+            lm = [(float(x), float(y)) for x, y in raw[k]]
+            out[k] = pick_in_roi(lm, roi=roi_shift)
         variants[name] = out
 
     # Accepted flags for excluded (two-hand) frames stay as logged: use hand_i.
@@ -236,7 +272,8 @@ def evaluate(data):
     accepted = r["accepted"]
     v0 = metrics(data, accepted["V0"])
     rows = {}
-    for name in ("V0", "V1", "V2"):
+    names = ("V0", "V1", "V2") + tuple(n for n, _ in ROI_SHIFTS)
+    for name in names:
         m = metrics(data, accepted[name])
         m["recovered"] = int(np.sum(accepted[name] & ~accepted["V0"]))
         if v0["lifts"] > 0:
@@ -269,7 +306,7 @@ def report(path, ev):
                % int(np.sum((r["n_hands"] > 0) & (r["hand_i"] < 0))))
     out.append("  variant  rejected longest_run lifts_after_rej removed_frac "
                "recovered reaccept jump_max_mm jump_ok supported")
-    for name in ("V0", "V1", "V2"):
+    for name in ("V0", "V1", "V2") + tuple(n for n, _ in ROI_SHIFTS):
         m = rows[name]
         jm = "-" if m["jump_max"] is None else "%.2f" % m["jump_max"]
         rf = "-" if m["removed_frac"] is None else "%.0f%%" % (100.0 * m["removed_frac"])
@@ -280,6 +317,8 @@ def report(path, ev):
                       "YES" if m["supported"] else "no"))
     out.append("  rule: supported = removes >= 50%% of rejection-caused contact lifts and "
                "no measured re-acceptance pointer jump > %.1f mm." % JUMP_LIMIT_MM)
+    out.append("  V3/V4 = V0 rule on the ROI shifted down 0.10/0.15 of the frame "
+               "(same ROI size, gain unchanged; post-hoc values from the five Trial v2 logs).")
     out.append("  NOTE: raw_lm holds only the best raw hand per frame; two-hand effects "
                "cannot be replayed. Proposal only; nothing adopted.")
     return "\n".join(out)
