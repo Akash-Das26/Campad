@@ -69,8 +69,28 @@ class FakeClock:
         return self.t
 
 
-def _args(block="default", dry_run=False, move_cursor=False):
-    return argparse.Namespace(block=block, dry_run=dry_run, move_cursor=move_cursor)
+class ControlledClock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def timed_sleep(clock, overshoot):
+    def sleep(seconds):
+        clock.t += max(0.0, seconds) + overshoot
+    return sleep
+
+
+def _args(block="default", dry_run=False):
+    return argparse.Namespace(block=block, dry_run=dry_run)
+
+
+def _summary_row(block="sensitivity", speed=20.0, axis="horizontal",
+                 gain=10.0, clamped=False, late=False):
+    return dict(block=block, speed=speed, axis=axis, gain=gain,
+                clamped=clamped, late=late, lateness_ms=[0.0, 0.0])
 
 
 class TestGainProbe(unittest.TestCase):
@@ -122,6 +142,9 @@ class TestGainProbe(unittest.TestCase):
     def _csv_files(self):
         return sorted(glob.glob(os.path.join(self.tmp.name, "gain_*.csv")))
 
+    def _dispatches(self, hypr):
+        return [c for c in hypr.calls if c and c[0] == "dispatch"]
+
     def test_dry_run_prints_plan_and_makes_no_calls(self):
         def no_calls(*a):
             raise AssertionError("hyprctl called in dry run")
@@ -137,6 +160,8 @@ class TestGainProbe(unittest.TestCase):
         text = out.getvalue()
         self.assertEqual(rc, 0)
         self.assertIn("DRY RUN", text)
+        self.assertIn("movecursor->screen centre", text)
+        self.assertIn("planned movecursor calls per block: 2", text)
         self.assertIn("speed=150.0 mm/s", text)
         self.assertIn("axis=horizontal", text)
         self.assertIn("warm-up", text)
@@ -164,6 +189,10 @@ class TestGainProbe(unittest.TestCase):
         self.assertEqual(gain_probe.parse_cursorpos("960, 600\n"), (960, 600))
         self.assertTrue(gain_probe.in_centre((960, 600), (1920, 1200)))
         self.assertFalse(gain_probe.in_centre((100, 600), (1920, 1200)))
+        self.assertEqual(gain_probe.centre_point((1920, 1200)), (960, 600))
+        self.assertTrue(gain_probe.near_edge((1919, 600), (1920, 1200)))
+        self.assertTrue(gain_probe.near_edge((2, 600), (1920, 1200)))
+        self.assertFalse(gain_probe.near_edge((1915, 600), (1920, 1200)))
 
     def test_parse_default_speed(self):
         text = ("Mice:\n\tMouse at x\nTouch Devices:\n"
@@ -190,6 +219,7 @@ class TestGainProbe(unittest.TestCase):
         self.assertIn("REFUSE: campad.py is running", text)
         self.assertEqual(hypr.pad_created_at, [])
         self.assertFalse(pad.updates)
+        self.assertEqual(self._dispatches(hypr), [])
 
     def test_preflight_refuses_active_service(self):
         hypr = FakeHypr()
@@ -202,6 +232,7 @@ class TestGainProbe(unittest.TestCase):
         self.assertIn("REFUSE: campad-full.service is active", text)
         self.assertEqual(hypr.pad_created_at, [])
         self.assertFalse(pad.updates)
+        self.assertEqual(self._dispatches(hypr), [])
 
     def test_preflight_refuses_existing_device(self):
         hypr = FakeHypr(present=True)
@@ -210,18 +241,39 @@ class TestGainProbe(unittest.TestCase):
         self.assertIn("REFUSE: device campad-virtual-touchpad already exists", text)
         self.assertEqual(hypr.pad_created_at, [])
         self.assertFalse(pad.updates)
+        self.assertEqual(self._dispatches(hypr), [])
 
-    def test_refuses_cursor_outside_centre(self):
-        hypr = FakeHypr(cursors=[(5, 5)])
+    def test_initial_cursor_outside_is_recentred_after_preflight(self):
+        hypr = FakeHypr(cursors=[(5, 5), (960, 600), (960, 600), (1060, 600)])
         rc, text, _pad = self._run(_args(), hypr)
-        self.assertEqual(rc, 2)
-        self.assertIn("REFUSE", text)
-        self.assertEqual(hypr.pad_created_at, [])
+        self.assertEqual(rc, 0, text)
+        self.assertIn("initial cursor is outside", text)
+        self.assertIn(("dispatch", "movecursor", "960", "600"), hypr.calls)
+        dispatches = self._dispatches(hypr)
+        self.assertTrue(dispatches)
+        self.assertTrue(all(c[:2] == ("dispatch", "movecursor")
+                            for c in dispatches))
+        first_devices = hypr.calls.index(("devices",))
+        first_dispatch = hypr.calls.index(dispatches[0])
+        self.assertLess(first_devices, first_dispatch)
         self.assertFalse(any(c and c[0] == "keyword" for c in hypr.calls))
 
-    def test_move_cursor_then_stroke_and_cleanup(self):
-        hypr = FakeHypr(cursors=[(5, 5), (960, 600), (960, 600), (1060, 600)])
-        rc, text, pad = self._run(_args(move_cursor=True), hypr)
+    def test_every_warmup_and_stroke_recentres_only_movecursor(self):
+        gain_probe.SPEEDS_MM_S = (100.0,)
+        gain_probe.REPS = 2
+        gain_probe.AXES = ("horizontal", "vertical")
+        hypr = FakeHypr(cursors=[(960, 600)])
+        rc, text, _pad = self._run(_args(), hypr)
+        self.assertEqual(rc, 0, text)
+        dispatches = self._dispatches(hypr)
+        self.assertEqual(len(dispatches), 2 * (1 + 2))
+        self.assertTrue(all(c == ("dispatch", "movecursor", "960", "600")
+                            for c in dispatches))
+        self.assertTrue(gain_probe.in_centre((960, 600), (1920, 1200)))
+
+    def test_stroke_and_cleanup(self):
+        hypr = FakeHypr(cursors=[(960, 600), (960, 600), (960, 600), (1060, 600)])
+        rc, text, pad = self._run(_args(), hypr)
         self.assertEqual(rc, 0, text)
         self.assertIn(("dispatch", "movecursor", "960", "600"), hypr.calls)
         self.assertTrue(any(c == ("keyword",) or (c and c[0] == "keyword")
@@ -230,20 +282,25 @@ class TestGainProbe(unittest.TestCase):
         self.assertTrue(pad.closed)
         self.assertEqual(pad.updates[-1][0], [])
         self.assertTrue(any(c == ("reload",) for c in hypr.calls))
-        # every update is either one contact or no contact, never a click
         self.assertTrue(all(click is False for _c, click in pad.updates))
         self.assertTrue(all(len(contacts) <= 1 for contacts, _c in pad.updates))
+        self.assertTrue(all(c[:2] == ("dispatch", "movecursor")
+                            for c in self._dispatches(hypr)))
 
     def test_option_is_applied_before_device_creation(self):
-        hypr = FakeHypr(cursors=[(960, 600), (960, 600), (1000, 600)])
+        hypr = FakeHypr(cursors=[(960, 600), (960, 600), (960, 600), (1000, 600)])
         rc, text, _pad = self._run(_args(block="sensitivity"), hypr)
         self.assertEqual(rc, 0, text)
         kw = ("keyword", "device[campad-virtual-touchpad]:sensitivity", "0.5")
         self.assertIn(kw, hypr.calls)
         self.assertLess(hypr.calls.index(kw), hypr.pad_created_at[0])
+        reload_i = hypr.calls.index(("reload",))
+        self.assertLess(reload_i, hypr.calls.index(kw))
+        self.assertIn("NOTE block sensitivity", text)
+        self.assertIn("cannot confirm from hyprctl", text)
 
     def test_sensitivity_keyword_and_getoption_note(self):
-        hypr = FakeHypr(cursors=[(960, 600), (960, 600), (1000, 600)])
+        hypr = FakeHypr(cursors=[(960, 600), (960, 600), (960, 600), (1000, 600)])
         rc, text, _pad = self._run(_args(block="sensitivity"), hypr)
         self.assertEqual(rc, 0, text)
         kw = ("keyword", "device[campad-virtual-touchpad]:sensitivity", "0.5")
@@ -256,19 +313,20 @@ class TestGainProbe(unittest.TestCase):
         self.assertIn((("reload",)), hypr.calls)
 
     def test_flat_keyword(self):
-        hypr = FakeHypr(cursors=[(960, 600), (960, 600), (1000, 600)])
+        hypr = FakeHypr(cursors=[(960, 600), (960, 600), (960, 600), (1000, 600)])
         rc, text, _pad = self._run(_args(block="flat"), hypr)
         self.assertEqual(rc, 0, text)
         self.assertIn((("keyword", "device[campad-virtual-touchpad]:accel_profile",
                         "flat")), hypr.calls)
         self.assertIn((("reload",)), hypr.calls)
+        self.assertIn("NOTE block flat", text)
 
     def test_csv_and_summary_spread(self):
         gain_probe.SPEEDS_MM_S = (20.0,)
         gain_probe.REPS = 2
-        # two strokes of 20 mm: dx 100 (5.0 px/mm) and dx 60 (3.0 px/mm)
-        hypr = FakeHypr(cursors=[(960, 600), (960, 600), (1060, 600),
-                                 (1060, 600), (1120, 600)])
+        # two 20 mm strokes from centre: dx 100 (5.0 px/mm) and dx 60 (3.0 px/mm)
+        hypr = FakeHypr(cursors=[(960, 600), (960, 600), (960, 600), (1060, 600),
+                                 (960, 600), (1020, 600)])
         rc, text, _pad = self._run(_args(), hypr)
         self.assertEqual(rc, 0, text)
         files = self._csv_files()
@@ -279,11 +337,167 @@ class TestGainProbe(unittest.TestCase):
         self.assertEqual(tuple(rows[0].keys()), gain_probe.CSV_FIELDS)
         self.assertAlmostEqual(float(rows[0]["gain_px_per_mm"]), 5.0)
         self.assertAlmostEqual(float(rows[1]["gain_px_per_mm"]), 3.0)
+        self.assertEqual(rows[0]["clamped"], "False")
+        self.assertEqual(rows[1]["clamped"], "False")
+        self.assertTrue(rows[0]["event_mono_s"])
         self.assertIn("CSV: " + files[0], text)
-        self.assertIn("SUMMARY block speed_mm_s axis n median_px_per_mm", text)
+        self.assertIn("SUMMARY (late strokes included; clamped excluded)", text)
         self.assertIn("spread_px_per_mm", text)
         self.assertIn("4.000", text)   # median of 5 and 3
         self.assertIn("2.000", text)   # spread max - min
+        self.assertIn("NOTE block default", text)
+
+    def test_clamped_strokes_flagged_excluded_and_counted(self):
+        gain_probe.SPEEDS_MM_S = (20.0,)
+        gain_probe.REPS = 3
+        # centre cursor before each stroke; after: 1060 (dx100), 1919 (edge),
+        # 980 (dx20, low travel)
+        hypr = FakeHypr(cursors=[(960, 600), (960, 600),
+                                 (960, 600), (1060, 600),
+                                 (960, 600), (1919, 600),
+                                 (960, 600), (980, 600)])
+        rc, text, _pad = self._run(_args(), hypr)
+        self.assertEqual(rc, 0, text)
+        files = self._csv_files()
+        self.assertEqual(len(files), 1, files)
+        with open(files[0], newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["clamped"], "False")
+        self.assertEqual(rows[1]["clamped"], "True")
+        self.assertEqual(rows[1]["clamp_reason"], "edge")
+        self.assertEqual(rows[2]["clamped"], "True")
+        self.assertEqual(rows[2]["clamp_reason"], "low_travel")
+        self.assertIn("CLAMPED(edge)", text)
+        self.assertIn("CLAMPED(low_travel)", text)
+        self.assertIn("CLAMPED default", text)
+        clamped_lines = [ln for ln in text.splitlines()
+                         if ln.startswith("CLAMPED ")]
+        self.assertTrue(clamped_lines)
+        self.assertEqual(clamped_lines[0].split()[-1], "2")
+        included = [ln for ln in text.splitlines()
+                    if ln.startswith("SUMMARY default")
+                    and "20.0" in ln and "horizontal" in ln]
+        self.assertEqual(len(included), 2)
+        self.assertEqual(included[0].split()[4], "1")
+        self.assertAlmostEqual(float(included[0].split()[5]), 5.0)
+
+    def test_summary_with_and_without_late_strokes(self):
+        rows = [
+            _summary_row(gain=10.0),
+            _summary_row(gain=12.0),
+            _summary_row(gain=100.0, late=True),
+            _summary_row(gain=999.0, clamped=True),
+        ]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            gain_probe.summarize(rows)
+        text = out.getvalue()
+        lines = [ln for ln in text.splitlines()
+                 if ln.startswith("SUMMARY sensitivity")
+                 and "20.0" in ln and "horizontal" in ln]
+        self.assertEqual(len(lines), 2)
+        inc, exc = lines
+        self.assertEqual(inc.split()[4], "3")
+        self.assertAlmostEqual(float(inc.split()[5]), 12.0)
+        self.assertEqual(exc.split()[4], "2")
+        self.assertAlmostEqual(float(exc.split()[5]), 11.0)
+        clamped = [ln for ln in text.splitlines()
+                   if ln.startswith("CLAMPED ")]
+        late = [ln for ln in text.splitlines() if ln.startswith("LATE ")]
+        self.assertEqual(clamped[0].split()[-1], "1")
+        self.assertEqual(late[0].split()[-1], "1")
+        self.assertIn("NOTE block sensitivity", text)
+        self.assertIn("cannot confirm from hyprctl", text)
+
+    def test_block_notes_printed_for_each_block(self):
+        rows = [_summary_row(block="default"), _summary_row(block="flat")]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            gain_probe.summarize(rows)
+        text = out.getvalue()
+        self.assertIn("NOTE block default", text)
+        self.assertIn("NOTE block flat", text)
+        for ln in text.splitlines():
+            if ln.startswith("NOTE block "):
+                self.assertIn("cannot confirm from hyprctl", ln)
+                self.assertIn("block-to-block change in measured gain", ln)
+
+    def test_validity_check_valid_invalid_and_not_applicable(self):
+        old_axes = gain_probe.AXES
+        gain_probe.AXES = ("horizontal", "vertical")
+        try:
+            rows = []
+            for speed in gain_probe.VALIDITY_SPEEDS:
+                for axis in gain_probe.AXES:
+                    rows.append(_summary_row(block="default", speed=speed,
+                                             axis=axis, gain=10.0))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                gain_probe.summarize(rows)
+            self.assertIn("PROBE VALID", out.getvalue())
+            rows[-1]["gain"] = 7.0
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                gain_probe.summarize(rows)
+            self.assertIn("PROBE INVALID", out.getvalue())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                gain_probe.summarize(rows[:-1])
+            self.assertIn("PROBE INVALID", out.getvalue())
+            self.assertIn("no non-clamped strokes", out.getvalue())
+        finally:
+            gain_probe.AXES = old_axes
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            gain_probe.summarize([_summary_row(block="sensitivity")])
+        self.assertIn("VALIDITY not applicable", out.getvalue())
+
+    def test_event_times_and_late_flag_recorded(self):
+        gain_probe.SPEEDS_MM_S = (20.0,)
+        gain_probe.TIMEOUT_S = 1000.0
+        clock = ControlledClock(1000.0)
+        hypr = FakeHypr(cursors=[(960, 600), (960, 600),
+                                 (960, 600), (1060, 600)])
+        rc, text, _pad = self._run(
+            _args(), hypr, clock=clock, sleep=timed_sleep(clock, 0.030))
+        self.assertEqual(rc, 0, text)
+        files = self._csv_files()
+        with open(files[0], newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["late"], "True")
+        self.assertGreater(float(row["lateness_max_ms"]), 20.0)
+        events = [float(v) for v in row["event_mono_s"].split(";") if v]
+        lateness = [float(v) for v in row["lateness_ms"].split(";") if v]
+        self.assertEqual(len(events), 60)
+        self.assertEqual(len(lateness), 60)
+        self.assertEqual(events, sorted(events))
+        self.assertIn("LATE(max=", text)
+        late_lines = [ln for ln in text.splitlines() if ln.startswith("LATE ")]
+        self.assertEqual(late_lines[0].split()[-1], "1")
+        self.assertIn("LATENCY default", text)
+        self.assertIn("LATENCY block speed_mm_s n_events p50_ms p95_ms max_ms",
+                      text)
+
+    def test_lateness_below_threshold_not_late(self):
+        gain_probe.SPEEDS_MM_S = (20.0,)
+        gain_probe.TIMEOUT_S = 1000.0
+        clock = ControlledClock(2000.0)
+        hypr = FakeHypr(cursors=[(960, 600), (960, 600),
+                                 (960, 600), (1060, 600)])
+        rc, text, _pad = self._run(
+            _args(), hypr, clock=clock, sleep=timed_sleep(clock, 0.005))
+        self.assertEqual(rc, 0, text)
+        files = self._csv_files()
+        with open(files[0], newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(rows[0]["late"], "False")
+        self.assertLessEqual(float(rows[0]["lateness_max_ms"]), 20.0)
+        self.assertNotIn("LATE(max=", text)
+        late_lines = [ln for ln in text.splitlines() if ln.startswith("LATE ")]
+        self.assertEqual(late_lines[0].split()[-1], "0")
 
     def test_timeout_lifts_contacts_closes_pad_reloads(self):
         gain_probe.TIMEOUT_S = 0.5

@@ -23,6 +23,16 @@ per-device options on Hyprland 0.53.3 ("no such option"). The script tries to
 parse "default speed" for the device from `hyprctl devices`; if it is not
 shown, it says so. A change in measured gain between blocks is the real check.
 
+After preflight passes, the cursor is moved to the screen centre with
+`hyprctl dispatch movecursor` before every warm-up and measured stroke. Only
+that position move is dispatched. Clamped strokes (cursor ends within 3 px of
+a screen edge, or net travel is less than half the median travel of the same
+cell) are flagged in the CSV, counted per cell, and excluded from medians. The
+real event times and sleep lateness are recorded per stroke; strokes with max
+lateness above 20 ms are flagged late, and the summary is printed with and
+without late strokes. The default 5 and 20 mm/s cells have a pre-registered
+validity check in probes.md.
+
 Each speed/axis cell starts with one dummy warm-up stroke at the target speed.
 Strokes at 100 mm/s or more are 40 mm long (not 20 mm) to give libinput more
 velocity history. Results go to gain_<epoch>.csv in campad.REC_DIR and a
@@ -36,6 +46,7 @@ import argparse
 import contextlib
 import csv
 import json
+import math
 import os
 import re
 import signal
@@ -62,9 +73,17 @@ TIMEOUT_S = 60.0            # hard timeout for one block
 PRE_S = 0.03                # wait after lifting before reading the cursor
 SETTLE_S = 0.10             # wait after a stroke before reading the cursor
 CENTRE_MARGIN = 0.25        # cursor must be inside the central 50% of the screen
+EDGE_MARGIN_PX = 3          # clamped if the cursor ends this close to an edge
+CLAMP_TRAVEL_FRACTION = 0.5  # clamped if net travel is below this share of median
+LATE_MS = 20.0              # late if max sleep lateness is above this
+VALIDITY_BLOCK = "default"
+VALIDITY_SPEEDS = (5.0, 20.0)
+VALIDITY_RANGE = (8.0, 13.0)
 CSV_FIELDS = ("block", "speed_mm_s", "axis", "rep", "length_mm", "duration_s",
               "before_x", "before_y", "after_x", "after_y", "dx", "dy",
-              "gain_px_per_mm", "edge")
+              "net_travel_px", "gain_px_per_mm", "edge", "clamped",
+              "clamp_reason", "lateness_p50_ms", "lateness_p95_ms",
+              "lateness_max_ms", "late", "event_mono_s", "lateness_ms")
 BLOCKS = (
     ("default", None, None),
     ("sensitivity", "sensitivity", "0.5"),
@@ -169,6 +188,37 @@ def in_centre(pos, size, margin=CENTRE_MARGIN):
     w, h = size
     return (margin * w <= x <= (1.0 - margin) * w
             and margin * h <= y <= (1.0 - margin) * h)
+
+
+def near_edge(pos, size, margin=EDGE_MARGIN_PX):
+    """True if pos is within margin px of any screen edge."""
+    x, y = pos
+    w, h = size
+    return (x <= margin or y <= margin
+            or x >= w - 1 - margin or y >= h - 1 - margin)
+
+
+def centre_point(size):
+    w, h = size
+    return w // 2, h // 2
+
+
+def centre_cursor(size):
+    """Move the cursor to the screen centre (position only), then read it.
+
+    Only this movecursor dispatch is allowed. The target must lie inside the
+    central region. Called only after preflight has passed.
+    """
+    target = centre_point(size)
+    if not in_centre(target, size):
+        raise RuntimeError(f"refuse to move cursor to {target}: not in central region")
+    rc, out, err = hyprctl("dispatch", "movecursor", str(target[0]), str(target[1]))
+    if rc != 0:
+        raise RuntimeError(f"hyprctl movecursor failed: rc={rc} {out!r} {err!r}")
+    pos = get_cursorpos()
+    if not in_centre(pos, size):
+        raise RuntimeError(f"cursor {pos} is not in the central region after move")
+    return pos
 
 
 def make_pad():
@@ -294,11 +344,17 @@ def _endpoints(axis, length_mm):
 
 
 def run_stroke(pad, stroke, deadline, clock=time.monotonic, sleep=time.sleep):
-    """Send one straight single-finger stroke; contacts are lifted at the end."""
+    """Send one straight single-finger stroke and return event data.
+
+    Returns (event_times, lateness_ms): the real monotonic time of each
+    movement update and (actual - target) in ms for that update.
+    """
     start, end = _endpoints(stroke["axis"], stroke["length_mm"])
     duration = stroke["duration_s"]
     steps = max(2, int(duration * EVENT_HZ))
     t0 = clock()
+    events = []
+    lateness = []
     pad.update([(start[0], start[1])], False)
     try:
         for k in range(1, steps + 1):
@@ -309,36 +365,148 @@ def run_stroke(pad, stroke, deadline, clock=time.monotonic, sleep=time.sleep):
             wait = target - now
             if wait > 0:
                 sleep(min(wait, max(0.0, deadline - now)))
-            if clock() > deadline:
+            event_t = clock()
+            if event_t > deadline:
                 raise ProbeTimeout
+            events.append(event_t)
+            lateness.append((event_t - target) * 1000.0)
             frac = k / steps
             pad.update([(start[0] + (end[0] - start[0]) * frac,
                          start[1] + (end[1] - start[1]) * frac)], False)
     finally:
         pad.update([], False)
+    return events, lateness
 
 
-def _median(values):
+def _percentile(values, p):
     vals = sorted(values)
     n = len(vals)
     if not n:
         return None
-    if n % 2:
-        return vals[n // 2]
-    return 0.5 * (vals[n // 2 - 1] + vals[n // 2])
+    if n == 1:
+        return vals[0]
+    pos = (n - 1) * p
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return vals[lo]
+    return vals[lo] + (vals[hi] - vals[lo]) * (pos - lo)
+
+
+def _median(values):
+    return _percentile(values, 0.5)
+
+
+def mark_clamped(rows):
+    """Set clamped/clamp_reason on rows of one block/speed/axis cell."""
+    median_travel = _median([r["net_travel"] for r in rows])
+    for r in rows:
+        edge_clamped = bool(r["edge"])
+        travel_clamped = (median_travel is not None
+                          and r["net_travel"]
+                          < CLAMP_TRAVEL_FRACTION * median_travel)
+        reasons = []
+        if edge_clamped:
+            reasons.append("edge")
+        if travel_clamped:
+            reasons.append("low_travel")
+        r["clamped"] = edge_clamped or travel_clamped
+        r["clamp_reason"] = "+".join(reasons)
+    return rows
+
+
+def _stats_line(prefix, block, speed, axis, gains):
+    n = len(gains)
+    if n:
+        med = _median(gains)
+        lo, hi = min(gains), max(gains)
+        return (f"{prefix} {block:12s} {speed:10.1f} {axis:10s} {n:2d} "
+                f"{med:16.3f} {lo:13.3f} {hi:13.3f} {hi - lo:16.3f}")
+    return (f"{prefix} {block:12s} {speed:10.1f} {axis:10s} {n:2d} "
+            "             n/a           n/a           n/a              n/a")
+
+
+def validity_report(results):
+    """Return (applicable, valid, lines) for the pre-registered check."""
+    default = [r for r in results if r["block"] == VALIDITY_BLOCK]
+    if not default:
+        return False, None, [
+            "VALIDITY not applicable: default block was not run; sensitivity "
+            "and flat have no expectation and are compared with the default block."]
+    ok = True
+    lines = []
+    lo, hi = VALIDITY_RANGE
+    for speed in VALIDITY_SPEEDS:
+        for axis in AXES:
+            rows = [r for r in default if r["speed"] == speed
+                    and r["axis"] == axis and not r["clamped"]]
+            if not rows:
+                ok = False
+                lines.append(f"VALIDITY default speed={speed:5.1f} axis={axis:10s} "
+                             "INVALID (no non-clamped strokes)")
+                continue
+            med = _median([r["gain"] for r in rows])
+            good = lo <= med <= hi
+            if not good:
+                ok = False
+            lines.append(f"VALIDITY default speed={speed:5.1f} axis={axis:10s} "
+                         f"n={len(rows):2d} median={med:8.3f} px/mm "
+                         f"range={lo:.1f}-{hi:.1f} -> "
+                         f"{'VALID' if good else 'INVALID'}")
+    lines.append(f"PROBE {'VALID' if ok else 'INVALID'}")
+    return True, ok, lines
 
 
 def summarize(results):
     groups = {}
     for r in results:
-        groups.setdefault((r["block"], r["speed"], r["axis"]), []).append(r["gain"])
-    print("SUMMARY block speed_mm_s axis n median_px_per_mm min_px_per_mm "
-          "max_px_per_mm spread_px_per_mm", flush=True)
-    for (block, speed, axis), gains in sorted(groups.items()):
-        med = _median(gains)
-        lo, hi = min(gains), max(gains)
-        print(f"SUMMARY {block:12s} {speed:10.1f} {axis:10s} {len(gains):2d} "
-              f"{med:16.3f} {lo:13.3f} {hi:13.3f} {hi - lo:16.3f}", flush=True)
+        groups.setdefault((r["block"], r["speed"], r["axis"]), []).append(r)
+    for block in sorted({r["block"] for r in results}):
+        if block == "default":
+            action = "applies hyprctl reload only"
+        else:
+            action = "applies the keyword before device creation"
+        print(f"NOTE block {block}: remove options, apply option, create device "
+              f"({action}); cannot confirm from hyprctl that a keyword applies "
+              "to a device created after the keyword; the block-to-block change "
+              "in measured gain is the only evidence.", flush=True)
+    header = ("block speed_mm_s axis n median_px_per_mm min_px_per_mm "
+              "max_px_per_mm spread_px_per_mm")
+    print("SUMMARY (late strokes included; clamped excluded) " + header, flush=True)
+    for (block, speed, axis), rows in sorted(groups.items()):
+        gains = [r["gain"] for r in rows if not r["clamped"]]
+        print(_stats_line("SUMMARY", block, speed, axis, gains), flush=True)
+    print("SUMMARY (late strokes excluded; clamped excluded) " + header, flush=True)
+    for (block, speed, axis), rows in sorted(groups.items()):
+        gains = [r["gain"] for r in rows
+                 if not r["clamped"] and not r["late"]]
+        print(_stats_line("SUMMARY", block, speed, axis, gains), flush=True)
+    for (block, speed, axis), rows in sorted(groups.items()):
+        clamped = sum(1 for r in rows if r["clamped"])
+        late = sum(1 for r in rows if r["late"])
+        print(f"CLAMPED {block:12s} {speed:10.1f} {axis:10s} {clamped:2d}",
+              flush=True)
+        print(f"LATE {block:12s} {speed:10.1f} {axis:10s} {late:2d}",
+              flush=True)
+    latency_groups = {}
+    for r in results:
+        key = (r["block"], r["speed"])
+        latency_groups.setdefault(key, []).append(r)
+    print("LATENCY block speed_mm_s n_events p50_ms p95_ms max_ms "
+          "late_strokes", flush=True)
+    for (block, speed), rows in sorted(latency_groups.items()):
+        vals = [v for r in rows for v in r.get("lateness_ms", [])]
+        if not vals:
+            print(f"LATENCY {block:12s} {speed:10.1f} 0 n/a n/a n/a "
+                  f"{sum(1 for r in rows if r['late']):2d}", flush=True)
+            continue
+        p50 = _percentile(vals, 0.5)
+        p95 = _percentile(vals, 0.95)
+        print(f"LATENCY {block:12s} {speed:10.1f} {len(vals):8d} "
+              f"{p50:6.2f} {p95:6.2f} {max(vals):6.2f} "
+              f"{sum(1 for r in rows if r['late']):2d}", flush=True)
+    for line in validity_report(results)[2]:
+        print(line, flush=True)
 
 
 def _close_pad(pad):
@@ -355,14 +523,44 @@ def _close_pad(pad):
     print("cleanup: all contacts lifted, device closed", flush=True)
 
 
-def _write_row(writer, fh, name, stroke, before, after, dx, dy, gain, edge):
-    writer.writerow(dict(block=name, speed_mm_s=stroke["speed"],
-                         axis=stroke["axis"], rep=stroke["rep"],
-                         length_mm=stroke["length_mm"],
-                         duration_s=stroke["duration_s"],
-                         before_x=before[0], before_y=before[1],
-                         after_x=after[0], after_y=after[1],
-                         dx=dx, dy=dy, gain_px_per_mm=gain, edge=edge))
+def _write_row(writer, fh, name, stroke, before, after, dx, dy, gain, row):
+    writer.writerow(dict(
+        block=name, speed_mm_s=stroke["speed"], axis=stroke["axis"],
+        rep=stroke["rep"], length_mm=stroke["length_mm"],
+        duration_s=stroke["duration_s"],
+        before_x=before[0], before_y=before[1],
+        after_x=after[0], after_y=after[1], dx=dx, dy=dy,
+        net_travel_px=row["net_travel"], gain_px_per_mm=gain,
+        edge=row["edge"], clamped=row["clamped"],
+        clamp_reason=row["clamp_reason"],
+        lateness_p50_ms=row["lateness_p50_ms"],
+        lateness_p95_ms=row["lateness_p95_ms"],
+        lateness_max_ms=row["lateness_max_ms"], late=row["late"],
+        event_mono_s=";".join(f"{t:.6f}" for t in row["events"]),
+        lateness_ms=";".join(f"{v:.3f}" for v in row["lateness_ms"])))
+    fh.flush()
+
+
+def _flush_block(block_rows, writer, fh):
+    groups = {}
+    for r in block_rows:
+        groups.setdefault((r["block"], r["speed"], r["axis"]), []).append(r)
+    for rows in groups.values():
+        mark_clamped(rows)
+    for r in block_rows:
+        _write_row(writer, fh, r["block"], r, r["before"], r["after"],
+                   r["dx"], r["dy"], r["gain"], r)
+        flags = []
+        if r["clamped"]:
+            flags.append(f"CLAMPED({r['clamp_reason']})")
+        if r["late"]:
+            flags.append(f"LATE(max={r['lateness_max_ms']:.1f}ms)")
+        note = " " + " ".join(flags) if flags else ""
+        print(f"  {r['block']} speed={r['speed']:5.1f} "
+              f"axis={r['axis']:10s} rep={r['rep']}/{REPS} "
+              f"cursor {r['before']}->{r['after']} "
+              f"d=({r['dx']},{r['dy']}) gain={r['gain']:.3f} px/mm{note}",
+              flush=True)
     fh.flush()
 
 
@@ -374,17 +572,8 @@ def _run_probe_real(args, clock=time.monotonic, sleep=time.sleep):
     pos = get_cursorpos()
     print(f"screen size: {size[0]}x{size[1]}; cursor: {pos}", flush=True)
     if not in_centre(pos, size):
-        if args.move_cursor:
-            cx, cy = size[0] // 2, size[1] // 2
-            rc, out, err = hyprctl("dispatch", "movecursor", str(cx), str(cy))
-            print(f"hyprctl dispatch movecursor {cx} {cy} -> rc={rc} "
-                  f"out={out!r} err={err!r}", flush=True)
-            pos = get_cursorpos()
-            print(f"cursor after move: {pos}", flush=True)
-        if not in_centre(pos, size):
-            print("REFUSE: cursor is not in the screen centre area; hold it there "
-                  "or pass --move-cursor", flush=True)
-            return 2
+        print("note: initial cursor is outside the central region; it will be "
+              "re-centred before the first stroke", flush=True)
 
     by_name = {b[0]: b for b in BLOCKS}
     names = [b[0] for b in BLOCKS] if args.block == "all" else [args.block]
@@ -407,6 +596,7 @@ def _run_probe_real(args, clock=time.monotonic, sleep=time.sleep):
                 remove_options()
                 apply_option(opt, value)
                 pad = make_pad()
+                block_rows = []
                 try:
                     ok, out, _err = device_present()
                     print(f"device {DEVICE!r} listed by hyprctl devices: {ok}",
@@ -432,44 +622,47 @@ def _run_probe_real(args, clock=time.monotonic, sleep=time.sleep):
                             if key != last_key:
                                 pad.update([], False)
                                 sleep(PRE_S)
+                                centre_cursor(size)
                                 run_stroke(pad, warmup_stroke(stroke["speed"],
                                                               stroke["axis"]),
                                            deadline, clock=clock, sleep=sleep)
                                 last_key = key
                             pad.update([], False)
                             sleep(PRE_S)
-                            before = get_cursorpos()
-                            run_stroke(pad, stroke, deadline, clock=clock,
-                                       sleep=sleep)
+                            before = centre_cursor(size)
+                            events, lateness = run_stroke(
+                                pad, stroke, deadline, clock=clock, sleep=sleep)
                             sleep(SETTLE_S)
                             after = get_cursorpos()
                             dx, dy = after[0] - before[0], after[1] - before[1]
                             axis_delta = (dx if stroke["axis"] == "horizontal"
                                           else dy)
                             gain = axis_delta / stroke["length_mm"]
-                            edge = (after[0] <= 0 or after[1] <= 0
-                                    or after[0] >= size[0] - 1
-                                    or after[1] >= size[1] - 1)
-                            note = " EDGE/CLAMP?" if edge else ""
-                            results.append(dict(block=name, speed=stroke["speed"],
-                                                axis=stroke["axis"],
-                                                rep=stroke["rep"],
-                                                before=before, after=after,
-                                                dx=dx, dy=dy, gain=gain,
-                                                edge=edge))
-                            _write_row(writer, fh, name, stroke, before, after,
-                                       dx, dy, gain, edge)
-                            print(f"  {name} speed={stroke['speed']:5.1f} "
-                                  f"axis={stroke['axis']:10s} "
-                                  f"rep={stroke['rep']}/{REPS} "
-                                  f"cursor {before}->{after} d=({dx},{dy}) "
-                                  f"gain={gain:.3f} px/mm{note}", flush=True)
+                            net_travel = math.hypot(dx, dy)
+                            edge = near_edge(after, size)
+                            lat_max = max(lateness) if lateness else 0.0
+                            row = dict(
+                                block=name, speed=stroke["speed"],
+                                axis=stroke["axis"], rep=stroke["rep"],
+                                length_mm=stroke["length_mm"],
+                                duration_s=stroke["duration_s"],
+                                before=before, after=after, dx=dx, dy=dy,
+                                net_travel=net_travel, gain=gain, edge=edge,
+                                clamped=False, clamp_reason="",
+                                events=events, lateness_ms=lateness,
+                                lateness_p50_ms=_percentile(lateness, 0.5),
+                                lateness_p95_ms=_percentile(lateness, 0.95),
+                                lateness_max_ms=lat_max,
+                                late=(lat_max > LATE_MS))
+                            block_rows.append(row)
+                            results.append(row)
                     except ProbeTimeout:
                         timeout = True
                         print(f"TIMEOUT: block {name} hit the {TIMEOUT_S:.0f} s "
                               "limit; partial block kept", flush=True)
                         break
                 finally:
+                    _flush_block(block_rows, writer, fh)
                     _close_pad(pad)
                     pad = None
                     try:
@@ -493,7 +686,8 @@ def run_probe(args, clock=time.monotonic, sleep=time.sleep):
         names = [b[0] for b in BLOCKS] if args.block == "all" else [args.block]
         blocks = [by_name[n] for n in names]
         strokes = plan_strokes()
-        print("DRY RUN: no touchpad, no hyprctl commands", flush=True)
+        print("DRY RUN: no touchpad, no hyprctl commands; every planned "
+              "movecursor is listed", flush=True)
         for name, opt, value in blocks:
             if opt is None:
                 print(f"BLOCK {name}: default settings (hyprctl reload)", flush=True)
@@ -501,18 +695,24 @@ def run_probe(args, clock=time.monotonic, sleep=time.sleep):
                 print(f"BLOCK {name}: hyprctl keyword "
                       f"'device[{DEVICE}]:{opt}' {value}", flush=True)
             last_key = None
+            moves = 0
             for s in strokes:
                 key = (s["speed"], s["axis"])
                 if key != last_key:
                     w = warmup_stroke(s["speed"], s["axis"])
-                    print(f"  warm-up speed={s['speed']:5.1f} mm/s "
+                    print(f"  movecursor->screen centre, then warm-up "
+                          f"speed={s['speed']:5.1f} mm/s "
                           f"axis={s['axis']:10s} length={w['length_mm']:.1f} mm "
                           f"duration={w['duration_s']:.3f} s", flush=True)
+                    moves += 1
                     last_key = key
-                print(f"  stroke speed={s['speed']:5.1f} mm/s axis={s['axis']:10s} "
+                print(f"  movecursor->screen centre, then stroke "
+                      f"speed={s['speed']:5.1f} mm/s axis={s['axis']:10s} "
                       f"rep={s['rep']}/{REPS} length={s['length_mm']:.0f} mm "
                       f"duration={s['duration_s']:.3f} s", flush=True)
-            print(f"  planned strokes per block: {len(strokes)}; "
+                moves += 1
+            print(f"  planned movecursor calls per block: {moves}; "
+                  f"planned strokes per block: {len(strokes)}; "
                   f"hard timeout per block: {TIMEOUT_S:.0f} s", flush=True)
         print(f"blocks: {len(blocks)}", flush=True)
         return 0
@@ -523,14 +723,11 @@ def run_probe(args, clock=time.monotonic, sleep=time.sleep):
 def main():
     ap = argparse.ArgumentParser(description="hands-free pointer gain probe (proposal)")
     ap.add_argument("--dry-run", action="store_true",
-                    help="only print the planned strokes; no touchpad, no hyprctl")
+                    help="only print the planned strokes and moves; no touchpad, "
+                         "no hyprctl")
     ap.add_argument("--block", choices=("all",) + tuple(b[0] for b in BLOCKS),
                     default="all", help="which block to run (default all; each block "
                                         "has its own 60 s hard timeout)")
-    ap.add_argument("--move-cursor", action="store_true",
-                    help="if the cursor is not in the centre area, move it to the "
-                         "screen centre with hyprctl dispatch movecursor (needs the "
-                         "user's OK; position move only)")
     args = ap.parse_args()
     try:
         rc = run_probe(args)
