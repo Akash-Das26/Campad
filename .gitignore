@@ -23,3 +23,6 @@ cursor_*.csv
 
 # campad marks files
 marks_*.txt
+
+# local tool artifact
+.freebuff/
