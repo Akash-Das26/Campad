@@ -268,7 +268,8 @@ Offline tests (run with `-W error::ResourceWarning`):
 .venv/bin/python -W error::ResourceWarning -m unittest test_placement \
     test_foreshorten test_no_overwrite test_candidates test_live_log \
     test_analyse_live test_smoke test_hypr_events test_trial_cues \
-    test_trial_score test_run_trial test_cursor_log
+    test_trial_score test_run_trial test_cursor_log test_replay_roi \
+    test_calib_placement test_gain_probe
 ```
 
 ## Hyprland configuration
@@ -906,6 +907,10 @@ and 2107 have only one pointing-type cue each (HOLD STILL, v 0.782 and 0.883),
 so no start-vs-end comparison. The hand does not sit consistently lower later:
 1257 starts lowest and rises, 1732 is flat, and 1919 moves slightly higher.
 
+The hand-position numbers in this section are in-sample and post-hoc. The
+placement test above is the planned out-of-sample check of the low-hand
+hypothesis.
+
 No existing log has `raw_lm` or `raw_accepted` (all 7 checked). Geometry from
 the ROI and logged accepted `lm`: ROI (0.15, 0.15, 0.85, 0.85) on 640x480 is
 x 96..544, y 72..408; the box bottom is y=408, 72 px above the frame bottom
@@ -1033,6 +1038,7 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python calibrate.py --replay                # per-pose accuracy table
 .venv/bin/python calibrate.py --phased --preview      # phased dynamic clips (press r to redo a rep)
 .venv/bin/python calibrate.py --phased --only scroll2_down   # only the listed gestures (comma list)
+.venv/bin/python calibrate.py --placement --dry-run  # placement test, 8 cells (never creates a touchpad)
 .venv/bin/python calibrate.py --dynamic --preview     # old flat gesture clips (3 reps each)
 .venv/bin/python calibrate.py --emit ~/.local/share/campad/recordings/campad_dyn_*.npz   # replay into uinput
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
@@ -1070,6 +1076,60 @@ stills from the webcam) go to a `snapshots/` subfolder inside the recording fold
 never into the repo, and are deleted after analysis; only the numeric `.npz` files
 are kept. `--emit` replays at the recorded timing, because libinput's tap and swipe
 logic is time based.
+
+**Placement test (offline-built, not run yet).** `calibrate.py --placement
+--dry-run` checks the low-hand hypothesis from the hand-position findings below.
+It refuses to run without `--dry-run` and never creates a uinput device. Each of
+8 cells has 3 s get ready and 8 s recorded, with big on-screen text and a green
+guide rectangle: 1 top third, still; 2 middle third, still; 3 bottom third,
+still; 4 middle, far (arm extended or lean back), still; 5 index up, slow sweep
+up and down through the box; 6 index up, slow sweep left and right; 7 two
+fingers, slow scroll up and down; 8 fist, still (control). Per cell it reports
+detection %, frames with any landmark outside the image (x or y out of 0..1),
+wrist visible %, MediaPipe hand score (median, p5), index-tip jitter at rest in
+px (p50/p95, cells 1-4), bounding-box height as % of the frame, hand-centre v
+and u range, and n. Results are descriptive only: one person, one session, no
+hypothesis tests. Frames with no detection save up to 12 camera snapshots per
+cell (320x240 PNG) and a contact sheet per cell under
+`~/.local/share/campad/recordings/placement_<epoch>/snapshots/`; the numeric
+`frames.npz` lives in the same folder (on abort it is `frames_partial.npz`, the
+same save rules as the guided mode). Snapshots are real camera images outside
+the repo; delete them after the sheets are reviewed with the user. The exact
+command is:
+
+```bash
+.venv/bin/python calibrate.py --placement --dry-run
+```
+
+**Hands-free gain probe (`gain_probe.py`, proposal, not run).** The probe
+creates the VirtualTouchpad and moves the pointer with synthetic straight
+single-finger strokes at 5, 20, 50, 100 and 150 mm/s over 20 mm (within
+20-40 mm), 3 reps per cell, horizontal and vertical. It records the cursor
+position before and after each stroke with `hyprctl cursorpos` (read-only), so
+it needs no 20 Hz sampling, no clicks, no multi-finger contacts and no hand.
+It first checks that the cursor is in the central 50% of the screen; if not it
+stops, or with `--move-cursor` (needs the user's OK) moves the cursor once to
+the screen centre with `hyprctl dispatch movecursor` (position move only). It
+runs three separate blocks: default settings; `sensitivity +0.5` via
+`hyprctl keyword 'device[campad-virtual-touchpad]:sensitivity' 0.5`; and
+`accel_profile flat` via `hyprctl keyword 'device[campad-virtual-touchpad]:accel_profile' flat`.
+Each option is removed with `hyprctl reload` after its block and on exit (the
+default block also starts with `hyprctl reload`). On Hyprland 0.53.3
+`hyprctl getoption` rejects per-device options (`no such option`), so the
+script cannot read the value back and cannot tell whether an option took
+effect on the new device; it prints that clearly. It only checks the keyword
+reply and that `hyprctl devices` lists the device. The script has a hard
+timeout of 60 s per block (the full 3-block matrix takes about 2-3 min, so run
+one `--block` at a time for a single 60 s limit). Cleanup on any exit lifts all
+contacts and closes the device. `--dry-run` only prints the planned strokes and
+makes no hyprctl calls. Proposed commands:
+
+```bash
+.venv/bin/python gain_probe.py --dry-run
+.venv/bin/python gain_probe.py --block default
+.venv/bin/python gain_probe.py --block sensitivity
+.venv/bin/python gain_probe.py --block flat
+```
 
 **Lost data.** The measurement numbers quoted earlier in this project — the
 `@intended` figures, the anchor-study tables in commit messages, and the 40–78°

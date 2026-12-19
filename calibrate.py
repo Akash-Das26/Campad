@@ -14,6 +14,7 @@ override the base with CAMPAD_DATA_DIR). Camera stills go to snapshots/ inside i
 """
 import argparse
 import glob
+import math
 import os
 import sys
 import time
@@ -601,6 +602,247 @@ def emit(files, gap=1.2):
         pad.close()
 
 
+PLACEMENT_GET_READY_S = 3.0
+PLACEMENT_REC_S = 8.0
+PLACEMENT_MAX_SNAPS = 12
+# (key, title, description, green guide rectangle in image fractions)
+ROI_RECT = campad.ROI
+PLACEMENT_CELLS = [
+    ("top", "1/8 TOP", "index finger up, hand in the TOP third, hold still",
+     (0.0, 0.0, 1.0, 1.0 / 3.0)),
+    ("middle", "2/8 MIDDLE", "index finger up, hand in the MIDDLE third, hold still",
+     (0.0, 1.0 / 3.0, 1.0, 2.0 / 3.0)),
+    ("bottom", "3/8 BOTTOM", "index finger up, hand in the BOTTOM third, hold still",
+     (0.0, 2.0 / 3.0, 1.0, 1.0)),
+    ("far", "4/8 MIDDLE FAR", "index finger up, MIDDLE third, arm fully extended or lean back, hold still",
+     (0.0, 1.0 / 3.0, 1.0, 2.0 / 3.0)),
+    ("sweep_ud", "5/8 SWEEP UP/DOWN", "index finger up, slow sweep UP and DOWN through the whole box",
+     ROI_RECT),
+    ("sweep_lr", "6/8 SWEEP LEFT/RIGHT", "index finger up, slow sweep LEFT and RIGHT through the whole box",
+     ROI_RECT),
+    ("scroll2", "7/8 TWO-FINGER SCROLL", "two fingers, slow scroll up and down", ROI_RECT),
+    ("fist", "8/8 FIST (CONTROL)", "fist, hand in the box, hold still", ROI_RECT),
+]
+
+
+def draw_placement(frame, phase, title, desc, left, cell_i, total, hand, recording, rect):
+    """Preview overlay: big text, a green guide rectangle and the hand status."""
+    h, w = frame.shape[:2]
+    x0, y0, x1, y1 = rect
+    cv2.rectangle(frame, (int(x0 * w), int(y0 * h)), (int(x1 * w), int(y1 * h)),
+                  (0, 255, 0), 3)
+    cv2.rectangle(frame, (int(campad.ROI[0] * w), int(campad.ROI[1] * h)),
+                  (int(campad.ROI[2] * w), int(campad.ROI[3] * h)), (255, 200, 0), 1)
+    cv2.rectangle(frame, (0, h - 158), (w, h), (0, 0, 0), -1)
+    colour = (0, 255, 0) if recording else (0, 255, 255)
+    cv2.putText(frame, f"{phase}  {max(left, 0):4.1f} s", (12, h - 130),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, colour, 2)
+    cv2.putText(frame, title, (12, h - 88), cv2.FONT_HERSHEY_SIMPLEX, 1.1,
+                (255, 255, 255), 3)
+    cv2.putText(frame, desc, (12, h - 52), cv2.FONT_HERSHEY_SIMPLEX, 0.58,
+                (220, 220, 220), 2)
+    cv2.putText(frame, f"cell {cell_i + 1}/{total}   hand: {'yes' if hand else 'NO'}",
+                (12, h - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.62,
+                (0, 255, 0) if hand else (0, 0, 255), 2)
+    cv2.putText(frame, f"{max(int(-(-left // 1)), 0)}", (w - 80, 84),
+                cv2.FONT_HERSHEY_SIMPLEX, 2.4, colour, 5)
+
+
+def _pct(num, den):
+    return 100.0 * num / den if den else float("nan")
+
+
+def placement_metrics(rows, frame_w=campad.CAM_W, frame_h=campad.CAM_H):
+    """Descriptive per-cell numbers from the recorded rows (no hypothesis tests)."""
+    out = []
+    for i, (key, _title, _desc, _rect) in enumerate(PLACEMENT_CELLS):
+        sel = [r for r in rows if r["i"] == i]
+        det = [r for r in sel if r["det"] and r.get("lm") is not None]
+        n, nd = len(sel), len(det)
+        outside = wrist = 0
+        scores, heights, us, vs, jit = [], [], [], [], []
+        prev = None
+        for r in sel:
+            if not r["det"] or r.get("lm") is None:
+                prev = None
+                continue
+            lm = r["lm"]
+            if any(not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0) for x, y in lm):
+                outside += 1
+            wx, wy = lm[0]
+            if 0.0 <= wx <= 1.0 and 0.0 <= wy <= 1.0:
+                wrist += 1
+            scores.append(float(r["score"]))
+            xs = [p[0] for p in lm]
+            ys = [p[1] for p in lm]
+            heights.append((max(ys) - min(ys)) * 100.0)
+            us.append(sum(xs) / len(xs))
+            vs.append(sum(ys) / len(ys))
+            if i <= 3:
+                if prev is not None:
+                    dx = (lm[8][0] - prev[8][0]) * frame_w
+                    dy = (lm[8][1] - prev[8][1]) * frame_h
+                    jit.append(math.hypot(dx, dy))
+                prev = lm
+        m = dict(i=i, key=key, n=n, n_det=nd,
+                 det_pct=_pct(nd, n), outside=outside,
+                 outside_pct=_pct(outside, nd), wrist_pct=_pct(wrist, nd),
+                 score_med=float(np.median(scores)) if scores else None,
+                 score_p5=float(np.percentile(scores, 5)) if scores else None,
+                 bbox_med=float(np.median(heights)) if heights else None,
+                 u_med=float(np.median(us)) if us else None,
+                 u_min=float(min(us)) if us else None,
+                 u_max=float(max(us)) if us else None,
+                 v_med=float(np.median(vs)) if vs else None,
+                 v_min=float(min(vs)) if vs else None,
+                 v_max=float(max(vs)) if vs else None,
+                 jitter_n=len(jit),
+                 jitter_p50=float(np.percentile(jit, 50)) if jit else None,
+                 jitter_p95=float(np.percentile(jit, 95)) if jit else None)
+        out.append(m)
+    return out
+
+
+def placement_sheets(snapdir):
+    sheets = {}
+    for i in range(len(PLACEMENT_CELLS)):
+        files = sorted(glob.glob(os.path.join(snapdir, f"c{i:02d}_*.png")))
+        if files:
+            sheets[i] = _write_sheet(files, os.path.join(snapdir, f"sheet_c{i:02d}.png"))
+    return sheets
+
+
+def placement_report(rows, outdir, snapdir, partial=False):
+    npz_path = os.path.join(outdir, "frames.npz")
+    n = len(rows)
+    lms = np.full((n, 21, 2), np.nan, dtype=np.float32)
+    for k, r in enumerate(rows):
+        if r["det"] and r.get("lm") is not None:
+            lms[k] = np.asarray(r["lm"], dtype=np.float32)
+    ok, msg = campad.save_npz(
+        npz_path, partial,
+        t=np.array([r["t"] for r in rows], dtype=float),
+        cell=np.array([r["i"] for r in rows], dtype=int),
+        det=np.array([r["det"] for r in rows], dtype=bool),
+        lm=lms,
+        score=np.array([r["score"] for r in rows], dtype=float),
+        hand=np.array([r["hand"] for r in rows], dtype=str))
+    print("\nPlacement results (descriptive only: one person, one session, no tests)")
+    for m in placement_metrics(rows):
+        print(f"\ncell {m['i'] + 1} {m['key']}: n={m['n']} frames")
+        print(f"  detection: {m['n_det']}/{m['n']} ({m['det_pct']:.1f}%)")
+        print(f"  any landmark outside image: {m['outside']}/{m['n_det']} "
+              f"({m['outside_pct']:.1f}% of detected)")
+        print(f"  wrist visible: {m['wrist_pct']:.1f}% of detected")
+        if m["score_med"] is None:
+            print("  hand score: n/a")
+        else:
+            print(f"  hand score: median {m['score_med']:.3f}, p5 {m['score_p5']:.3f}")
+        if m["i"] <= 3:
+            if m["jitter_p50"] is None:
+                print("  index-tip jitter at rest: n/a")
+            else:
+                print(f"  index-tip jitter at rest: p50 {m['jitter_p50']:.2f} px, "
+                      f"p95 {m['jitter_p95']:.2f} px (n={m['jitter_n']} pairs)")
+        if m["bbox_med"] is None:
+            print("  bounding-box height: n/a")
+            print("  hand-centre u/v: n/a")
+        else:
+            print(f"  bounding-box height: median {m['bbox_med']:.1f}% of frame")
+            print(f"  hand-centre v: median {m['v_med']:.3f} range {m['v_min']:.3f}..{m['v_max']:.3f}; "
+                  f"u: median {m['u_med']:.3f} range {m['u_min']:.3f}..{m['u_max']:.3f}")
+    sheets = placement_sheets(snapdir)
+    for i, (key, _title, _desc, _rect) in enumerate(PLACEMENT_CELLS):
+        print(f"  sheet {i + 1} ({key}): {sheets.get(i) or '(no snapshots)'}")
+    if ok:
+        print(f"\nsaved {len(rows)} frames{' (partial)' if partial else ''} -> {msg}")
+    else:
+        print(f"\nraw frames NOT saved: {msg}")
+    print(f"snapshots -> {snapdir}")
+    print("Snapshots are real camera images outside the repo. Look at the sheets, "
+          "then ask to delete them.")
+    print(f"folder -> {outdir}")
+
+
+def _placement_loop(cap, landmarker, snapdir, rows, snap_counts, clock=time.monotonic):
+    trans, rec_s = PLACEMENT_GET_READY_S, PLACEMENT_REC_S
+    print(f"Placement test: {trans:.0f} s get ready, then {rec_s:.0f} s per cell; "
+          f"{len(PLACEMENT_CELLS)} cells, ~{len(PLACEMENT_CELLS) * (trans + rec_s):.0f} s total.")
+    print("Follow the green rectangle. 'q' or Esc aborts.")
+    t0 = clock()
+    last_ts = -1
+    for cell_i, (_key, title, desc, rect) in enumerate(PLACEMENT_CELLS):
+        print(f"CELL {cell_i + 1}/{len(PLACEMENT_CELLS)}: {desc}", flush=True)
+        for phase, dur in (("GET READY", trans), ("RECORDING", rec_s)):
+            start = clock()
+            snap_at = 0.0
+            while True:
+                now = clock()
+                left = dur - (now - start)
+                if left <= 0:
+                    break
+                ok, frame = cap.read()
+                if not ok:
+                    continue
+                frame = cv2.flip(frame, 1)
+                ms = max(int((now - t0) * 1000), last_ts + 1)
+                last_ts = ms
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                res = landmarker.detect_for_video(
+                    mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ms)
+                lm, hi = campad.best_raw_hand(res)
+                hand = lm is not None
+                score, label = 0.0, ""
+                if hand:
+                    try:
+                        score = float(res.handedness[hi][0].score)
+                        label = str(res.handedness[hi][0].category_name)
+                    except (IndexError, AttributeError, TypeError):
+                        pass
+                if phase == "RECORDING":
+                    rel = clock() - start
+                    rows.append(dict(i=cell_i, t=rel, det=hand,
+                                     lm=[(float(x), float(y)) for x, y in lm] if hand else None,
+                                     score=score, hand=label))
+                    if (not hand and snap_counts.get(cell_i, 0) < PLACEMENT_MAX_SNAPS
+                            and rel >= snap_at):
+                        k = snap_counts.get(cell_i, 0) + 1
+                        snap_counts[cell_i] = k
+                        campad.ensure_private_dir(snapdir)
+                        img = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)
+                        cv2.imwrite(os.path.join(snapdir, f"c{cell_i:02d}_{k:02d}.png"), img)
+                        snap_at = rel + rec_s / PLACEMENT_MAX_SNAPS
+                draw_placement(frame, phase, title, desc, left, cell_i,
+                               len(PLACEMENT_CELLS), hand, phase == "RECORDING", rect)
+                cv2.imshow("campad placement (q / Esc to abort)", frame)
+                if cv2.waitKey(1) & 0xFF in (27, ord("q")):
+                    raise _Abort
+
+
+def run_placement(cap, landmarker, clock=time.monotonic):
+    """Placement check: 8 cells, descriptive table, snapshots, npz. No touchpad."""
+    outdir = campad.new_run_dir("placement")
+    snapdir = campad.snapshots_dir(outdir)
+    print(f"Output directory: {outdir}")
+    print(f"Snapshots (delete after analysis): {snapdir}")
+    rows, snap_counts = [], {}
+    partial = True
+    aborted = False
+    try:
+        _placement_loop(cap, landmarker, snapdir, rows, snap_counts, clock=clock)
+        partial = False
+    except (_Abort, KeyboardInterrupt):
+        aborted = True
+        print("aborted: saving the frames recorded so far", flush=True)
+    except Exception as exc:                      # noqa: BLE001 - saved, then raised
+        print(f"error: {exc!r}: saving the frames recorded so far", flush=True)
+        raise
+    finally:
+        placement_report(rows, outdir, snapdir, partial)
+    if aborted:
+        raise SystemExit("aborted by user; partial data saved")
+
+
 def main():
     ap = argparse.ArgumentParser(description="record/replay campad hand poses")
     ap.add_argument("--pose", choices=[p for p, _, _ in POSES], help="record one pose only")
@@ -619,10 +861,27 @@ def main():
     ap.add_argument("--only", default="",
                     help="with --phased: comma-separated gesture keys to record ("
                          + ", ".join(g[0] for g in PHASED) + ")")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="with --placement: required; never creates a touchpad")
+    ap.add_argument("--placement", action="store_true",
+                    help="placement test: 8 guided cells (needs --dry-run; never creates a touchpad)")
     ap.add_argument("--emit", nargs="+", metavar="NPZ",
                     help="replay recordings through a real VirtualTouchpad")
     args = ap.parse_args()
 
+    if args.placement and not args.dry_run:
+        ap.error("--placement tracks the hand only; add --dry-run so no touchpad is created")
+    if args.placement:
+        args.preview = True
+        campad.ensure_model()
+        cap, landmarker = make_camera(), make_landmarker()
+        try:
+            run_placement(cap, landmarker)
+        finally:
+            landmarker.close()
+            cap.release()
+            cv2.destroyAllWindows()
+        return
     if args.emit:
         emit(args.emit)
         return
