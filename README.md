@@ -1077,7 +1077,15 @@ never into the repo, and are deleted after analysis; only the numeric `.npz` fil
 are kept. `--emit` replays at the recorded timing, because libinput's tap and swipe
 logic is time based.
 
-**Placement test (offline-built, not run yet).** `calibrate.py --placement
+**Placement test (built 2026-12-19, run 2026-12-19; snapshots deleted after
+review).** One complete run saved 1921 frames (`placement_1797693679/frames.npz`).
+Detection was 223/240 (92.9%) in cell 1 (top), with all 17 misses in the first
+0.56 s before the hand entered the frame, and 100% in the other seven cells.
+Recorded hand-centre medians did not match the labels for cells 1 and 2:
+cell 1 v image 0.453 (middle third), cell 2 v 0.277 (top third). No detected
+hand centre reached image v >= 0.90 (max 0.874), so the run did not reach the
+range where the earlier ROI rejections occurred (median 0.91, p95 0.99); the
+low-hand hypothesis is untested, not refuted. `calibrate.py --placement
 --dry-run` checks the low-hand hypothesis from the hand-position findings below.
 It refuses to run without `--dry-run` and never creates a uinput device. Each of
 8 cells has 3 s get ready and 8 s recorded, with big on-screen text and a green
@@ -1101,11 +1109,14 @@ command is:
 .venv/bin/python calibrate.py --placement --dry-run
 ```
 
-**Hands-free gain probe (`gain_probe.py`, proposal, not run).** The probe
-creates the VirtualTouchpad and moves the pointer with synthetic straight
-single-finger strokes at 5, 20, 50, 100 and 150 mm/s, 3 reps per cell,
-horizontal and vertical. Strokes are 20 mm long, except at 100 and 150 mm/s
-where they are 40 mm long (both within 20-40 mm). Each speed/axis cell starts
+**Hands-free gain probe (`gain_probe.py`; run 2026-12-19 with the default,
+sensitivity +0.5 and flat blocks; the default block passed the validity check).**
+The probe creates the VirtualTouchpad and moves the pointer with synthetic
+straight single-finger strokes at 5, 20, 50, 100 and 150 mm/s, 3 reps per cell,
+horizontal and vertical. In default and flat blocks strokes are 20 mm long,
+except at 100 and 150 mm/s where they are 40 mm long; in sensitivity blocks
+every stroke is 15 mm at every speed (`--sensitivity VALUE` sets the keyword
+value, default 0.5). Each speed/axis cell starts
 with one dummy warm-up stroke at the target speed, so libinput has velocity
 history before the measured strokes, and every warm-up and measured stroke
 starts with the cursor re-centred. Strokes are sent at a nominal 60 Hz and
@@ -1123,14 +1134,16 @@ After preflight, the only dispatched command is
 (inside the central 50% region) before every warm-up and measured stroke.
 The dry run lists every planned move and makes no hyprctl calls. A stroke is
 clamped when the cursor ends within 3 px of a screen edge, or its net cursor
-travel is less than 50% of the median net travel of the same cell. Clamped
-strokes stay in the CSV with a flag, are counted per cell (`CLAMPED`), and
-are excluded from medians. The CSV also has `event_mono_s`, `lateness_ms` and
-`late` fields.
+travel is less than 50% of the median net travel of the same cell. A stroke is
+cross-axis when motion on the other axis exceeds 5% of its net travel.
+Clamped and cross-axis strokes stay in the CSV with flags (`clamped`,
+`clamp_reason`, `cross_axis`), are counted per cell (`CLAMPED`, `CROSS_AXIS`),
+and are excluded from medians and from the validity check. The CSV also has
+`sensitivity`, `event_mono_s`, `lateness_ms` and `late` fields.
 
-It runs three separate blocks: default settings; `sensitivity +0.5` via
-`hyprctl keyword 'device[campad-virtual-touchpad]:sensitivity' 0.5`; and
-`accel_profile flat` via `hyprctl keyword 'device[campad-virtual-touchpad]:accel_profile' flat`.
+It runs three separate blocks: default settings; `sensitivity VALUE` (default
+0.5) via `hyprctl keyword 'device[campad-virtual-touchpad]:sensitivity' VALUE`;
+and `accel_profile flat` via `hyprctl keyword 'device[campad-virtual-touchpad]:accel_profile' flat`.
 For each block the order is: remove options (`hyprctl reload`), apply the
 option (`hyprctl keyword`), then create the device, because Hyprland may apply
 device options only at device creation. The device is closed and `hyprctl
@@ -1148,18 +1161,27 @@ The pre-registered validity check is in `probes.md` (timestamp 2026-12-19
 from the primary summary (late strokes included). If a cell is missing, has
 no non-clamped strokes, or falls outside that range, the probe is INVALID and
 must be fixed. The sensitivity and flat blocks have no expectation; their
-results are compared with the default block. Results go to
+results are compared with the default block. `probes.md` also has a sensitivity
+curve pre-registration (timestamp 2026-12-20 13:21 IST): measured values only,
+no interpolation as evidence; planned runs in one session are the default
+block, then `--block sensitivity --sensitivity 0.2`, `0.3`, `0.4`; report the
+ratio of medians to the default block per cell with n on each side. At the
+highest measured sensitivity gain (26.3 px/mm at +0.5), 15 mm gives 394.5 px,
+which is 65.8% of the 600 px from screen centre to the nearest edge, above the
+40% target; it still ends 205.5 px inside the edge. Results go to
 `~/.local/share/campad/recordings/gain_<epoch>.csv` and a summary table prints
 px/mm per speed and axis with n and the spread (max minus min), with and
-without late strokes, clamped counts, latency lines, and the validity result.
-The script has a hard timeout of 60 s per block, so run one `--block` at a
-time. Cleanup on any exit lifts all contacts, closes the device and reloads
-Hyprland. The planned commands are:
+without late strokes, clamped and cross-axis counts, latency lines, and the
+validity result. The script has a hard timeout of 60 s per block, so run one
+`--block` at a time. Cleanup on any exit lifts all contacts, closes the device
+and reloads Hyprland. The planned commands are:
 
 ```bash
 .venv/bin/python gain_probe.py --dry-run
 .venv/bin/python gain_probe.py --block default
-.venv/bin/python gain_probe.py --block sensitivity
+.venv/bin/python gain_probe.py --block sensitivity --sensitivity 0.2
+.venv/bin/python gain_probe.py --block sensitivity --sensitivity 0.3
+.venv/bin/python gain_probe.py --block sensitivity --sensitivity 0.4
 .venv/bin/python gain_probe.py --block flat
 ```
 
