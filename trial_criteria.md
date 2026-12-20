@@ -542,3 +542,102 @@ where MediaPipe detects at least one hand; rejected frames (`n_hands > 0` and
   lower threshold, labelled with the video frame number) that a hand is
   really there. False positives are reported after that eye review; nothing
   is adopted automatically.
+
+## Eye ground-truth pre-registration (2026-12-20 18:36 IST)
+
+Written before looking at any new tile. This is an offline eye-label check of
+frames with no hand at 0.6 in the redetect replay. It does not change any
+placement v2 pass rule.
+
+Categories for a frame with no detection at 0.6:
+- A: a hand is fully in view (no part of the hand is cut by an image edge).
+- B: a hand is partly in view and cut by the bottom edge.
+- C: no hand is in the image.
+- D: unclear (cannot decide A, B or C from the tile; includes a hand partly
+  visible only at another edge, or too blurred/dark/small to judge).
+
+Sample: scored-phase frames in RAISE FROM BELOW and NATURAL FLICKS that have
+no hand at 0.6 in the redetect replay and are NOT recovered at 0.3. From the
+existing redetect report, RAISE has 152 lost at 0.6 and 19 recovered at 0.3,
+so n = 133 lost-not-recovered; FLICKS has 80 lost at 0.6 and 8 recovered at
+0.3, so n = 72 lost-not-recovered. Take a uniform random sample without
+replacement of up to 40 frames per cell using fixed seed 20261220 (40 RAISE,
+40 FLICKS). Add all 27 frames recovered at 0.3 (19 RAISE, 8 FLICKS). Total
+107 tiles.
+
+Tiles: raw 320x240 video frames, no skeleton and no overlay. The file name is
+an index only (`t000.png` ...); the key file with frame numbers stays
+separate. Save under `placement2_<epoch>/labels/` with folder mode 700. Label
+by eye from the tiles only, before joining labels with engine output or
+last-seen classes. Save the labels file and record its timestamp before the
+first join. Report counts per category and cell, a confusion table against
+the last-seen exit/mid-frame class, ambiguous tiles (do not guess), and the
+7 RAISE frames recovered at 0.3 that were not on a contact sheet.
+
+## Tracking and presence variant pre-registration (2026-12-20 18:54 IST)
+
+Written before extending `redetect.py` or replaying any variant. Only the
+three HandLandmarker confidence options change; same video, camera frame
+size, timestamps and all other options stay fixed. No change to `campad.py`
+constants. Offline only; report only.
+
+Variants (detection / presence / tracking):
+- V0: 0.6 / 0.5 / 0.5 (current)
+- V1: 0.6 / 0.3 / 0.3
+- V2: 0.4 / 0.3 / 0.3
+- V3: 0.3 / 0.3 / 0.3
+
+No other variants will be tried. Per cell and variant, report:
+- frames with a hand in the scored phases (count and % of scored frames);
+- RAISE FROM BELOW: reps passing and longest lost gap after the first scored
+  frame with a hand and hand-centre image v <= 0.85. A rep passes if it
+  reaches v <= 0.85 and has no lost run longer than 0.2 s after that first
+  reach; PASS = at least 4 of 5 reps. Hand centre is the mean of the 21
+  landmarks of the first detected hand;
+- NATURAL FLICKS: pooled detection and longest lost gap;
+- frames recovered (no hand at V0, hand at the variant) and frames lost
+  (hand at V0, no hand at the variant) versus V0, and net = recovered - lost,
+  over scored frames;
+- index-tip jitter at rest in LOW HOLD: for consecutive scored LOW HOLD
+  frames that both have a hand at that variant, Euclidean pixel step of
+  index fingertip landmark 8 (x*640, y*480); report p50 and p95 in pixels and
+  the number of pairs;
+- contact sheets of up to 12 recovered frames per variant and cell (spread
+  across the recovered list) for the false-positive eye check. Describe only
+  what is visible on the sheets. Report any tile labelled with a frame number
+  that has no real hand.
+
+A variant counts as helping only if it strictly increases RAISE reps passing
+or FLICKS pooled detection AND the eye check finds no false positives.
+
+## LOW HOLD v2 pre-registration (2026-12-20 19:09 IST)
+
+Written before changing `calibrate.py --placement2` or running LOW HOLD v2.
+LOW HOLD v2 replaces the old LOW HOLD cell. RAISE FROM BELOW and NATURAL
+FLICKS stay as they are, with their pass rules unchanged (>=4 of 5 reps;
+>=95% pooled and no gap >0.2 s). Offline-built, dry-run only, no touchpad.
+
+- LOW HOLD v2: 3 s GET_READY, then 8 s HOLD (scored). Target: wrist at or
+  beyond the bottom edge (image v >= 0.95) while the fingertips stay in view
+  (v <= 0.85). Green guide rectangle at image v 0.95-1.00 (x 0.05-0.95)
+  marks the wrist zone.
+- Per-frame wrist v = y of wrist landmark 0. Per-frame fingertip v = largest
+  y among the five fingertip landmarks (4, 8, 12, 16, 20), i.e. the lowest
+  fingertip on screen. Use the detected hand landmarks (accepted hand if
+  accepted, else the best raw detected hand); if there is no hand, both are
+  NaN.
+- Preview shows a live readout of wrist v and fingertip v from the detected
+  landmarks. It turns green when wrist v >= 0.95 AND fingertip v <= 0.85.
+  When there is no detection, the preview says so.
+- Valid test: median wrist v >= 0.95 AND median fingertip v <= 0.85 over
+  scored frames with finite wrist/fingertip values. If there are no finite
+  frames, the cell is not tested.
+- PASS: valid test AND `n_hands > 0` in at least 95% of scored frames.
+  FAIL: valid test AND `n_hands > 0` in less than 95% of scored frames.
+  Otherwise the result is "not tested". Rejected frames (`n_hands > 0` and
+  `hand_i == -1`) are reported separately.
+- `--note TEXT` is saved in the npz metadata and printed in the report, so
+  the lighting condition can be recorded.
+- One run per lighting condition cannot separate small differences. In this
+  run, lost flick frames were concentrated in 3 of 12 flicks (reps 1, 7, 11;
+  the saved recorded data show all 96 lost flick frames there).
