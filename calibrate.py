@@ -855,11 +855,14 @@ PLACEMENT2_RAISE_REPS = 5
 PLACEMENT2_FLICK_READY_S = 2.0
 PLACEMENT2_FLICK_REC_S = 2.0
 PLACEMENT2_FLICK_DIRS = [("LEFT", 3), ("RIGHT", 3), ("UP", 3), ("DOWN", 3)]
-PLACEMENT2_LOW_V = (0.90, 1.00)
-PLACEMENT2_LOW_RECT = (0.05, 0.90, 0.95, 1.00)
+PLACEMENT2_LOW_V = (0.95, 1.00)
+PLACEMENT2_LOW_WRIST_MIN = 0.95
+PLACEMENT2_LOW_TIP_MAX = 0.85
+PLACEMENT2_LOW_RECT = (0.05, 0.95, 0.95, 1.00)
 PLACEMENT2_CELLS = [
     ("low_hold", "1/3 LOW HOLD",
-     "hand centre at image v 0.90-1.00, hold still", PLACEMENT2_LOW_RECT),
+     "wrist at/beyond bottom edge (v >= 0.95), fingertips in view (v <= 0.85)",
+     PLACEMENT2_LOW_RECT),
     ("raise_below", "2/3 RAISE FROM BELOW",
      "start below the frame, raise into the box, hold 2 s, lower", ROI_RECT),
     ("flicks", "3/3 NATURAL FLICKS",
@@ -906,19 +909,30 @@ def _placement2_observe(res):
         except (IndexError, AttributeError, TypeError):
             pass
     hand_i = -1 if acc_i is None else int(acc_i)
-    return n_hands, hand_i, score, lm_acc, cu, cv_v, centres
+    wrist_v = float("nan")
+    tip_v = float("nan")
+    lm_use = lm_acc if lm_acc else raw_lm
+    if lm_use and len(lm_use) >= 21:
+        try:
+            wrist_v = float(lm_use[0][1])
+            tip_v = max(float(lm_use[i][1]) for i in (4, 8, 12, 16, 20))
+        except (IndexError, TypeError, ValueError):
+            wrist_v = tip_v = float("nan")
+    return n_hands, hand_i, score, lm_acc, cu, cv_v, centres, wrist_v, tip_v
 
 
 def draw_placement2(frame, phase, title, desc, left, cell_i, total, hand, recording,
-                    rect, extra=""):
+                    rect, extra="", wrist_v=float("nan"), tip_v=float("nan")):
     """Preview overlay: top text panel, guide rectangle and countdown.
 
     The text panel is at the top and semi-transparent so the bottom LOW HOLD
-    guide band (image v 0.90-1.00) stays fully visible.
+    guide band (image v 0.95-1.00) stays fully visible. In LOW HOLD the panel
+    also shows live wrist v and fingertip v; the readout is green when both
+    v2 conditions hold, and says so when there is no detection.
     """
     h, w = frame.shape[:2]
     panel = frame.copy()
-    cv2.rectangle(panel, (0, 0), (w, 156), (0, 0, 0), -1)
+    cv2.rectangle(panel, (0, 0), (w, 184), (0, 0, 0), -1)
     cv2.addWeighted(panel, 0.72, frame, 0.28, 0, frame)
     colour = (0, 255, 0) if recording else (0, 255, 255)
     cv2.putText(frame, f"{phase}  {max(left, 0):4.1f} s", (12, 30),
@@ -933,10 +947,21 @@ def draw_placement2(frame, phase, title, desc, left, cell_i, total, hand, record
     cv2.putText(frame, f"cell {cell_i + 1}/{total}   hand: {'yes' if hand else 'NO'}",
                 (12, 150), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                 (0, 255, 0) if hand else (0, 0, 255), 2)
+    if cell_i == 0:
+        if hand and math.isfinite(wrist_v) and math.isfinite(tip_v):
+            ok = (wrist_v >= PLACEMENT2_LOW_WRIST_MIN
+                  and tip_v <= PLACEMENT2_LOW_TIP_MAX)
+            readout = f"wrist v {wrist_v:.3f}  fingertip v {tip_v:.3f}"
+            read_colour = (0, 255, 0) if ok else (0, 200, 255)
+        else:
+            readout = "no hand detected"
+            read_colour = (0, 0, 255)
+        cv2.putText(frame, readout, (12, 176), cv2.FONT_HERSHEY_SIMPLEX, 0.58,
+                    read_colour, 2)
     cv2.putText(frame, f"{max(int(-(-left // 1)), 0)}", (w - 76, 82),
                 cv2.FONT_HERSHEY_SIMPLEX, 2.0, colour, 4)
     # Draw guide rectangle after the panel so it is never hidden (LOW HOLD is
-    # in the bottom band, v 0.90-1.00).
+    # in the bottom band, v 0.95-1.00).
     x0, y0, x1, y1 = rect
     cv2.rectangle(frame, (int(x0 * w), int(y0 * h)), (int(x1 * w), int(y1 * h)),
                   (0, 255, 0), 3)
@@ -967,11 +992,12 @@ def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             res = landmarker.detect_for_video(
                 mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ms)
-            n_hands, hand_i, score, lm_acc, cu, cv_v, centres = _placement2_observe(res)
+            (n_hands, hand_i, score, lm_acc, cu, cv_v, centres,
+             wrist_v, tip_v) = _placement2_observe(res)
             row = dict(video_frame=len(rows), t=now - t0, cell=cell_i, rep=rep,
                        phase=phase, scored=bool(scored), n_hands=n_hands,
                        hand_i=hand_i, score=score, lm=lm_acc, cu=cu, cv=cv_v,
-                       centres=centres)
+                       centres=centres, wrist_v=wrist_v, tip_v=tip_v)
             rows.append(row)
             if video is not None:
                 if frame.shape[1] != 640 or frame.shape[0] != 480:
@@ -980,7 +1006,8 @@ def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
                     video.write(frame)
             show = frame.copy()
             draw_placement2(show, phase, title, desc, left, cell_i,
-                            len(PLACEMENT2_CELLS), n_hands > 0, scored, rect, extra)
+                            len(PLACEMENT2_CELLS), n_hands > 0, scored, rect, extra,
+                            wrist_v=wrist_v, tip_v=tip_v)
             cv2.imshow("campad placement2 (q / Esc to abort)", show)
             if cv2.waitKey(1) & 0xFF in (27, ord("q")):
                 raise _Abort
@@ -988,9 +1015,9 @@ def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
     _key, title, desc, rect = PLACEMENT2_CELLS[0]
     print(f"CELL 1/3 {title}: {desc}", flush=True)
     step(0, 0, "GET_READY", title, desc, rect, PLACEMENT2_LOW_READY_S, False,
-         "hand centre in the green band (image v 0.90-1.00)")
+         "wrist at/beyond bottom edge (v >= 0.95), fingertips in view (v <= 0.85)")
     step(0, 0, "HOLD", title, desc, rect, PLACEMENT2_LOW_REC_S, True,
-         "hold still in the green band")
+         "hold wrist at bottom edge; keep fingertips in view")
 
     _key, title, desc, rect = PLACEMENT2_CELLS[1]
     print(f"CELL 2/3 {title}: {desc}", flush=True)
@@ -1047,7 +1074,26 @@ def placement2_metrics(rows):
         m = dict(i=i, key=key, title=title, n=n, n_det=n_det, det_pct=det_pct,
                  n_rej=n_rej, rej_pct=rej_pct)
         if key == "low_hold":
-            m["pass"] = bool(n > 0 and n_det * 100 >= 95 * n)
+            pairs = []
+            for r in sel:
+                wv = float(r.get("wrist_v", float("nan")))
+                tv = float(r.get("tip_v", float("nan")))
+                if math.isfinite(wv) and math.isfinite(tv):
+                    pairs.append((wv, tv))
+            m["n_valid"] = len(pairs)
+            m["wrist_med"] = (float(np.median([w for w, _ in pairs]))
+                              if pairs else float("nan"))
+            m["tip_med"] = (float(np.median([t for _, t in pairs]))
+                            if pairs else float("nan"))
+            m["valid"] = bool(
+                pairs and m["wrist_med"] >= PLACEMENT2_LOW_WRIST_MIN
+                and m["tip_med"] <= PLACEMENT2_LOW_TIP_MAX)
+            if not m["valid"]:
+                m["pass"] = False
+                m["result"] = "not tested"
+            else:
+                m["pass"] = bool(n > 0 and n_det * 100 >= 95 * n)
+                m["result"] = "PASS" if m["pass"] else "FAIL"
         elif key == "raise_below":
             reps = sorted(set(int(r["rep"]) for r in sel))
             details = []
@@ -1082,7 +1128,7 @@ def placement2_metrics(rows):
     return out
 
 
-def _placement2_save(rows, outdir, partial):
+def _placement2_save(rows, outdir, partial, note=""):
     n = len(rows)
     lms = np.full((n, 21, 2), np.nan, dtype=np.float32)
     cents = np.full((n, 4), np.nan, dtype=np.float32)
@@ -1103,21 +1149,34 @@ def _placement2_save(rows, outdir, partial):
         score=np.array([r["score"] for r in rows], dtype=float),
         cu=np.array([r["cu"] for r in rows], dtype=float),
         cv=np.array([r["cv"] for r in rows], dtype=float),
-        centres=cents, lm=lms)
+        wrist_v=np.array([r.get("wrist_v", float("nan")) for r in rows], dtype=float),
+        tip_v=np.array([r.get("tip_v", float("nan")) for r in rows], dtype=float),
+        centres=cents, lm=lms, note=np.array(str(note or "")))
 
 
-def placement2_report(rows, outdir, partial=False, video_path=None):
-    ok, msg = _placement2_save(rows, outdir, partial)
+def placement2_report(rows, outdir, partial=False, video_path=None, note=""):
+    ok, msg = _placement2_save(rows, outdir, partial, note=note)
     if not ok:
         print(f"WARNING: could not save frames: {msg}", flush=True)
     print("\nPlacement v2 results (descriptive only: one person, one session, no tests)")
+    print(f"Note: {note if note else '(none)'}")
     for m in placement2_metrics(rows):
         print(f"\ncell {m['i'] + 1} {m['title']}: scored={m['n']} frames")
         print(f"  detection (n_hands > 0): {m['n_det']}/{m['n']} ({m['det_pct']:.1f}%)")
         print(f"  rejected (n_hands > 0, hand_i == -1): {m['n_rej']}/{m['n']} "
               f"({m['rej_pct']:.1f}% of scored)")
         if m["key"] == "low_hold":
-            print("  PASS rule: n_hands > 0 in >=95% of scored frames")
+            if m["n_valid"]:
+                print(f"  wrist v median: {m['wrist_med']:.3f} "
+                      f"(valid frames={m['n_valid']})")
+                print(f"  fingertip v median: {m['tip_med']:.3f}")
+            else:
+                print("  wrist v median: n/a (no finite frames)")
+                print("  fingertip v median: n/a")
+            print("  validity: median wrist v >=0.95 and median fingertip v <=0.85")
+            print(f"  valid test: {'yes' if m['valid'] else 'no'}")
+            print("  PASS rule: valid and n_hands > 0 in >=95% of scored frames")
+            print(f"  result: {m['result']}")
         elif m["key"] == "raise_below":
             print(f"  reps passed: {m['reps_passed']}/{len(m['reps'])} "
                   "(need >=4/5; no n_hands=0 gap >0.2 s after centre v<=0.85)")
@@ -1127,10 +1186,11 @@ def placement2_report(rows, outdir, partial=False, video_path=None):
                 else:
                     print(f"    rep {d['rep']}: {'PASS' if d['ok'] else 'FAIL'} "
                           f"(longest lost gap {d['longest']:.3f} s)")
+            print(f"  result: {'PASS' if m['pass'] else 'FAIL'}")
         else:
             print(f"  longest lost gap: {m['longest_gap']:.3f} s")
             print("  PASS rule: n_hands > 0 in >=95% and no lost gap >0.2 s")
-        print(f"  result: {'PASS' if m['pass'] else 'FAIL'}")
+            print(f"  result: {'PASS' if m['pass'] else 'FAIL'}")
     if partial:
         print("\nPartial data saved (frames_partial.npz).")
     return ok
@@ -1148,7 +1208,7 @@ def _open_placement2_video(path):
     return writer
 
 
-def run_placement2(cap, landmarker, save_video=False, clock=time.monotonic):
+def run_placement2(cap, landmarker, save_video=False, clock=time.monotonic, note=""):
     """Placement v2: 3 guided cells, dry-run only, optional local MJPG video."""
     outdir = campad.new_run_dir("placement2")
     print(f"Output directory: {outdir}")
@@ -1193,7 +1253,7 @@ def run_placement2(cap, landmarker, save_video=False, clock=time.monotonic):
                 print(f"Video size: {os.path.getsize(video_path)} bytes")
             else:
                 print(f"Video not written: {video_path}")
-        placement2_report(rows, outdir, partial, video_path=video_path)
+        placement2_report(rows, outdir, partial, video_path=video_path, note=note)
     if aborted:
         raise SystemExit("aborted by user; partial data saved")
 
@@ -1224,6 +1284,8 @@ def main():
                     help="placement v2: 3 guided cells (needs --dry-run; never creates a touchpad)")
     ap.add_argument("--save-video", action="store_true",
                     help="with --placement2: save a local 640x480 MJPG video (mode 600)")
+    ap.add_argument("--note", default="",
+                    help="with --placement2: lighting/condition note saved in npz and report")
     ap.add_argument("--emit", nargs="+", metavar="NPZ",
                     help="replay recordings through a real VirtualTouchpad")
     args = ap.parse_args()
@@ -1234,6 +1296,8 @@ def main():
         ap.error("--placement2 tracks the hand only; add --dry-run so no touchpad is created")
     if args.save_video and not args.placement2:
         ap.error("--save-video is only for --placement2")
+    if args.note and not args.placement2:
+        ap.error("--note is only for --placement2")
     if args.placement and args.placement2:
         ap.error("choose one of --placement or --placement2")
     if args.placement2:
@@ -1241,7 +1305,8 @@ def main():
         campad.ensure_model()
         cap, landmarker = make_camera(), make_landmarker()
         try:
-            run_placement2(cap, landmarker, save_video=args.save_video)
+            run_placement2(cap, landmarker, save_video=args.save_video,
+                           note=args.note)
         finally:
             landmarker.close()
             cap.release()

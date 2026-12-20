@@ -1112,23 +1112,31 @@ command is:
 .venv/bin/python calibrate.py --placement --dry-run
 ```
 
-**Placement v2 (pre-registered 2026-12-20 13:35 IST, built offline, not run yet).**
-`calibrate.py --placement2 --dry-run` has 3 cells with a countdown, big text and
-a green guide rectangle: 1 LOW HOLD (3 s get ready, 8 s recording; hand centre
-at image v 0.90-1.00, guide rectangle v 0.90-1.00; PASS = `n_hands > 0` in at
-least 95% of scored frames); 2 RAISE FROM BELOW (5 reps: 2 s hand below frame,
-4 s raise and hold, 2 s lower; PASS = at least 4 of 5 reps reach image v <= 0.85
-and have no `n_hands = 0` gap > 0.2 s from first reach to the end of the scored
-phase); 3 NATURAL FLICKS (12 reps: 3 left, 3 right, 3 up, 3 down; 2 s get ready,
-2 s flick; PASS = `n_hands > 0` in at least 95% of scored frames and no lost gap
-> 0.2 s). Rejected frames (`n_hands > 0`, `hand_i == -1`) are reported separately
-as a percentage of scored frames. It refuses without `--dry-run` and never
-creates a touchpad. `--save-video` writes `placement2.avi` (640x480 MJPG, file
-mode 600) and `frames.npz` (one metadata row per video frame) under
-`~/.local/share/campad/recordings/placement2_<epoch>/` outside the repo, prints
-its path and size, and shows face/room: keep it local only, and ask the user
-before deleting it after analysis. Without `--save-video` only `frames.npz` is
-saved. On abort the numeric file is `frames_partial.npz`.
+**Placement v2 (pre-registered 2026-12-20 13:35 IST; LOW HOLD v2 pre-registered
+19:09 IST; built offline, not run yet).** `calibrate.py --placement2 --dry-run`
+has 3 cells with a countdown, big text and a green guide rectangle: 1 LOW HOLD
+v2 (3 s get ready, 8 s recording; wrist at or beyond the bottom edge, image
+v >= 0.95, while the fingertips stay in view, v <= 0.85; guide rectangle
+v 0.95-1.00; the preview shows live wrist v and fingertip v, green when both
+conditions hold, and says so when there is no detection). LOW HOLD v2 is valid
+only if median wrist v >= 0.95 and median fingertip v <= 0.85 over scored
+frames with finite values; PASS = valid and `n_hands > 0` in at least 95% of
+scored frames; FAIL = valid and below 95%; otherwise "not tested". 2 RAISE FROM
+BELOW (5 reps: 2 s hand below frame, 4 s raise and hold, 2 s lower; PASS = at
+least 4 of 5 reps reach image v <= 0.85 and have no `n_hands = 0` gap > 0.2 s
+from first reach to the end of the scored phase); 3 NATURAL FLICKS (12 reps:
+3 left, 3 right, 3 up, 3 down; 2 s get ready, 2 s flick; PASS = `n_hands > 0` in
+at least 95% of scored frames and no lost gap > 0.2 s). Rejected frames
+(`n_hands > 0`, `hand_i == -1`) are reported separately as a percentage of
+scored frames. It refuses without `--dry-run` and never creates a touchpad.
+`--save-video` writes `placement2.avi` (640x480 MJPG, file mode 600) and
+`frames.npz` (one metadata row per video frame, including `wrist_v`, `tip_v`
+and `note`) under `~/.local/share/campad/recordings/placement2_<epoch>/` outside
+the repo, prints its path and size, and shows face/room: keep it local only, and
+ask the user before deleting it after analysis. `--note TEXT` records the
+lighting condition in the npz and prints it in the report. Without
+`--save-video` only `frames.npz` is saved. On abort the numeric file is
+`frames_partial.npz`.
 
 `redetect.py` is offline and refuses to run without the saved `placement2.avi`
 and its `frames.npz`. It replays the video through HandLandmarker at
@@ -1141,10 +1149,23 @@ lower threshold counts as helping only if it recovers frames AND the user
 confirms by eye on the contact sheet that a hand is really there; false
 positives are reported after that review and nothing is adopted automatically.
 
+`redetect.py --variants` replays the pre-registered V0-V3 tracking/presence
+variants (0.6/0.5/0.5, 0.6/0.3/0.3, 0.4/0.3/0.3, 0.3/0.3/0.3) and writes
+`redetect/variants_report.txt` plus up to 12 recovered frames per variant and
+cell under `redetect/variants/`. It reports scored detection, RAISE reps passing
+and gaps, FLICKS pooled detection and gap, recovered/lost versus V0, and
+index-tip jitter in LOW HOLD. A variant helps only if it strictly increases
+RAISE reps passing or FLICKS pooled detection and the eye check finds no false
+positives; no campad.py constants change. One run per lighting condition cannot
+separate small differences (in the first run, lost flick frames were concentrated
+in 3 of 12 flicks). The `labels/` folder holds raw index-only tiles, a separate
+`key.csv` and eye labels for the offline ground-truth check.
+
 ```bash
 .venv/bin/python calibrate.py --placement2 --dry-run
-.venv/bin/python calibrate.py --placement2 --dry-run --save-video
+.venv/bin/python calibrate.py --placement2 --dry-run --save-video --note "lighting condition"
 .venv/bin/python redetect.py ~/.local/share/campad/recordings/placement2_<epoch>
+.venv/bin/python redetect.py --variants ~/.local/share/campad/recordings/placement2_<epoch>
 ```
 
 **Hands-free gain probe (`gain_probe.py`; run 2026-12-19 with the default,

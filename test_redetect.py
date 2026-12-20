@@ -239,5 +239,149 @@ class TestRedetectMain(unittest.TestCase):
         self.assertIn("metadata not found", out.stderr)
 
 
+class FakeVariantLandmarker:
+    def __init__(self, det, pres, track, plan):
+        self.det = float(det)
+        self.pres = float(pres)
+        self.track = float(track)
+        self.plan = plan
+        self.i = 0
+        self.closed = False
+
+    def detect_for_video(self, _img, _ms):
+        has = bool(self.plan(self.det, self.pres, self.track, self.i))
+        if has:
+            lm = [types.SimpleNamespace(x=0.5, y=0.8) for _ in range(21)]
+            # Index tip x alternates by 0.01 (6.4 px), so LOW HOLD jitter is 6.4 px.
+            lm[8] = types.SimpleNamespace(x=0.5 + (0.01 if self.i % 2 else 0.0), y=0.8)
+            res = types.SimpleNamespace(
+                hand_landmarks=[lm], hand_world_landmarks=[],
+                handedness=[[types.SimpleNamespace(score=0.9)]])
+        else:
+            res = types.SimpleNamespace(hand_landmarks=[], hand_world_landmarks=[],
+                                        handedness=[])
+        self.i += 1
+        return res
+
+    def close(self):
+        self.closed = True
+
+
+def _variant_factory(plan):
+    made = []
+
+    def make(det, pres, track):
+        lm = FakeVariantLandmarker(det, pres, track, plan)
+        made.append(lm)
+        return lm
+    return make, made
+
+
+class TestRedetectVariants(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = os.path.join(self.tmp.name, "placement2_12345")
+        os.makedirs(self.folder)
+        self.video = os.path.join(self.folder, "placement2.avi")
+        with open(self.video, "wb") as f:
+            f.write(b"fake video")
+        # 6 LOW HOLD, 10 RAISE (5 reps x 2), 8 FLICKS (4 reps x 2) = 24 frames.
+        n = 24
+        self.cell = np.array([0] * 6 + [1] * 10 + [2] * 8, dtype=int)
+        self.scored = np.ones(n, dtype=bool)
+        self.rep = np.array([0] * 6 + [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]
+                            + [1, 1, 2, 2, 3, 3, 4, 4], dtype=int)
+        self.phase = np.array(["HOLD"] * 6 + ["RAISE_HOLD"] * 10
+                              + ["FLICK"] * 8, dtype=str)
+        self.t = np.arange(n, dtype=float) * 0.033
+        self.vf = np.arange(n, dtype=int)
+        self.meta = os.path.join(self.folder, "frames.npz")
+        np.savez_compressed(self.meta, cell=self.cell, scored=self.scored,
+                            rep=self.rep, phase=self.phase, t=self.t,
+                            video_frame=self.vf)
+        FakeVideoCapture.frames = [np.zeros((480, 640, 3), np.uint8)] * n
+        FakeVideoCapture.instances = []
+
+    def test_variants_metrics_recovery_jitter_and_sheets(self):
+        # V0: cell0 all; cell1 only first frame of each rep? keep all for simple pass;
+        # cell2 first 4. V1 recovers all 8 FLICKS. V2 loses 2 FLICKS and detects cell0;
+        # V3 only LOW HOLD.
+        def plan(det, pres, track, i):
+            if track == 0.5:
+                return i < 6 or (6 <= i < 16) or (16 <= i < 20)
+            if (det, pres, track) == (0.6, 0.3, 0.3):
+                return i < 6 or (6 <= i < 16) or (16 <= i < 24)
+            if (det, pres, track) == (0.4, 0.3, 0.3):
+                return i < 6 or (6 <= i < 16) or (16 <= i < 18)
+            return i < 6
+        make, made = _variant_factory(plan)
+        text, sheets = redetect.analyze_variants(
+            self.video, self.meta, self.tmp.name,
+            landmarker_factory=make, cap_factory=FakeVideoCapture)
+        self.assertEqual(len(made), 4)
+        self.assertTrue(all(m.closed for m in made))
+        self.assertIn("Variants (detection/presence/tracking): "
+                      "V0=0.6/0.5/0.5; V1=0.6/0.3/0.3; "
+                      "V2=0.4/0.3/0.3; V3=0.3/0.3/0.3", text)
+        self.assertIn("cell 1 1/3 LOW HOLD: scored=6 frames", text)
+        self.assertIn("cell 2 2/3 RAISE FROM BELOW: scored=10 frames", text)
+        self.assertIn("cell 3 3/3 NATURAL FLICKS: scored=8 frames", text)
+        self.assertIn("with hand: V0 = 6/6 (100.0%)", text)
+        self.assertIn("with hand: V0 = 10/10 (100.0%)", text)
+        self.assertIn("with hand: V0 = 4/8 (50.0%)", text)
+        self.assertIn("V1 = 8/8 (100.0%)", text)
+        self.assertIn("index-tip jitter at rest", text)
+        self.assertIn("V0: p50=6.40 p95=6.40 (pairs=5)", text)
+        self.assertIn("RAISE summary: V0 = 5/5", text)
+        self.assertIn("FLICKS pooled longest gap: V0 = 0.033 s", text)
+        self.assertIn("V1: recovered=4 lost=0 net=+4", text)
+        self.assertIn("V2: recovered=0 lost=2 net=-2", text)
+        self.assertIn("false positives", text)
+        self.assertIn(("V1", 2), sheets)
+        self.assertTrue(os.path.exists(sheets[("V1", 2)]))
+        self.assertEqual(os.stat(sheets[("V1", 2)]).st_mode & 0o777, 0o600)
+        self.assertIn("cell 2 2/3 RAISE FROM BELOW", text)
+        self.assertIn("RAISE reps passing", text)
+        self.assertIsNotNone(redetect.cv2.imread(sheets[("V1", 2)]))
+
+    def test_main_variants_writes_variants_report(self):
+        make, made = _variant_factory(
+            lambda det, pres, track, i: (track != 0.5 and i in (0, 16)) or i < 4)
+        out = io.StringIO()
+        with mock.patch.object(redetect, "make_variant_landmarker", make), \
+             mock.patch.object(redetect.cv2, "VideoCapture", FakeVideoCapture), \
+             contextlib.redirect_stdout(out):
+            rc = redetect.main([self.folder, "--variants"])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("tracking/presence variants", text)
+        self.assertIn("variants_report.txt", text)
+        report = os.path.join(self.folder, "redetect", "variants_report.txt")
+        self.assertTrue(os.path.exists(report))
+        self.assertEqual(os.stat(report).st_mode & 0o777, 0o600)
+        self.assertEqual([(m.det, m.pres, m.track) for m in made],
+                         [(0.6, 0.5, 0.5), (0.6, 0.3, 0.3),
+                          (0.4, 0.3, 0.3), (0.3, 0.3, 0.3)])
+
+    def test_variant_raise_gap_and_missing_reach(self):
+        meta = dict(
+            cell=np.array([1, 1, 1, 1, 1]), scored=np.ones(5, bool),
+            rep=np.array([1, 1, 1, 2, 2]), t=np.array([0.0, 0.1, 0.35, 0.0, 0.1]),
+            phase=np.array(["RAISE_HOLD"] * 5),
+            video_frame=np.arange(5))
+        has = np.array([True, False, False, True, True])
+        lm = np.full((5, 21, 2), np.nan)
+        lm[:, :, 0] = 0.5
+        lm[0, :, 1] = 0.80
+        lm[3, :, 1] = 0.90
+        lm[4, :, 1] = 0.90
+        r = redetect._variant_raise(meta, has, lm)
+        self.assertEqual([d["ok"] for d in r["reps"]], [False, False])
+        self.assertTrue(r["reps"][0]["reached"])  # reached, then long gap
+        self.assertAlmostEqual(r["reps"][0]["longest"], 0.25)
+        self.assertFalse(r["reps"][1]["reached"])
+
+
 if __name__ == "__main__":
     unittest.main()

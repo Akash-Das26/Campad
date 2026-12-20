@@ -35,9 +35,10 @@ class FakeCap:
 
 
 class HandDetector:
-    def __init__(self, detect=True, outside=False):
+    def __init__(self, detect=True, outside=False, low_hold_v2=False):
         self.detect = detect
         self.outside = outside
+        self.low_hold_v2 = low_hold_v2
         self.closed = False
 
     def detect_for_video(self, _img, _ms):
@@ -47,7 +48,10 @@ class HandDetector:
         lm = []
         for i in range(21):
             x = 0.45 + 0.01 * i
-            y = 0.40 + 0.01 * i
+            if self.low_hold_v2:
+                y = 0.96 if i == 0 else (0.80 if i in (4, 8, 12, 16, 20) else 0.84)
+            else:
+                y = 0.40 + 0.01 * i
             if self.outside:
                 x = 1.20
             lm.append(types.SimpleNamespace(x=x, y=y))
@@ -118,11 +122,15 @@ class FakeVideoWriter:
             self.released = True
 
 
-def _p2_row(cell, rep, t, n_hands=1, cv=0.5, hand_i=0, phase="HOLD", scored=True):
+def _p2_row(cell, rep, t, n_hands=1, cv=0.5, hand_i=0, phase="HOLD", scored=True,
+            wrist_v=0.96, tip_v=0.75):
+    if int(n_hands) == 0:
+        wrist_v = tip_v = float("nan")
     return dict(video_frame=0, t=float(t), cell=cell, rep=rep, phase=phase,
                 scored=bool(scored), n_hands=int(n_hands), hand_i=int(hand_i),
                 score=0.9, lm=None, cu=0.5, cv=float(cv),
-                centres=[0.5, float(cv), float("nan"), float("nan")])
+                centres=[0.5, float(cv), float("nan"), float("nan")],
+                wrist_v=float(wrist_v), tip_v=float(tip_v))
 
 
 class TestPlacement2Metrics(unittest.TestCase):
@@ -134,11 +142,36 @@ class TestPlacement2Metrics(unittest.TestCase):
         self.assertEqual(m["n_det"], 20)
         self.assertEqual(m["n_rej"], 1)
         self.assertAlmostEqual(m["rej_pct"], 5.0)
+        self.assertTrue(m["valid"])
         self.assertTrue(m["pass"])
+        self.assertEqual(m["result"], "PASS")
         rows[19]["n_hands"] = 0
+        rows[19]["wrist_v"] = rows[19]["tip_v"] = float("nan")
         self.assertTrue(calibrate.placement2_metrics(rows)[0]["pass"])  # 19/20 = 95%
         rows[18]["n_hands"] = 0
-        self.assertFalse(calibrate.placement2_metrics(rows)[0]["pass"])  # 18/20 = 90%
+        rows[18]["wrist_v"] = rows[18]["tip_v"] = float("nan")
+        m = calibrate.placement2_metrics(rows)[0]
+        self.assertFalse(m["pass"])  # 18/20 = 90%
+        self.assertEqual(m["result"], "FAIL")
+
+    def test_low_hold_v2_validity_not_tested(self):
+        # Wrist not low enough -> valid test fails -> not tested, even at 100% detection.
+        rows = [_p2_row(0, 0, i * 0.033, wrist_v=0.90, tip_v=0.75) for i in range(20)]
+        m = calibrate.placement2_metrics(rows)[0]
+        self.assertFalse(m["valid"])
+        self.assertFalse(m["pass"])
+        self.assertEqual(m["result"], "not tested")
+        # Fingertips too low -> not tested.
+        rows = [_p2_row(0, 0, i * 0.033, wrist_v=0.96, tip_v=0.90) for i in range(20)]
+        m = calibrate.placement2_metrics(rows)[0]
+        self.assertFalse(m["valid"])
+        self.assertEqual(m["result"], "not tested")
+        # No finite wrist/fingertip frames -> not tested.
+        rows = [_p2_row(0, 0, i * 0.033, n_hands=0) for i in range(20)]
+        m = calibrate.placement2_metrics(rows)[0]
+        self.assertFalse(m["valid"])
+        self.assertEqual(m["n_valid"], 0)
+        self.assertEqual(m["result"], "not tested")
 
     def test_raise_4_of_5_and_gap_rule(self):
         rows = []
@@ -215,9 +248,31 @@ class TestPlacement2Metrics(unittest.TestCase):
         calibrate.draw_placement2(img, "HOLD", "1/3 LOW HOLD", "desc", 5.0,
                                   0, 3, False, True, calibrate.PLACEMENT2_LOW_RECT,
                                   "extra")
-        band = img[int(0.90 * 480):, :].reshape(-1, 3)
+        band = img[int(0.95 * 480):, :].reshape(-1, 3)
         self.assertTrue(any(tuple(int(v) for v in p) == (0, 255, 0) for p in band))
-        self.assertEqual(calibrate.PLACEMENT2_CELLS[0][3], (0.05, 0.90, 0.95, 1.00))
+        self.assertEqual(calibrate.PLACEMENT2_CELLS[0][3], (0.05, 0.95, 0.95, 1.00))
+
+    def test_low_hold_v2_preview_readout_colour_and_no_detection(self):
+        calls = []
+        orig = calibrate.cv2.putText
+
+        def fake_put(img, text, org, font, scale, colour, thick, *a, **k):
+            calls.append((text, tuple(colour)))
+            return orig(img, text, org, font, scale, colour, thick, *a, **k)
+
+        with mock.patch.object(calibrate.cv2, "putText", side_effect=fake_put):
+            img = np.zeros((480, 640, 3), np.uint8)
+            calibrate.draw_placement2(
+                img, "HOLD", "1/3 LOW HOLD", "desc", 5.0, 0, 3, True, True,
+                calibrate.PLACEMENT2_LOW_RECT, "extra", wrist_v=0.96, tip_v=0.80)
+            calibrate.draw_placement2(
+                img, "HOLD", "1/3 LOW HOLD", "desc", 5.0, 0, 3, False, True,
+                calibrate.PLACEMENT2_LOW_RECT, "extra",
+                wrist_v=float("nan"), tip_v=float("nan"))
+        self.assertTrue(any("wrist v 0.960  fingertip v 0.800" in t
+                            and c == (0, 255, 0) for t, c in calls))
+        self.assertTrue(any("no hand detected" in t and c == (0, 0, 255)
+                            for t, c in calls))
 
 
 class TestPlacement2Main(unittest.TestCase):
@@ -313,10 +368,36 @@ class TestPlacement2Main(unittest.TestCase):
     def test_main_placement2_no_detection_fails_and_rejected_reported(self):
         text, _cap, _det = self._run_main(HandDetector(detect=False))
         self.assertIn("result: FAIL", text)
+        self.assertIn("result: not tested", text)
         text, _cap, _det = self._run_main(HandDetector(detect=True, outside=True))
         self.assertIn("result: PASS", text)
         self.assertIn("rejected (n_hands > 0, hand_i == -1):", text)
         self.assertNotIn("rejected (n_hands > 0, hand_i == -1): 0/", text)
+
+    def test_main_placement2_low_hold_v2_valid_pass_and_note(self):
+        text, cap, det = self._run_main(HandDetector(detect=True, low_hold_v2=True),
+                                        argv=["--note", "dim room, window behind"])
+        self.assertIn("Note: dim room, window behind", text)
+        self.assertIn("valid test: yes", text)
+        self.assertIn("wrist v median: 0.960", text)
+        self.assertIn("fingertip v median: 0.800", text)
+        self.assertIn("result: PASS", text)
+        folder = [d for d in os.listdir(self.tmp.name) if d.startswith("placement2_")]
+        self.assertEqual(len(folder), 1)
+        npz = os.path.join(self.tmp.name, folder[0], "frames.npz")
+        with np.load(npz, allow_pickle=False) as d:
+            self.assertEqual(str(d["note"]), "dim room, window behind")
+            self.assertIn("wrist_v", d.files)
+            self.assertIn("tip_v", d.files)
+            low = d["cell"] == 0
+            self.assertTrue(np.all(d["wrist_v"][low] == 0.96))
+            self.assertTrue(np.all(d["tip_v"][low] == 0.80))
+
+    def test_main_placement2_low_hold_v2_invalid_is_not_tested(self):
+        text, _cap, _det = self._run_main(HandDetector(detect=True))
+        self.assertIn("valid test: no", text)
+        self.assertIn("result: not tested", text)
+        self.assertIn("Note: (none)", text)
 
     def test_cli_placement2_refuses_without_dry_run(self):
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibrate.py")
@@ -333,6 +414,10 @@ class TestPlacement2Main(unittest.TestCase):
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 2, out.stderr)
         self.assertIn("--save-video is only for --placement2", out.stderr)
+        out = subprocess.run([sys.executable, script, "--note", "dim"],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("--note is only for --placement2", out.stderr)
 
     def test_abort_saves_partial_placement2(self):
         cap = FakeCap(raise_after=4)
