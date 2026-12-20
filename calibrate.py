@@ -76,12 +76,12 @@ def make_camera():
     return cap
 
 
-def make_landmarker():
+def make_landmarker(min_hand_detection_confidence=0.6):
     return vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
         base_options=mp_python.BaseOptions(model_asset_path=campad.MODEL_PATH),
         running_mode=vision.RunningMode.VIDEO,
         num_hands=2,                      # same as campad: ROI picks the hand
-        min_hand_detection_confidence=0.6,
+        min_hand_detection_confidence=min_hand_detection_confidence,
         min_hand_presence_confidence=0.5,
         min_tracking_confidence=0.5))
 
@@ -843,6 +843,361 @@ def run_placement(cap, landmarker, clock=time.monotonic):
         raise SystemExit("aborted by user; partial data saved")
 
 
+# ---------------------------------------------------------------------------
+# Placement v2 (pre-registered 2026-12-20 13:35 IST, see trial_criteria.md)
+# ---------------------------------------------------------------------------
+PLACEMENT2_LOW_READY_S = 3.0
+PLACEMENT2_LOW_REC_S = 8.0
+PLACEMENT2_RAISE_READY_S = 2.0
+PLACEMENT2_RAISE_REC_S = 4.0
+PLACEMENT2_RAISE_LOWER_S = 2.0
+PLACEMENT2_RAISE_REPS = 5
+PLACEMENT2_FLICK_READY_S = 2.0
+PLACEMENT2_FLICK_REC_S = 2.0
+PLACEMENT2_FLICK_DIRS = [("LEFT", 3), ("RIGHT", 3), ("UP", 3), ("DOWN", 3)]
+PLACEMENT2_LOW_V = (0.90, 1.00)
+PLACEMENT2_LOW_RECT = (0.05, 0.90, 0.95, 1.00)
+PLACEMENT2_CELLS = [
+    ("low_hold", "1/3 LOW HOLD",
+     "hand centre at image v 0.90-1.00, hold still", PLACEMENT2_LOW_RECT),
+    ("raise_below", "2/3 RAISE FROM BELOW",
+     "start below the frame, raise into the box, hold 2 s, lower", ROI_RECT),
+    ("flicks", "3/3 NATURAL FLICKS",
+     "flick left/right/up/down through the box at natural speed", ROI_RECT),
+]
+
+
+def _placement2_observe(res):
+    """Per-frame placement2 observation from a HandLandmarker result."""
+    try:
+        hands = list(res.hand_landmarks)[:2]
+    except (AttributeError, TypeError):
+        hands = []
+    n_hands = len(hands)
+    lm_acc, acc_i = campad.pick_hand(res)
+    raw_lm, raw_i = campad.best_raw_hand(res)
+    centres = [float("nan")] * 4
+    for i, landmarks in enumerate(hands):
+        try:
+            xs = [float(p.x) for p in landmarks]
+            ys = [float(p.y) for p in landmarks]
+            if xs:
+                centres[2 * i] = sum(xs) / len(xs)
+                centres[2 * i + 1] = sum(ys) / len(ys)
+        except (AttributeError, TypeError, ValueError):
+            continue
+    chosen = None
+    if lm_acc:
+        chosen = (sum(x for x, _ in lm_acc) / len(lm_acc),
+                  sum(y for _, y in lm_acc) / len(lm_acc))
+    elif raw_lm:
+        chosen = (sum(x for x, _ in raw_lm) / len(raw_lm),
+                  sum(y for _, y in raw_lm) / len(raw_lm))
+    else:
+        for i in range(2):
+            if math.isfinite(centres[2 * i]) and math.isfinite(centres[2 * i + 1]):
+                chosen = (centres[2 * i], centres[2 * i + 1])
+                break
+    cu, cv_v = chosen if chosen is not None else (float("nan"), float("nan"))
+    score = float("nan")
+    if acc_i is not None and acc_i >= 0:
+        try:
+            score = float(res.handedness[acc_i][0].score)
+        except (IndexError, AttributeError, TypeError):
+            pass
+    hand_i = -1 if acc_i is None else int(acc_i)
+    return n_hands, hand_i, score, lm_acc, cu, cv_v, centres
+
+
+def draw_placement2(frame, phase, title, desc, left, cell_i, total, hand, recording,
+                    rect, extra=""):
+    """Preview overlay: top text panel, guide rectangle and countdown.
+
+    The text panel is at the top and semi-transparent so the bottom LOW HOLD
+    guide band (image v 0.90-1.00) stays fully visible.
+    """
+    h, w = frame.shape[:2]
+    panel = frame.copy()
+    cv2.rectangle(panel, (0, 0), (w, 156), (0, 0, 0), -1)
+    cv2.addWeighted(panel, 0.72, frame, 0.28, 0, frame)
+    colour = (0, 255, 0) if recording else (0, 255, 255)
+    cv2.putText(frame, f"{phase}  {max(left, 0):4.1f} s", (12, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.75, colour, 2)
+    cv2.putText(frame, title, (12, 70), cv2.FONT_HERSHEY_SIMPLEX, 1.05,
+                (255, 255, 255), 3)
+    cv2.putText(frame, desc, (12, 102), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                (220, 220, 220), 2)
+    if extra:
+        cv2.putText(frame, extra, (12, 128), cv2.FONT_HERSHEY_SIMPLEX, 0.58,
+                    (80, 220, 255), 2)
+    cv2.putText(frame, f"cell {cell_i + 1}/{total}   hand: {'yes' if hand else 'NO'}",
+                (12, 150), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                (0, 255, 0) if hand else (0, 0, 255), 2)
+    cv2.putText(frame, f"{max(int(-(-left // 1)), 0)}", (w - 76, 82),
+                cv2.FONT_HERSHEY_SIMPLEX, 2.0, colour, 4)
+    # Draw guide rectangle after the panel so it is never hidden (LOW HOLD is
+    # in the bottom band, v 0.90-1.00).
+    x0, y0, x1, y1 = rect
+    cv2.rectangle(frame, (int(x0 * w), int(y0 * h)), (int(x1 * w), int(y1 * h)),
+                  (0, 255, 0), 3)
+    cv2.rectangle(frame, (int(campad.ROI[0] * w), int(campad.ROI[1] * h)),
+                  (int(campad.ROI[2] * w), int(campad.ROI[3] * h)), (255, 200, 0), 1)
+    return frame
+
+
+def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
+    """Run the 3 placement v2 cells, appending one row per camera frame."""
+    t0 = clock()
+    last_ts = 0
+
+    def step(cell_i, rep, phase, title, desc, rect, dur, scored, extra=""):
+        nonlocal last_ts
+        start = clock()
+        while True:
+            now = clock()
+            left = dur - (now - start)
+            if left <= 0:
+                break
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            frame = cv2.flip(frame, 1)
+            ms = max(int((now - t0) * 1000), last_ts + 1)
+            last_ts = ms
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            res = landmarker.detect_for_video(
+                mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ms)
+            n_hands, hand_i, score, lm_acc, cu, cv_v, centres = _placement2_observe(res)
+            row = dict(video_frame=len(rows), t=now - t0, cell=cell_i, rep=rep,
+                       phase=phase, scored=bool(scored), n_hands=n_hands,
+                       hand_i=hand_i, score=score, lm=lm_acc, cu=cu, cv=cv_v,
+                       centres=centres)
+            rows.append(row)
+            if video is not None:
+                if frame.shape[1] != 640 or frame.shape[0] != 480:
+                    video.write(cv2.resize(frame, (640, 480)))
+                else:
+                    video.write(frame)
+            show = frame.copy()
+            draw_placement2(show, phase, title, desc, left, cell_i,
+                            len(PLACEMENT2_CELLS), n_hands > 0, scored, rect, extra)
+            cv2.imshow("campad placement2 (q / Esc to abort)", show)
+            if cv2.waitKey(1) & 0xFF in (27, ord("q")):
+                raise _Abort
+
+    _key, title, desc, rect = PLACEMENT2_CELLS[0]
+    print(f"CELL 1/3 {title}: {desc}", flush=True)
+    step(0, 0, "GET_READY", title, desc, rect, PLACEMENT2_LOW_READY_S, False,
+         "hand centre in the green band (image v 0.90-1.00)")
+    step(0, 0, "HOLD", title, desc, rect, PLACEMENT2_LOW_REC_S, True,
+         "hold still in the green band")
+
+    _key, title, desc, rect = PLACEMENT2_CELLS[1]
+    print(f"CELL 2/3 {title}: {desc}", flush=True)
+    reps = PLACEMENT2_RAISE_REPS
+    for rep in range(1, reps + 1):
+        step(1, rep, "GET_READY", title, desc, rect, PLACEMENT2_RAISE_READY_S, False,
+             f"rep {rep}/{reps}: hand BELOW the frame")
+        step(1, rep, "RAISE_HOLD", title, desc, rect, PLACEMENT2_RAISE_REC_S, True,
+             f"rep {rep}/{reps}: raise into the box, hold 2 s")
+        step(1, rep, "LOWER", title, desc, rect, PLACEMENT2_RAISE_LOWER_S, False,
+             f"rep {rep}/{reps}: lower the hand below the frame")
+
+    _key, title, desc, rect = PLACEMENT2_CELLS[2]
+    print(f"CELL 3/3 {title}: {desc}", flush=True)
+    rep = 0
+    total_reps = sum(n for _d, n in PLACEMENT2_FLICK_DIRS)
+    for direction, n_dir in PLACEMENT2_FLICK_DIRS:
+        for k in range(1, n_dir + 1):
+            rep += 1
+            step(2, rep, "GET_READY", title, desc, rect, PLACEMENT2_FLICK_READY_S, False,
+                 f"rep {rep}/{total_reps}: hand low in box; next flick {direction} {k}/{n_dir}")
+            step(2, rep, "FLICK", title, desc, rect, PLACEMENT2_FLICK_REC_S, True,
+                 f"rep {rep}/{total_reps}: flick {direction} {k}/{n_dir} through the box")
+
+
+def _lost_runs(rows):
+    """Maximal runs of n_hands == 0 in an ordered list of rows."""
+    runs, cur = [], []
+    for r in rows:
+        if int(r["n_hands"]) == 0:
+            cur.append(r)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def _gap_duration(run):
+    return float(run[-1]["t"] - run[0]["t"]) if len(run) > 1 else 0.0
+
+
+def placement2_metrics(rows):
+    """Per-cell placement v2 numbers and pre-registered PASS/FAIL flags."""
+    out = []
+    for i, (key, title, _desc, _rect) in enumerate(PLACEMENT2_CELLS):
+        sel = [r for r in rows if r["cell"] == i and r["scored"]]
+        n = len(sel)
+        n_det = sum(1 for r in sel if int(r["n_hands"]) > 0)
+        n_rej = sum(1 for r in sel if int(r["n_hands"]) > 0 and int(r["hand_i"]) < 0)
+        det_pct = _pct(n_det, n)
+        rej_pct = _pct(n_rej, n)
+        m = dict(i=i, key=key, title=title, n=n, n_det=n_det, det_pct=det_pct,
+                 n_rej=n_rej, rej_pct=rej_pct)
+        if key == "low_hold":
+            m["pass"] = bool(n > 0 and n_det * 100 >= 95 * n)
+        elif key == "raise_below":
+            reps = sorted(set(int(r["rep"]) for r in sel))
+            details = []
+            for rep in reps:
+                rr = sorted([r for r in sel if int(r["rep"]) == rep], key=lambda r: r["t"])
+                start = None
+                for k, r in enumerate(rr):
+                    if (int(r["n_hands"]) > 0 and math.isfinite(r["cv"])
+                            and r["cv"] <= 0.85):
+                        start = k
+                        break
+                reached = start is not None
+                longest = 0.0
+                if reached:
+                    for run in _lost_runs(rr[start:]):
+                        longest = max(longest, _gap_duration(run))
+                ok = bool(reached and longest <= 0.2)
+                details.append(dict(rep=rep, reached=reached, longest=longest, ok=ok))
+            m["reps"] = details
+            m["reps_passed"] = sum(1 for d in details if d["ok"])
+            m["pass"] = bool(m["reps_passed"] >= 4)
+        else:
+            longest = 0.0
+            reps = sorted(set(int(r["rep"]) for r in sel))
+            for rep in reps:
+                rr = sorted([r for r in sel if int(r["rep"]) == rep], key=lambda r: r["t"])
+                for run in _lost_runs(rr):
+                    longest = max(longest, _gap_duration(run))
+            m["longest_gap"] = longest
+            m["pass"] = bool(n > 0 and n_det * 100 >= 95 * n and longest <= 0.2)
+        out.append(m)
+    return out
+
+
+def _placement2_save(rows, outdir, partial):
+    n = len(rows)
+    lms = np.full((n, 21, 2), np.nan, dtype=np.float32)
+    cents = np.full((n, 4), np.nan, dtype=np.float32)
+    for k, r in enumerate(rows):
+        if r["lm"] is not None:
+            lms[k] = np.asarray(r["lm"], dtype=np.float32)
+        cents[k] = np.asarray(r["centres"], dtype=np.float32)
+    return campad.save_npz(
+        os.path.join(outdir, "frames.npz"), partial,
+        video_frame=np.array([r["video_frame"] for r in rows], dtype=int),
+        t=np.array([r["t"] for r in rows], dtype=float),
+        cell=np.array([r["cell"] for r in rows], dtype=int),
+        rep=np.array([r["rep"] for r in rows], dtype=int),
+        phase=np.array([r["phase"] for r in rows], dtype=str),
+        scored=np.array([r["scored"] for r in rows], dtype=bool),
+        n_hands=np.array([r["n_hands"] for r in rows], dtype=int),
+        hand_i=np.array([r["hand_i"] for r in rows], dtype=int),
+        score=np.array([r["score"] for r in rows], dtype=float),
+        cu=np.array([r["cu"] for r in rows], dtype=float),
+        cv=np.array([r["cv"] for r in rows], dtype=float),
+        centres=cents, lm=lms)
+
+
+def placement2_report(rows, outdir, partial=False, video_path=None):
+    ok, msg = _placement2_save(rows, outdir, partial)
+    if not ok:
+        print(f"WARNING: could not save frames: {msg}", flush=True)
+    print("\nPlacement v2 results (descriptive only: one person, one session, no tests)")
+    for m in placement2_metrics(rows):
+        print(f"\ncell {m['i'] + 1} {m['title']}: scored={m['n']} frames")
+        print(f"  detection (n_hands > 0): {m['n_det']}/{m['n']} ({m['det_pct']:.1f}%)")
+        print(f"  rejected (n_hands > 0, hand_i == -1): {m['n_rej']}/{m['n']} "
+              f"({m['rej_pct']:.1f}% of scored)")
+        if m["key"] == "low_hold":
+            print("  PASS rule: n_hands > 0 in >=95% of scored frames")
+        elif m["key"] == "raise_below":
+            print(f"  reps passed: {m['reps_passed']}/{len(m['reps'])} "
+                  "(need >=4/5; no n_hands=0 gap >0.2 s after centre v<=0.85)")
+            for d in m["reps"]:
+                if not d["reached"]:
+                    print(f"    rep {d['rep']}: FAIL (centre never reached v<=0.85)")
+                else:
+                    print(f"    rep {d['rep']}: {'PASS' if d['ok'] else 'FAIL'} "
+                          f"(longest lost gap {d['longest']:.3f} s)")
+        else:
+            print(f"  longest lost gap: {m['longest_gap']:.3f} s")
+            print("  PASS rule: n_hands > 0 in >=95% and no lost gap >0.2 s")
+        print(f"  result: {'PASS' if m['pass'] else 'FAIL'}")
+    if partial:
+        print("\nPartial data saved (frames_partial.npz).")
+    return ok
+
+
+def _open_placement2_video(path):
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"),
+                             float(campad.CAM_FPS), (640, 480))
+    if not writer.isOpened():
+        try:
+            writer.release()
+        except Exception:
+            pass
+        raise RuntimeError(f"cannot open video writer: {path}")
+    return writer
+
+
+def run_placement2(cap, landmarker, save_video=False, clock=time.monotonic):
+    """Placement v2: 3 guided cells, dry-run only, optional local MJPG video."""
+    outdir = campad.new_run_dir("placement2")
+    print(f"Output directory: {outdir}")
+    video_path = os.path.join(outdir, "placement2.avi") if save_video else None
+    video = None
+    if video_path:
+        try:
+            video = _open_placement2_video(video_path)
+        except Exception as exc:
+            raise SystemExit(f"could not start video: {exc!r}") from exc
+        print(f"Saving video: {video_path}")
+        print("Video is local only (can show face and room); 640x480 MJPG, mode 600.")
+    else:
+        print("Video not saved (add --save-video to save a local 640x480 MJPG video).")
+    rows = []
+    partial = True
+    aborted = False
+    try:
+        try:
+            _placement2_loop(cap, landmarker, rows, video=video, clock=clock)
+            partial = False
+        except (_Abort, KeyboardInterrupt):
+            aborted = True
+            print("aborted: saving the frames recorded so far", flush=True)
+        except Exception as exc:                  # noqa: BLE001 - saved, then raised
+            print(f"error: {exc!r}: saving the frames recorded so far", flush=True)
+            raise
+    finally:
+        if video is not None:
+            try:
+                video.release()
+            except Exception as exc:              # noqa: BLE001 - reported
+                print(f"video release error: {exc!r}", flush=True)
+            if video_path and os.path.exists(video_path):
+                try:
+                    os.chmod(video_path, 0o600)
+                except OSError as exc:
+                    print(f"could not set video mode 600: {exc!r}", flush=True)
+        if video_path:
+            if os.path.exists(video_path):
+                print(f"Video saved: {video_path}")
+                print(f"Video size: {os.path.getsize(video_path)} bytes")
+            else:
+                print(f"Video not written: {video_path}")
+        placement2_report(rows, outdir, partial, video_path=video_path)
+    if aborted:
+        raise SystemExit("aborted by user; partial data saved")
+
+
 def main():
     ap = argparse.ArgumentParser(description="record/replay campad hand poses")
     ap.add_argument("--pose", choices=[p for p, _, _ in POSES], help="record one pose only")
@@ -865,12 +1220,33 @@ def main():
                     help="with --placement: required; never creates a touchpad")
     ap.add_argument("--placement", action="store_true",
                     help="placement test: 8 guided cells (needs --dry-run; never creates a touchpad)")
+    ap.add_argument("--placement2", action="store_true",
+                    help="placement v2: 3 guided cells (needs --dry-run; never creates a touchpad)")
+    ap.add_argument("--save-video", action="store_true",
+                    help="with --placement2: save a local 640x480 MJPG video (mode 600)")
     ap.add_argument("--emit", nargs="+", metavar="NPZ",
                     help="replay recordings through a real VirtualTouchpad")
     args = ap.parse_args()
 
     if args.placement and not args.dry_run:
         ap.error("--placement tracks the hand only; add --dry-run so no touchpad is created")
+    if args.placement2 and not args.dry_run:
+        ap.error("--placement2 tracks the hand only; add --dry-run so no touchpad is created")
+    if args.save_video and not args.placement2:
+        ap.error("--save-video is only for --placement2")
+    if args.placement and args.placement2:
+        ap.error("choose one of --placement or --placement2")
+    if args.placement2:
+        args.preview = True
+        campad.ensure_model()
+        cap, landmarker = make_camera(), make_landmarker()
+        try:
+            run_placement2(cap, landmarker, save_video=args.save_video)
+        finally:
+            landmarker.close()
+            cap.release()
+            cv2.destroyAllWindows()
+        return
     if args.placement:
         args.preview = True
         campad.ensure_model()

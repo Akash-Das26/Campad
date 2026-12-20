@@ -23,3 +23,8 @@ cursor_*.csv
 
 # campad marks files
 marks_*.txt
+
+# placement v2 local video and run folders
+*.avi
+*.mp4
+placement2_*/
