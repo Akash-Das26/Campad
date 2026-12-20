@@ -10,6 +10,7 @@ import os
 import signal
 import tempfile
 import unittest
+from unittest import mock
 
 import gain_probe
 
@@ -83,14 +84,16 @@ def timed_sleep(clock, overshoot):
     return sleep
 
 
-def _args(block="default", dry_run=False):
-    return argparse.Namespace(block=block, dry_run=dry_run)
+def _args(block="default", dry_run=False, sensitivity=0.5):
+    return argparse.Namespace(block=block, dry_run=dry_run,
+                              sensitivity=sensitivity)
 
 
 def _summary_row(block="sensitivity", speed=20.0, axis="horizontal",
-                 gain=10.0, clamped=False, late=False):
+                 gain=10.0, clamped=False, late=False, cross_axis=False):
     return dict(block=block, speed=speed, axis=axis, gain=gain,
-                clamped=clamped, late=late, lateness_ms=[0.0, 0.0])
+                clamped=clamped, late=late, cross_axis=cross_axis,
+                lateness_ms=[0.0, 0.0])
 
 
 class TestGainProbe(unittest.TestCase):
@@ -312,6 +315,98 @@ class TestGainProbe(unittest.TestCase):
         self.assertIn("change in measured gain", text)
         self.assertIn((("reload",)), hypr.calls)
 
+    def test_sensitivity_block_uses_15mm_strokes_and_value(self):
+        gain_probe.SPEEDS_MM_S = (5.0, 20.0, 100.0)
+        gain_probe.REPS = 1
+        gain_probe.AXES = ("horizontal",)
+        hypr = FakeHypr(cursors=[(960, 600)])
+        rc, text, _pad = self._run(
+            _args(block="sensitivity", sensitivity=0.3), hypr)
+        self.assertEqual(rc, 0, text)
+        self.assertIn(
+            ("keyword", "device[campad-virtual-touchpad]:sensitivity", "0.3"),
+            hypr.calls)
+        self.assertIn("sensitivity=0.3", text)
+        with open(self._csv_files()[0], newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({r["length_mm"] for r in rows}, {"15.0"})
+        self.assertEqual([r["duration_s"] for r in rows],
+                         ["3.0", "0.75", "0.15"])
+        self.assertEqual({r["sensitivity"] for r in rows}, {"0.3"})
+        self.assertEqual({r["cross_axis"] for r in rows}, {"False"})
+
+    def test_cli_sensitivity_default_and_override(self):
+        out = io.StringIO()
+        with mock.patch("sys.argv", ["gain_probe.py", "--dry-run",
+                                     "--sensitivity", "0.3"]), \
+                contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                gain_probe.main()
+        self.assertEqual(cm.exception.code, 0)
+        text = out.getvalue()
+        self.assertIn("device[campad-virtual-touchpad]:sensitivity' 0.3",
+                      text)
+        self.assertIn("length=15 mm", text)
+        out = io.StringIO()
+        with mock.patch("sys.argv", ["gain_probe.py", "--dry-run",
+                                     "--block", "sensitivity"]), \
+                contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                gain_probe.main()
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn("device[campad-virtual-touchpad]:sensitivity' 0.5",
+                      out.getvalue())
+
+    def test_build_blocks_sensitivity_values(self):
+        b = {x[0]: x for x in gain_probe.build_blocks(0.4)}
+        self.assertEqual(b["sensitivity"][2], "0.4")
+        self.assertEqual(b["sensitivity"][3], 15.0)
+        self.assertEqual(b["default"][2], None)
+        self.assertEqual(b["default"][3], None)
+        self.assertEqual(b["flat"][2], "flat")
+        self.assertEqual(b["flat"][3], None)
+        b = {x[0]: x for x in gain_probe.build_blocks()}
+        self.assertEqual(b["sensitivity"][2], "0.5")
+
+    def test_is_cross_axis_threshold(self):
+        self.assertFalse(gain_probe.is_cross_axis("horizontal", 100.0, 5.0))
+        self.assertTrue(gain_probe.is_cross_axis("horizontal", 100.0, 6.0))
+        self.assertFalse(gain_probe.is_cross_axis("vertical", 5.0, 100.0))
+        self.assertTrue(gain_probe.is_cross_axis("vertical", 6.0, 100.0))
+        self.assertFalse(gain_probe.is_cross_axis("horizontal", 0.0, 0.0))
+
+    def test_cross_axis_flagged_excluded_and_counted(self):
+        gain_probe.SPEEDS_MM_S = (20.0,)
+        gain_probe.REPS = 3
+        gain_probe.AXES = ("horizontal",)
+        hypr = FakeHypr(cursors=[
+            (960, 600),  # initial cursor read
+            (960, 600), (960, 600), (1060, 600),
+            (960, 600), (1060, 570),
+            (960, 600), (1040, 600),
+        ])
+        rc, text, _pad = self._run(_args(), hypr)
+        self.assertEqual(rc, 0, text)
+        with open(self._csv_files()[0], newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual([r["cross_axis"] for r in rows],
+                         ["False", "True", "False"])
+        self.assertEqual([r["clamped"] for r in rows],
+                         ["False", "False", "False"])
+        self.assertIn("CROSS_AXIS(other=-30.0px)", text)
+        lines = [ln for ln in text.splitlines()
+                 if ln.startswith("SUMMARY default")
+                 and "20.0" in ln and "horizontal" in ln]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0].split()[4], "2")
+        self.assertAlmostEqual(float(lines[0].split()[5]), 4.5)
+        self.assertEqual(lines[1].split()[4], "2")
+        cross = [ln for ln in text.splitlines()
+                 if ln.startswith("CROSS_AXIS default")]
+        self.assertEqual(len(cross), 1)
+        self.assertEqual(cross[0].split()[-1], "1")
+
     def test_flat_keyword(self):
         hypr = FakeHypr(cursors=[(960, 600), (960, 600), (960, 600), (1000, 600)])
         rc, text, _pad = self._run(_args(block="flat"), hypr)
@@ -341,7 +436,9 @@ class TestGainProbe(unittest.TestCase):
         self.assertEqual(rows[1]["clamped"], "False")
         self.assertTrue(rows[0]["event_mono_s"])
         self.assertIn("CSV: " + files[0], text)
-        self.assertIn("SUMMARY (late strokes included; clamped excluded)", text)
+        self.assertIn(
+            "SUMMARY (late strokes included; clamped and cross-axis excluded)",
+            text)
         self.assertIn("spread_px_per_mm", text)
         self.assertIn("4.000", text)   # median of 5 and 3
         self.assertIn("2.000", text)   # spread max - min

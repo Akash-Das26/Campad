@@ -63,6 +63,8 @@ SPEEDS_MM_S = (5.0, 20.0, 50.0, 100.0, 150.0)
 STROKE_MM = 20.0            # within 20-40 mm
 HIGH_SPEED_MM_S = 100.0
 HIGH_STROKE_MM = 40.0       # longer stroke at high speed
+SENSITIVITY_DEFAULT = 0.5
+SENSITIVITY_STROKE_MM = 15.0  # every speed in a sensitivity block
 REPS = 3
 AXES = ("horizontal", "vertical")
 EVENT_HZ = 60.0
@@ -75,20 +77,31 @@ SETTLE_S = 0.10             # wait after a stroke before reading the cursor
 CENTRE_MARGIN = 0.25        # cursor must be inside the central 50% of the screen
 EDGE_MARGIN_PX = 3          # clamped if the cursor ends this close to an edge
 CLAMP_TRAVEL_FRACTION = 0.5  # clamped if net travel is below this share of median
+CROSS_AXIS_FRACTION = 0.05  # cross-axis if other-axis displacement > this share
 LATE_MS = 20.0              # late if max sleep lateness is above this
 VALIDITY_BLOCK = "default"
 VALIDITY_SPEEDS = (5.0, 20.0)
 VALIDITY_RANGE = (8.0, 13.0)
-CSV_FIELDS = ("block", "speed_mm_s", "axis", "rep", "length_mm", "duration_s",
-              "before_x", "before_y", "after_x", "after_y", "dx", "dy",
-              "net_travel_px", "gain_px_per_mm", "edge", "clamped",
-              "clamp_reason", "lateness_p50_ms", "lateness_p95_ms",
-              "lateness_max_ms", "late", "event_mono_s", "lateness_ms")
-BLOCKS = (
-    ("default", None, None),
-    ("sensitivity", "sensitivity", "0.5"),
-    ("flat", "accel_profile", "flat"),
-)
+CSV_FIELDS = ("block", "sensitivity", "speed_mm_s", "axis", "rep", "length_mm",
+              "duration_s", "before_x", "before_y", "after_x", "after_y",
+              "dx", "dy", "net_travel_px", "gain_px_per_mm", "edge",
+              "clamped", "clamp_reason", "cross_axis", "lateness_p50_ms",
+              "lateness_p95_ms", "lateness_max_ms", "late", "event_mono_s",
+              "lateness_ms")
+
+
+def format_sensitivity(value):
+    return f"{float(value):g}"
+
+
+def build_blocks(sensitivity=SENSITIVITY_DEFAULT):
+    """Return (name, option, value, stroke_length_mm) for each block."""
+    return (
+        ("default", None, None, None),
+        ("sensitivity", "sensitivity", format_sensitivity(sensitivity),
+         SENSITIVITY_STROKE_MM),
+        ("flat", "accel_profile", "flat", None),
+    )
 
 
 class ProbeTimeout(Exception):
@@ -124,6 +137,15 @@ def _signal_guard():
 
 def stroke_length_mm(speed):
     return HIGH_STROKE_MM if float(speed) >= HIGH_SPEED_MM_S else STROKE_MM
+
+
+def is_cross_axis(axis, dx, dy):
+    """True if motion on the other axis exceeds 5% of net travel."""
+    travel = math.hypot(dx, dy)
+    if travel <= 0:
+        return False
+    other = dy if axis == "horizontal" else dx
+    return abs(other) > CROSS_AXIS_FRACTION * travel
 
 
 def plan_strokes(speeds=None, reps=None, axes=None, length_mm=None):
@@ -439,7 +461,8 @@ def validity_report(results):
     for speed in VALIDITY_SPEEDS:
         for axis in AXES:
             rows = [r for r in default if r["speed"] == speed
-                    and r["axis"] == axis and not r["clamped"]]
+                    and r["axis"] == axis and not r["clamped"]
+                    and not r.get("cross_axis", False)]
             if not rows:
                 ok = False
                 lines.append(f"VALIDITY default speed={speed:5.1f} axis={axis:10s} "
@@ -472,19 +495,26 @@ def summarize(results):
               "in measured gain is the only evidence.", flush=True)
     header = ("block speed_mm_s axis n median_px_per_mm min_px_per_mm "
               "max_px_per_mm spread_px_per_mm")
-    print("SUMMARY (late strokes included; clamped excluded) " + header, flush=True)
+    print("SUMMARY (late strokes included; clamped and cross-axis excluded) "
+          + header, flush=True)
     for (block, speed, axis), rows in sorted(groups.items()):
-        gains = [r["gain"] for r in rows if not r["clamped"]]
+        gains = [r["gain"] for r in rows if not r["clamped"]
+                 and not r.get("cross_axis", False)]
         print(_stats_line("SUMMARY", block, speed, axis, gains), flush=True)
-    print("SUMMARY (late strokes excluded; clamped excluded) " + header, flush=True)
+    print("SUMMARY (late strokes excluded; clamped and cross-axis excluded) "
+          + header, flush=True)
     for (block, speed, axis), rows in sorted(groups.items()):
         gains = [r["gain"] for r in rows
-                 if not r["clamped"] and not r["late"]]
+                 if not r["clamped"] and not r.get("cross_axis", False)
+                 and not r["late"]]
         print(_stats_line("SUMMARY", block, speed, axis, gains), flush=True)
     for (block, speed, axis), rows in sorted(groups.items()):
         clamped = sum(1 for r in rows if r["clamped"])
+        cross = sum(1 for r in rows if r.get("cross_axis", False))
         late = sum(1 for r in rows if r["late"])
         print(f"CLAMPED {block:12s} {speed:10.1f} {axis:10s} {clamped:2d}",
+              flush=True)
+        print(f"CROSS_AXIS {block:12s} {speed:10.1f} {axis:10s} {cross:2d}",
               flush=True)
         print(f"LATE {block:12s} {speed:10.1f} {axis:10s} {late:2d}",
               flush=True)
@@ -525,7 +555,8 @@ def _close_pad(pad):
 
 def _write_row(writer, fh, name, stroke, before, after, dx, dy, gain, row):
     writer.writerow(dict(
-        block=name, speed_mm_s=stroke["speed"], axis=stroke["axis"],
+        block=name, sensitivity=row.get("sensitivity", ""),
+        speed_mm_s=stroke["speed"], axis=stroke["axis"],
         rep=stroke["rep"], length_mm=stroke["length_mm"],
         duration_s=stroke["duration_s"],
         before_x=before[0], before_y=before[1],
@@ -533,6 +564,7 @@ def _write_row(writer, fh, name, stroke, before, after, dx, dy, gain, row):
         net_travel_px=row["net_travel"], gain_px_per_mm=gain,
         edge=row["edge"], clamped=row["clamped"],
         clamp_reason=row["clamp_reason"],
+        cross_axis=row.get("cross_axis", False),
         lateness_p50_ms=row["lateness_p50_ms"],
         lateness_p95_ms=row["lateness_p95_ms"],
         lateness_max_ms=row["lateness_max_ms"], late=row["late"],
@@ -553,6 +585,9 @@ def _flush_block(block_rows, writer, fh):
         flags = []
         if r["clamped"]:
             flags.append(f"CLAMPED({r['clamp_reason']})")
+        if r.get("cross_axis", False):
+            other = r["dy"] if r["axis"] == "horizontal" else r["dx"]
+            flags.append(f"CROSS_AXIS(other={other:.1f}px)")
         if r["late"]:
             flags.append(f"LATE(max={r['lateness_max_ms']:.1f}ms)")
         note = " " + " ".join(flags) if flags else ""
@@ -575,10 +610,11 @@ def _run_probe_real(args, clock=time.monotonic, sleep=time.sleep):
         print("note: initial cursor is outside the central region; it will be "
               "re-centred before the first stroke", flush=True)
 
-    by_name = {b[0]: b for b in BLOCKS}
-    names = [b[0] for b in BLOCKS] if args.block == "all" else [args.block]
+    all_blocks = build_blocks(getattr(args, "sensitivity",
+                                       SENSITIVITY_DEFAULT))
+    by_name = {b[0]: b for b in all_blocks}
+    names = [b[0] for b in all_blocks] if args.block == "all" else [args.block]
     blocks = [by_name[n] for n in names]
-    strokes = plan_strokes()
 
     campad.ensure_private_dir(campad.REC_DIR)
     csv_path = os.path.join(campad.REC_DIR, f"gain_{int(time.time())}.csv")
@@ -591,8 +627,13 @@ def _run_probe_real(args, clock=time.monotonic, sleep=time.sleep):
             writer.writeheader()
             fh.flush()
             print(f"CSV: {csv_path}", flush=True)
-            for name, opt, value in blocks:
-                print(f"\nBLOCK {name}", flush=True)
+            for name, opt, value, stroke_mm in blocks:
+                strokes = plan_strokes(length_mm=stroke_mm)
+                if name == "sensitivity":
+                    print(f"\nBLOCK {name} sensitivity={value} "
+                          f"stroke_length_mm={SENSITIVITY_STROKE_MM:g}", flush=True)
+                else:
+                    print(f"\nBLOCK {name}", flush=True)
                 remove_options()
                 apply_option(opt, value)
                 pad = make_pad()
@@ -640,15 +681,19 @@ def _run_probe_real(args, clock=time.monotonic, sleep=time.sleep):
                             gain = axis_delta / stroke["length_mm"]
                             net_travel = math.hypot(dx, dy)
                             edge = near_edge(after, size)
+                            cross_axis = is_cross_axis(stroke["axis"], dx, dy)
                             lat_max = max(lateness) if lateness else 0.0
                             row = dict(
-                                block=name, speed=stroke["speed"],
+                                block=name,
+                                sensitivity=(value if name == "sensitivity" else ""),
+                                speed=stroke["speed"],
                                 axis=stroke["axis"], rep=stroke["rep"],
                                 length_mm=stroke["length_mm"],
                                 duration_s=stroke["duration_s"],
                                 before=before, after=after, dx=dx, dy=dy,
                                 net_travel=net_travel, gain=gain, edge=edge,
                                 clamped=False, clamp_reason="",
+                                cross_axis=cross_axis,
                                 events=events, lateness_ms=lateness,
                                 lateness_p50_ms=_percentile(lateness, 0.5),
                                 lateness_p95_ms=_percentile(lateness, 0.95),
@@ -682,13 +727,15 @@ def _run_probe_real(args, clock=time.monotonic, sleep=time.sleep):
 
 def run_probe(args, clock=time.monotonic, sleep=time.sleep):
     if args.dry_run:
-        by_name = {b[0]: b for b in BLOCKS}
-        names = [b[0] for b in BLOCKS] if args.block == "all" else [args.block]
+        all_blocks = build_blocks(getattr(args, "sensitivity",
+                                           SENSITIVITY_DEFAULT))
+        by_name = {b[0]: b for b in all_blocks}
+        names = [b[0] for b in all_blocks] if args.block == "all" else [args.block]
         blocks = [by_name[n] for n in names]
-        strokes = plan_strokes()
         print("DRY RUN: no touchpad, no hyprctl commands; every planned "
               "movecursor is listed", flush=True)
-        for name, opt, value in blocks:
+        for name, opt, value, stroke_mm in blocks:
+            strokes = plan_strokes(length_mm=stroke_mm)
             if opt is None:
                 print(f"BLOCK {name}: default settings (hyprctl reload)", flush=True)
             else:
@@ -725,9 +772,14 @@ def main():
     ap.add_argument("--dry-run", action="store_true",
                     help="only print the planned strokes and moves; no touchpad, "
                          "no hyprctl")
-    ap.add_argument("--block", choices=("all",) + tuple(b[0] for b in BLOCKS),
+    ap.add_argument("--block",
+                    choices=("all",) + tuple(b[0] for b in build_blocks()),
                     default="all", help="which block to run (default all; each block "
                                         "has its own 60 s hard timeout)")
+    ap.add_argument("--sensitivity", type=float,
+                    default=SENSITIVITY_DEFAULT,
+                    help="value for the sensitivity block "
+                         f"(default {SENSITIVITY_DEFAULT:g})")
     args = ap.parse_args()
     try:
         rc = run_probe(args)

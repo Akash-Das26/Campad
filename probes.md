@@ -33,3 +33,34 @@ the dry run).
   with `hyprctl keyword`, then create the device. If hyprctl cannot confirm
   that a keyword applies to a device created after the keyword, the
   block-to-block change in measured gain is the only evidence.
+
+## Sensitivity curve pre-registration
+
+Timestamp: 2026-12-20 13:21 IST. Written before any sensitivity-curve run.
+
+- Measured values only. Interpolation between sensitivity values is not
+  evidence and is not used.
+- Planned runs in one session: the default block, then `--block sensitivity`
+  with `--sensitivity 0.2`, `--sensitivity 0.3`, and `--sensitivity 0.4`
+  (one block each, about 50 s). The default block in the same session is the
+  same-day comparison for every sensitivity value.
+- Analysis: for each sensitivity value, report the ratio of medians to the
+  default block per cell (speed and axis), with n on each side. A ratio near
+  1.0 means the keyword did not affect a device created after the keyword.
+  Cells with n under 3, or with clamped, late, or cross-axis strokes that
+  leave too few clean strokes, are not used to claim an effect.
+- The 8.0-13.0 px/mm validity check for the default block above stays
+  unchanged.
+- Sensitivity blocks use 15 mm strokes at every speed. Existing warm-up and
+  re-centring stay unchanged. Clamped and late rules stay unchanged.
+- Cross-axis stroke: displacement on the other axis exceeds 5% of the net
+  travel. Cross-axis strokes are excluded from medians, kept in the CSV with
+  a flag, and counted per cell.
+- Expected travel check from the code: `SENSITIVITY_STROKE_MM` is 15 mm. At
+  the highest measured gain at sensitivity +0.5 (26.3 px/mm at 20 and
+  50 mm/s), 15 mm gives 394.5 px. From screen centre (960, 600) the nearest
+  edge is 600 px away, so 40% is 240 px. 394.5 px is 65.8% of the distance to
+  the nearest edge (41.1% of the 960 px horizontal distance), so the stroke
+  does NOT meet the 40% condition. It still ends 205.5 px inside the nearest
+  edge (600 - 394.5), so no edge clamp is expected. This is recorded here
+  before any run; the 15 mm length is kept as requested.
