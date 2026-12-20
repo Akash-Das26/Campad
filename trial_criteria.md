@@ -441,3 +441,104 @@ down with the ROI, so gain stays identical.
 shifted ROI can be replayed from it. Frames with no detected hand
 (`n_hands == 0`) or no finite raw landmarks still cannot be recovered. No
 existing log has `raw_lm`, so V3/V4 cannot yet be validated on real data.
+
+## Lost-gap classes (pre-registered 2026-12-20 13:31 IST)
+
+Written before any gap classification is computed. Descriptive only, five
+Trial v2 logs (1257, 1453, 1732, 1919, 2107), no tuning.
+
+- Scope: the six pointing cue types POINTER, CLICK, DRAG, HOLD STILL, CLUTCH
+  and SCROLL. Cue window = `[start, min(end + 2 s, next cue start)]` in log
+  time (`ts`; cue wall times minus the npz `started`), inclusive at both ends.
+  Only frames inside a cue window count for that cue. A gap cannot cross a
+  window boundary.
+- Coordinates: `u` (x) 0..1 left to right, `v` (y) 0..1 top to bottom, image
+  coordinates. Stored `lm` are image landmarks. Stored `hand_centres` are
+  ROI-normalised; convert them with `u = 0.15 + 0.70 * u_roi` and
+  `v = 0.15 + 0.70 * v_roi` (fixed ROI (0.15, 0.15, 0.85, 0.85)).
+- Gap: a maximal run of at least 3 consecutive log rows with `n_hands = 0`
+  inside one pointing cue window. `frames` = number of rows in the gap.
+  Last-seen frame = nearest earlier frame in the same log with `n_hands > 0`
+  (search back across window edges); first-seen frame = nearest later frame
+  in the same log with `n_hands > 0` (search forward). Duration =
+  `ts[first-seen] - ts[last-seen]`. If either frame is missing, class OTHER.
+- Velocity at the last-seen frame: linear least-squares slope (per second) of
+  the image hand-centre over the 5 most recent frames with `n_hands > 0` up to
+  and including the last-seen frame (using `hand_centres` converted to image
+  coordinates; if fewer than 2 usable frames, velocity = 0). Speed is the
+  magnitude `hypot(vx, vy)` in image units/s.
+- EXIT-BOTTOM / EXIT-TOP / EXIT-LEFT / EXIT-RIGHT, at the last-seen frame:
+  - any of the 21 stored landmarks lies beyond that image edge (bottom
+    `y > 1.0`, top `y < 0.0`, left `x < 0.0`, right `x > 1.0`), OR
+  - the hand centre is within 0.08 of that edge (bottom `v >= 0.92`, top
+    `v <= 0.08`, left `u <= 0.08`, right `u >= 0.92`) and moving toward it
+    (bottom `vy > 0`, top `vy < 0`, left `vx < 0`, right `vx > 0`).
+  If more than one edge matches, use the first that matches in the order
+  BOTTOM, TOP, LEFT, RIGHT.
+- VANISH-MID: not EXIT, and at the last-seen frame (a) all 21 stored
+  landmarks are inside the image (`0 <= x <= 1` and `0 <= y <= 1`), (b) the
+  hand centre is between 0.15 and 0.85 inclusive on both axes, and (c) hand
+  speed is below the cue's median speed. Cue median speed = median of
+  frame-to-frame image hand-centre speeds (image units/s) between consecutive
+  frames with `n_hands > 0` inside that cue's window. If the last-seen frame
+  has no stored landmarks (rejected frame, `lm` NaN) or the cue has fewer
+  than 2 usable centre pairs, VANISH-MID cannot be assigned.
+- OTHER: every gap not in an EXIT class or VANISH-MID.
+- A gap is assigned to the cue phase that contains its first lost frame; if
+  no phase contains it, the label is `(reaction tail / outside phases)`.
+- For VANISH-MID gaps, also report the finger `flags`, contact `count` and
+  `hand_score` at the last-seen frame, with `n/a` where the log stores no
+  finite value (for example a rejected last-seen frame).
+
+## Placement v2 pre-registration (2026-12-20 13:35 IST)
+
+Written before building `calibrate.py --placement2` or `redetect.py`.
+Offline-built, dry-run only, no touchpad, no tuning after data. One person,
+one session, descriptive only. Image coordinates: x=u, y=v, 0..1, top to
+bottom. Camera 640x480, existing HandLandmarker options. Every cell has a
+green guide rectangle, a countdown and big on-screen text; `q` or Esc aborts
+and saves partial data (`frames_partial.npz`). `n_hands > 0` counts frames
+where MediaPipe detects at least one hand; rejected frames (`n_hands > 0` and
+`hand_i == -1`) are reported separately as rejected % of scored frames.
+
+### Cells and pass rules
+
+1. **LOW HOLD**: 3 s get ready, then 8 s recording. Green guide rectangle at
+   image v 0.90-1.00 (x 0.05-0.95). Ask for hand centre at image v 0.90-1.00,
+   hold still. Scored frames = the 8 s recording. PASS = `n_hands > 0` in at
+   least 95% of scored frames. Rejected % reported separately.
+2. **RAISE FROM BELOW**: 5 reps. Each rep has 2 s GET READY BELOW (hand below
+   the frame), 4 s RAISE AND HOLD (scored; raise into the box at natural
+   speed and hold about 2 s), then 2 s LOWER OUT (not scored). Green guide
+   rectangle = the ROI box (0.15, 0.15, 0.85, 0.85). For each rep, start at
+   the first scored frame with `n_hands > 0` and hand-centre image v <= 0.85;
+   a rep with no such frame fails. From that start to the end of the scored
+   phase, no run of consecutive `n_hands == 0` frames with time from its
+   first lost frame to its last lost frame above 0.2 s. PASS = at least 4 of
+   5 reps pass. Rejected % reported separately over scored frames.
+3. **NATURAL FLICKS**: 12 reps: 3 LEFT, 3 RIGHT, 3 UP, 3 DOWN. Each rep has
+   2 s GET READY (hand low in the box), then 2 s RECORD (one natural-speed
+   flick through the box, including the low region). Green guide rectangle =
+   the ROI box (0.15, 0.15, 0.85, 0.85). Scored frames = the 2 s RECORD
+   phases of all 12 reps, pooled. PASS = `n_hands > 0` in at least 95% of
+   scored frames AND no run of consecutive `n_hands == 0` frames with time
+   from its first lost frame to its last lost frame above 0.2 s. Rejected %
+   reported separately.
+
+### Video and redetect
+
+- `--save-video` writes `placement2.avi` (640x480 MJPG, file mode 600) under
+  `placement2_<epoch>/` outside the repo, plus `frames.npz` with one row per
+  video frame: cell, rep, phase, scored, cell-relative time, `n_hands`,
+  `hand_i`, score, landmarks and centres. The video stays local only; it can
+  show the face and room. The user decides when it is deleted.
+- `redetect.py` replays that video offline through the same HandLandmarker
+  options with only `min_hand_detection_confidence` changed: 0.6 (current),
+  0.4 and 0.3. It refuses to run without the video. Per cell it reports the
+  number of scored frames with a hand at each threshold and the frames
+  recovered (no hand at 0.6, hand at the lower threshold).
+- A lower threshold counts as helping only if it recovers frames AND the user
+  confirms by eye on a contact sheet (up to 12 recovered frames per cell per
+  lower threshold, labelled with the video frame number) that a hand is
+  really there. False positives are reported after that eye review; nothing
+  is adopted automatically.

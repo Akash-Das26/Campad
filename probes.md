@@ -64,3 +64,14 @@ Timestamp: 2026-12-20 13:21 IST. Written before any sensitivity-curve run.
   does NOT meet the 40% condition. It still ends 205.5 px inside the nearest
   edge (600 - 394.5), so no edge clamp is expected. This is recorded here
   before any run; the 15 mm length is kept as requested.
+
+## Clarification: 15 mm stroke travel (2026-12-20 13:31 IST)
+
+The 40% of the distance-to-edge figure above was an arbitrary design rule,
+not a validity criterion, and it is not a pass/fail test. The user decided to
+keep the 15 mm sensitivity strokes. Evidence from the 2026-12-19 sensitivity
++0.5 block: the 20 mm strokes at 5, 20 and 50 mm/s (about 480-526 px travel)
+ran with no clamps; only the 40 mm strokes clamped. At +0.5, 15 mm is about
+394 px and ends about 205 px inside the screen edge. The clamp and cross-axis
+flags decide which strokes enter the medians. The earlier text above is left
+unchanged.
