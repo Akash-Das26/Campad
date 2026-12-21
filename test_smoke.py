@@ -281,6 +281,71 @@ class TestMainSmoke(unittest.TestCase):
             self.assertEqual(out.returncode, 2, out.stderr)
             self.assertIn("--max-contacts must be 1..", out.stderr)
 
+    def _run_conf(self, argv):
+        captured = {}
+        pad = FakePad()
+        lm = FakeLandmarker()
+        cap = FakeCap()
+        real_loop = campad.run_loop
+
+        def loop(*a, **kw):
+            kw.setdefault("max_frames", 3)
+            return real_loop(*a, **kw)
+
+        def create(opts):
+            captured["opts"] = opts
+            return lm
+
+        out = io.StringIO()
+        with mock.patch.object(campad, "ensure_model", lambda: None), \
+             mock.patch.object(campad, "VirtualTouchpad", lambda: pad), \
+             mock.patch.object(campad, "DryPad", lambda: pad), \
+             mock.patch.object(campad.cv2, "VideoCapture", lambda *a, **k: cap), \
+             mock.patch.object(campad.vision.HandLandmarker, "create_from_options",
+                               create), \
+             mock.patch.object(campad.cv2, "destroyAllWindows", lambda: None), \
+             mock.patch.object(campad, "run_loop", loop), \
+             mock.patch.object(sys, "argv", ["campad.py"] + argv), \
+             contextlib.redirect_stdout(out):
+            campad.main()
+        files = [f for f in os.listdir(self.tmp.name) if f.startswith("live_")]
+        self.assertEqual(len(files), 1, files)
+        return captured["opts"], os.path.join(self.tmp.name, files[0])
+
+    def test_conf_defaults_through_main(self):
+        opts, path = self._run_conf(["--dry-run", "--log"])
+        self.assertAlmostEqual(opts.min_hand_detection_confidence, 0.6)
+        self.assertAlmostEqual(opts.min_hand_presence_confidence, 0.5)
+        self.assertAlmostEqual(opts.min_tracking_confidence, 0.5)
+        with np.load(path, allow_pickle=False) as d:
+            for k, v in (("detect_conf", 0.6), ("presence_conf", 0.5),
+                         ("tracking_conf", 0.5)):
+                self.assertIn(k, d.files)
+                self.assertAlmostEqual(float(d[k]), v)
+
+    def test_conf_flags_through_main(self):
+        opts, path = self._run_conf(["--dry-run", "--log",
+                                     "--detect-conf", "0.4",
+                                     "--presence-conf", "0.3",
+                                     "--tracking-conf", "0.3"])
+        self.assertAlmostEqual(opts.min_hand_detection_confidence, 0.4)
+        self.assertAlmostEqual(opts.min_hand_presence_confidence, 0.3)
+        self.assertAlmostEqual(opts.min_tracking_confidence, 0.3)
+        with np.load(path, allow_pickle=False) as d:
+            self.assertAlmostEqual(float(d["detect_conf"]), 0.4)
+            self.assertAlmostEqual(float(d["presence_conf"]), 0.3)
+            self.assertAlmostEqual(float(d["tracking_conf"]), 0.3)
+
+    def test_conf_cli_validation(self):
+        import subprocess
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "campad.py")
+        for flag in ("--detect-conf", "--presence-conf", "--tracking-conf"):
+            for bad in ("0", "1.5"):
+                out = subprocess.run([sys.executable, script, flag, bad],
+                                     capture_output=True, text=True, timeout=120)
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("must be in (0, 1]", out.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

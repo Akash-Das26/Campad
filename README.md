@@ -93,6 +93,15 @@ only count changes, presses and releases with timestamps.
 `--max-contacts 2` to test pointer, click, drag and scroll with the 3/4-finger
 binds unreachable.
 
+`--detect-conf`, `--presence-conf` and `--tracking-conf` (defaults 0.6, 0.5 and
+0.5) set the three HandLandmarker confidence values. `run_trial.py` accepts the
+same flags and passes them to `campad.py`. The three values are saved in the
+live log metadata (`detect_conf`, `presence_conf`, `tracking_conf`). No
+preprocessing is added to `campad.py`. V2 (0.4/0.3/0.3) is opt-in only: in one
+session it recovered 25 raise and 16 flick frames, lost none, gave 0/35
+detections on known no-hand frames, and did not meet the pre-registered bar. The
+defaults stay 0.6/0.5/0.5.
+
 **Safe daily mode.** The toggle script and `systemd/campad.service.example`
 start campad with `--max-contacts 2` by default ("safe mode: pointer, click,
 scroll": 3/4-finger Hyprland binds cannot fire). `campad-toggle.sh --full`
@@ -1189,6 +1198,36 @@ and `/dev/video1` (HP 5MP Camera) and the IR nodes `/dev/video2` and
 `/dev/video3`. Per-cell timestamps give 27.47 fps (LOW HOLD, one 962 ms gap at
 the first GET_READY frame), 29.88 fps (RAISE) and 29.85 fps (FLICKS); intervals
 over 50 ms: LOW HOLD 2/302, RAISE 1/1200, FLICKS 1/1440.
+
+**Placement v2 second offline check (pre-registered 2026-12-21 19:55 and 20:04
+IST; offline only).** Pre-registrations are in `trial_criteria.md`. The blinded
+redo batch (`fp_check2/`, 143 shuffled raw tiles: 59 recovered frames for
+V2/P2/P2+V2, 35 eye-C negatives, 35 V0-detected positives) had labels saved at
+19:58:52 (sha256 `e1116f8c...`); the join refused before 60 s and ran at age
+98 s. Positive false-negative rate 0/35 = 0.000. Negative false-positive rate
+11/35 = 0.314 (11 eye-C tiles were labelled hand-like; on review they show only
+a faint lower-right blur, not a clear hand). Recovered tiles labelled not a
+hand: V2 1 of 41 (frame 2318); P2 4 of 45 (frames 2318, 2317, 367, 368);
+P2+V2 4 of 59 (the same four). All three checks fail the rule that every
+recovered tile is a hand. Frame 368 shows the man's head and shoulders and no
+hand at any edge, so the eye-C label was right; P2 detects it at handedness
+score 0.9954, with the landmark box x 346-432, y 362-459 px (lower
+centre-right, over the jacket/shoulder), a tracked continuation after the hand
+left (frames 360-368 detected, 369 lost). Step 2 noise floor: V0 replay three
+times gives identical masks (0 differing frames). V0 on the once re-encoded
+video changes RAISE 5 frames (2 recovered, 3 lost), FLICKS 2 (1 recovered, 1
+lost), LOW HOLD 0 (pooled 7 of 1321 scored frames). Live vs replay: RAISE 453
+vs 448 (8 frames live has/replay lost, 3 live lost/replay has); FLICKS 625 vs
+641 (all 16 live lost/replay has; reps 1/7/11: 8/1/7). RAISE differences above
+the floor of 5: V1 16, V2 25, V3 30, P1 24, P2 41, P2+V2 46. FLICKS differences
+above the floor of 2: V2 16, V3 12, P2 10, P2+V2 13; V1 3 is at the floor and P1
+0 is not. Nothing is adopted. Only an aborted partial lighting folder
+(`placement2_1797862996`, note "front lamp on, blind closed", 208 GET_READY
+frames, 0 scored, 0 hands) exists, so no lighting analysis was run. `v4l2-ctl`
+is still not installed; the two-direction camera control test (BLC on vs off,
+short manual exposure vs auto, against a front-lit baseline on RAISE FROM BELOW
+and NATURAL FLICKS) is pre-registered in `trial_criteria.md` and nothing was
+applied.
 
 ```bash
 .venv/bin/python calibrate.py --placement2 --dry-run

@@ -966,12 +966,16 @@ class LiveLogger:
     (same partial-file rules as the recorders).
     """
 
-    def __init__(self, path, flush_s=10.0, clock=time.monotonic, background=True):
+    def __init__(self, path, flush_s=10.0, clock=time.monotonic, background=True,
+                 detect_conf=0.6, presence_conf=0.5, tracking_conf=0.5):
         import threading
         import numpy as np
         self._np = np
         self._threading = threading
         self.path = path
+        self.detect_conf = float(detect_conf)
+        self.presence_conf = float(presence_conf)
+        self.tracking_conf = float(tracking_conf)
         self.flush_s = flush_s
         self.clock = clock
         self.background = background
@@ -1079,6 +1083,9 @@ class LiveLogger:
     def _write(self, bufs, n, partial, verify):
         arr = self.arrays(n, bufs)
         arr["started"] = self._np.float64(self.started)
+        arr["detect_conf"] = self._np.float64(self.detect_conf)
+        arr["presence_conf"] = self._np.float64(self.presence_conf)
+        arr["tracking_conf"] = self._np.float64(self.tracking_conf)
         arr["constants"] = self._np.array(json.dumps(engine_constants()))
         return save_npz(self.path, partial=partial, verify=verify, **arr)
 
@@ -1538,11 +1545,21 @@ def main():
     ap.add_argument("--sticky-hand", action="store_true",
                     help="keep the previously chosen hand until it is absent for "
                          "%d frames (HAND_STICKY, default OFF)" % HAND_STICKY_ABSENT_FRAMES)
+    ap.add_argument("--detect-conf", type=float, default=0.6,
+                    help="HandLandmarker min_hand_detection_confidence (default 0.6)")
+    ap.add_argument("--presence-conf", type=float, default=0.5,
+                    help="HandLandmarker min_hand_presence_confidence (default 0.5)")
+    ap.add_argument("--tracking-conf", type=float, default=0.5,
+                    help="HandLandmarker min_tracking_confidence (default 0.5)")
     args = ap.parse_args()
     global HAND_STICKY
     HAND_STICKY = bool(args.sticky_hand)
     if not (1 <= args.max_contacts <= MAX_CONTACTS):
         ap.error(f"--max-contacts must be 1..{MAX_CONTACTS}")
+    for name in ("detect_conf", "presence_conf", "tracking_conf"):
+        val = getattr(args, name)
+        if not (0.0 < val <= 1.0):
+            ap.error(f"--{name.replace('_', '-')} must be in (0, 1]")
     if args.guided and not args.dry_run:
         ap.error("--guided tracks poses only; add --dry-run so no touchpad is created")
     if args.only and not args.guided:
@@ -1572,9 +1589,9 @@ def main():
         base_options=mp_python.BaseOptions(model_asset_path=MODEL_PATH),
         running_mode=vision.RunningMode.VIDEO,
         num_hands=2,                      # see pick_hand(): the ROI decides which one
-        min_hand_detection_confidence=0.6,
-        min_hand_presence_confidence=0.5,
-        min_tracking_confidence=0.5,
+        min_hand_detection_confidence=args.detect_conf,
+        min_hand_presence_confidence=args.presence_conf,
+        min_tracking_confidence=args.tracking_conf,
     ))
 
     if args.guided:
@@ -1596,7 +1613,9 @@ def main():
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
 
-    log = LiveLogger(live_log_path()) if args.log else None
+    log = (LiveLogger(live_log_path(), detect_conf=args.detect_conf,
+                      presence_conf=args.presence_conf,
+                      tracking_conf=args.tracking_conf) if args.log else None)
     if log is not None:
         print(f"log -> {log.path}", flush=True)
     print("campad running. Ctrl-C to quit.", flush=True)

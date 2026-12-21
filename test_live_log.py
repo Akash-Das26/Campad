@@ -152,8 +152,12 @@ class TestLiveLog(unittest.TestCase):
             for k in ("ts", "lm", "lmw", "det", "flags", "angles", "pinch", "palm",
                       "count", "click", "contacts", "n_hands", "hand_i",
                       "hand_label", "hand_score", "hand_centres", "raw_lm",
-                      "raw_accepted", "started", "partial", "constants"):
+                      "raw_accepted", "started", "partial", "constants",
+                      "detect_conf", "presence_conf", "tracking_conf"):
                 self.assertIn(k, d.files)
+            self.assertAlmostEqual(float(d["detect_conf"]), 0.6)
+            self.assertAlmostEqual(float(d["presence_conf"]), 0.5)
+            self.assertAlmostEqual(float(d["tracking_conf"]), 0.5)
             self.assertEqual(len(d["ts"]), 12)
             self.assertFalse(bool(d["partial"]))
             self.assertAlmostEqual(float(d["ts"][0]), 0.0)

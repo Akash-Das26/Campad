@@ -270,6 +270,54 @@ class TestRunTrial(unittest.TestCase):
         self.assertNotIn("--sticky-hand", argv)
         self._assert_no_children()
 
+    def test_confidence_flags_pass_to_campad(self):
+        rc, out, err = self._run("A", ready_timeout=5.0, detect_conf=0.4,
+                                 presence_conf=0.3, tracking_conf=0.3)
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        for flag, val in (("--detect-conf", "0.4"), ("--presence-conf", "0.3"),
+                          ("--tracking-conf", "0.3")):
+            self.assertIn(flag, argv)
+            self.assertEqual(argv[argv.index(flag) + 1], val)
+        self._assert_no_children()
+        rc, out, err = self._run("A", ready_timeout=5.0)
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        for flag, val in (("--detect-conf", "0.6"), ("--presence-conf", "0.5"),
+                          ("--tracking-conf", "0.5")):
+            self.assertIn(flag, argv)
+            self.assertEqual(argv[argv.index(flag) + 1], val)
+        self._assert_no_children()
+
+    def test_main_confidence_flags_forwarded(self):
+        seen = {}
+
+        def fake(script, **kw):
+            seen["script"] = script
+            seen.update(kw)
+            return 0
+        old = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        with mock.patch.object(run_trial, "run_trial", fake):
+            rc = run_trial.main(["--script", "A", "--detect-conf", "0.4",
+                                 "--presence-conf", "0.3", "--tracking-conf", "0.3"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen["detect_conf"], 0.4)
+            self.assertEqual(seen["presence_conf"], 0.3)
+            self.assertEqual(seen["tracking_conf"], 0.3)
+            rc = run_trial.main(["--script", "A"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen["detect_conf"], 0.6)
+            self.assertEqual(seen["presence_conf"], 0.5)
+            self.assertEqual(seen["tracking_conf"], 0.5)
+        with mock.patch.object(run_trial, "run_trial", fake):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    run_trial.main(["--detect-conf", "0"])
+            self.assertEqual(cm.exception.code, 2)
+
     def test_no_cursor_skips_cursor_log(self):
         rc, out, err = self._run("A", ready_timeout=5.0, no_cursor=True)
         self.assertEqual(rc, 0, err)

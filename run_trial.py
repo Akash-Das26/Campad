@@ -263,7 +263,8 @@ def _term_handler(*_):
 
 def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
               ready_timeout=READY_TIMEOUT_S, sticky_hand=False, no_cursor=False,
-              hypr_config=None, minutes=10.0):
+              hypr_config=None, minutes=10.0, detect_conf=0.6, presence_conf=0.5,
+              tracking_conf=0.5):
     folder = rec_dir()
     before = _snapshot(folder)
     ready_dir = tempfile.mkdtemp(prefix="campad_trial_")
@@ -285,6 +286,9 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
             cmd += ["--max-contacts", "2"]
         if sticky_hand:
             cmd.append("--sticky-hand")
+        cmd += ["--detect-conf", "%g" % detect_conf,
+                "--presence-conf", "%g" % presence_conf,
+                "--tracking-conf", "%g" % tracking_conf]
         cmd += ["--log", "--log-events", "--ready-file", ready_file]
         campad = subprocess.Popen(cmd, start_new_session=True)
         ok, why = wait_ready(campad, ready_file, ready_timeout)
@@ -392,7 +396,17 @@ def main(argv=None):
     ap.add_argument("--ready-timeout", type=float, default=READY_TIMEOUT_S,
                     help="seconds to wait for campad's ready file (default %.0f)"
                          % READY_TIMEOUT_S)
+    ap.add_argument("--detect-conf", type=float, default=0.6,
+                    help="HandLandmarker min_hand_detection_confidence (default 0.6)")
+    ap.add_argument("--presence-conf", type=float, default=0.5,
+                    help="HandLandmarker min_hand_presence_confidence (default 0.5)")
+    ap.add_argument("--tracking-conf", type=float, default=0.5,
+                    help="HandLandmarker min_tracking_confidence (default 0.5)")
     args = ap.parse_args(argv)
+    for name in ("detect_conf", "presence_conf", "tracking_conf"):
+        val = getattr(args, name)
+        if not (0.0 < val <= 1.0):
+            ap.error("--%s must be in (0, 1]" % name.replace("_", "-"))
     if args.script in ("A", "A2") and (args.with_4finger or args.with_vertical):
         ap.error("--with-4finger/--with-vertical are only for script B/B2")
     if args.script != "FREE" and args.minutes != 10.0:
@@ -403,7 +417,10 @@ def main(argv=None):
                      with_vertical=args.with_vertical, no_hypr=args.no_hypr,
                      ready_timeout=args.ready_timeout,
                      sticky_hand=args.sticky_hand, no_cursor=args.no_cursor,
-                     hypr_config=args.hypr_config, minutes=args.minutes)
+                     hypr_config=args.hypr_config, minutes=args.minutes,
+                     detect_conf=args.detect_conf,
+                     presence_conf=args.presence_conf,
+                     tracking_conf=args.tracking_conf)
 
 
 if __name__ == "__main__":

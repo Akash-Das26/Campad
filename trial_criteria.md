@@ -743,3 +743,105 @@ check finds no false positives (all checked tiles real hand or part of a hand;
 no not-a-hand and no unclear; the 35 eye-C frames give zero detections), AND
 preprocessing cost p50 and p95 are both under 3 ms. Report only; do not change
 `campad.py`.
+
+## False-positive control redo (pre-registered 2026-12-21 19:55 IST)
+
+Written before building the new tiles, before computing the recovered frame lists
+for this check, and before viewing any of the new tiles. Offline only; no
+placement v2 pass rule changes. This replaces the Step 1 check of 19:11 IST for
+the blinded-batch requirement.
+
+### Checks
+
+- Check V2: recovered frames of V2 (0.4/0.3/0.3) vs V0 (0.6/0.5/0.5), cell
+  RAISE FROM BELOW and cell NATURAL FLICKS.
+- Check P2: recovered frames of P2 (CLAHE, V0 thresholds) vs P0 (raw, V0
+  thresholds), same two cells.
+- Check P2+V2: recovered frames of P2+V2 (CLAHE, V2 thresholds) vs P0, same two
+  cells.
+- Recovered = scored frame with no hand in the base variant and a hand in the
+  checked variant. Pool the two cells and remove duplicate frame numbers.
+
+### One shuffled batch per check session
+
+The three checks share one batch so the labeller cannot tell which check a tile
+belongs to. The batch contains:
+
+(i) every recovered frame from the three checks above (union by frame number);
+(ii) the 35 eye-C no-hand frames from `labels/labels.csv` (known negatives);
+(iii) 35 known positives: scored frames with a hand at V0, sampled without
+replacement with fixed seed 20261221 from the V0-detected scored frames of
+RAISE FROM BELOW and NATURAL FLICKS.
+
+Tiles are identical raw 320x240 video frames (no skeleton, no overlay), file
+names are an index only (`x000.png` ...), the order is shuffled with fixed seed
+20261221, and the key is kept in a separate file. Folder mode 700, file mode
+600, under `placement2_<epoch>/fp_check2/`. The labeller sees only the tiles and
+does not see the key.
+
+### Labels, timing and join
+
+- Labels per tile: `real hand`, `part of a hand`, `not a hand`, `unclear`.
+  `not a hand` is a false positive. `unclear` does not confirm a hand.
+- Save the labels file first and print its sha256 and mtime. The join is a
+  separate command, run at least 60 s after the labels file mtime; the join
+  script refuses to run when the labels file is newer than 60 s. The join prints
+  the labels file sha256 and mtime again.
+- False-positive rate = negative-control tiles labelled `not a hand` or
+  `unclear` divided by 35. False-negative rate = known-positive tiles labelled
+  `not a hand` or `unclear` divided by 35. Both rates are reported next to every
+  recovered frame label.
+- A check shows no false positives only if every recovered tile for that check
+  is labelled `real hand` or `part of a hand`. Any negative tile that the
+  labeller says looks like a hand is reported plainly.
+
+## Prediction for the lighting run (pre-registered 2026-12-21 19:55 IST)
+
+Written before analysing any front-lighting recording. Offline only.
+
+- Hypothesis from the baseline video: visible-but-missed A frames are blurrier
+  and are re-found slowly (lost-A box Laplacian variance median 31.8 vs 59-118
+  for detected frames; median 0.58 s since the last detection).
+- Prediction: with front lighting, box Laplacian variance and luma contrast
+  rise, mean luma rises, and detection per cell rises by more than the Step 2
+  noise floor (the frame difference between V0 replay on the original video and
+  V0 replay on the video encoded one more time).
+- Metrics per cell and condition: scored frames with a hand (count and %),
+  RAISE FROM BELOW reps passing (>= 4 of 5) and longest lost gap per rep,
+  NATURAL FLICKS pooled detection and longest lost gap, box Laplacian variance
+  and luma contrast (p95 - p5) in ROI box (0.15, 0.15, 0.85, 0.85) for detected
+  frames and for missed A-labelled frames, mean luma in the box, and effective
+  fps (frames / time span, p50/p95/max frame gap).
+- Compare the lighting run with the baseline only against the noise floor. One
+  run per condition cannot separate small differences; this is stated with
+  every result. Nothing is adopted.
+
+## Camera control test (pre-registered 2026-12-21 20:04 IST)
+
+Written before any camera control is changed. `v4l2-ctl` (v4l-utils) is not
+installed, so no control value was read or changed. Apply nothing until the
+values are read and the test is run by the user in front lighting.
+
+- Read and save current values on `/dev/video0` (HP 5MP Camera, colour):
+  `v4l2-ctl -d /dev/video0 --list-ctrls` and `--list-formats-ext`.
+- Conditions, all in front lighting, one run each with
+  `calibrate.py --placement2 --dry-run --save-video --note "<condition>"`:
+  baseline (no control change), BLC on (`backlight_compensation=1`), BLC off
+  (`backlight_compensation=0`), and short manual exposure (`auto_exposure=1`
+  with `exposure_time_absolute` set to half of the current value; only if the
+  current value is finite and the listed range allows it).
+- Cells: RAISE FROM BELOW and NATURAL FLICKS. LOW HOLD v2 is reported too.
+- Success rule: a control setting counts as helping only if, compared with the
+  front-lighting baseline in the same session, it raises box Laplacian variance
+  and luma contrast, and it passes RAISE FROM BELOW (>= 4 of 5 reps) or
+  NATURAL FLICKS (>= 95% pooled and no lost gap > 0.2 s), and the recovered
+  frames contain no false positives on frames with no hand (checked by eye),
+  and the gain exceeds the Step 2 noise floor. One run per condition cannot
+  separate small differences; a direction that is not clearly better on both
+  cells is not adopted.
+- Directions: BLC on vs off and short manual exposure vs auto exposure. The
+  earlier BLC-off proposal is not assumed to help: BLC normally brightens a
+  backlit subject, so BLC off can make the hand darker.
+- Controls can persist until the camera is reset or replugged. Restore the
+  saved values after every run with
+  `v4l2-ctl -d /dev/video0 --set-ctrl=backlight_compensation=<orig>,auto_exposure=<orig>,exposure_time_absolute=<orig>,gain=<orig>,brightness=<orig>`.
