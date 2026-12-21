@@ -1161,6 +1161,35 @@ separate small differences (in the first run, lost flick frames were concentrate
 in 3 of 12 flicks). The `labels/` folder holds raw index-only tiles, a separate
 `key.csv` and eye labels for the offline ground-truth check.
 
+**Placement v2 first run (2026-12-20 recording, offline analysis 2026-12-21).**
+Recorded `frames.npz` scored frames as with-a-hand / lost / rejected
+(`n_hands > 0`, `hand_i == -1`): LOW HOLD 239 / 0 / 0; RAISE FROM BELOW 453 /
+147 / 4; NATURAL FLICKS 625 / 96 / 6. All 96 lost flick frames are in reps 1, 7
+and 11 (49, 30, 17 lost). The earlier per-rep figures 11/60, 30/60 and 45/62 are
+frames with a hand, not lost frames (they sum to 86); the lost frames sum to
+96. The offline redetect replay at 0.6 differs (80 lost, all in reps 1, 7, 11;
+lost 41, 29, 10) because it uses fixed 30 fps timestamps and decoded MJPG frames,
+while the live log uses the camera clock. The 35 eye-C (no hand) negative
+controls get 0 detections at V0-V3. Blind eye check of all unshown recovered
+frames for V1, V2 and V3 (39 tiles, all recovered frames checked, 0 unchecked)
+finds a hand on every tile (no false positive). Preprocessing variants
+(pre-registered 2026-12-21 19:11 IST) cost p50/p95 per 640x480 frame: gamma 0.6
+(P1) 0.20/0.33 ms, CLAHE (P2) 1.60/2.00 ms, CLAHE+V2 (P2+V2) 1.67/2.08 ms. P2 and
+P2+V2 raise RAISE reps from 2/5 to 3/5, but each detects 1 of the 35 no-hand
+control frames (frame 368) and their FLICKS gains (+0.6 and +1.8 percentage
+points) are below the pre-registered +3 points; P1 has no false positives but
+no helping gain. No preprocessing variant meets the helping rule. No code or
+`campad.py` constants changed. The 38 A-labelled frames (29 lost, 9 recovered at
+0.3) are mostly blurred hand at the right side/face; medians lost vs recovered:
+hand speed 77 vs 112 px/s, time since last detection 0.58 vs 0.04 s, time until
+next detection 0.16 vs 0.03 s, box Laplacian variance 31.8 vs 37.0, box luma
+contrast 192 vs 170. n is small, nothing is tuned, and co-occurrence is not
+cause. `v4l2-ctl` is not installed; sysfs names the colour nodes `/dev/video0`
+and `/dev/video1` (HP 5MP Camera) and the IR nodes `/dev/video2` and
+`/dev/video3`. Per-cell timestamps give 27.47 fps (LOW HOLD, one 962 ms gap at
+the first GET_READY frame), 29.88 fps (RAISE) and 29.85 fps (FLICKS); intervals
+over 50 ms: LOW HOLD 2/302, RAISE 1/1200, FLICKS 1/1440.
+
 ```bash
 .venv/bin/python calibrate.py --placement2 --dry-run
 .venv/bin/python calibrate.py --placement2 --dry-run --save-video --note "lighting condition"

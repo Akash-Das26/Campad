@@ -641,3 +641,105 @@ FLICKS stay as they are, with their pass rules unchanged (>=4 of 5 reps;
 - One run per lighting condition cannot separate small differences. In this
   run, lost flick frames were concentrated in 3 of 12 flicks (reps 1, 7, 11;
   the saved recorded data show all 96 lost flick frames there).
+
+## False-positive control and descriptive checks (pre-registered 2026-12-21 19:11 IST)
+
+Written before computing variant detections on negative controls or viewing
+new tiles. Offline only; no placement v2 rule changes.
+
+### Step 1a - negative controls
+
+- Ground truth: the 35 `sample_lost` tiles labelled C (no hand in the
+  image). For V0-V3, count the frames with a hand detection. A detection on a
+  C frame is a false positive.
+- Descriptive only (not ground truth): all frames in GET_READY and LOWER
+  phases (hand is meant to be out), detections per variant and cell.
+
+### Step 1b - unshown recovered frames
+
+- For V1, V2, V3 and cells RAISE FROM BELOW and NATURAL FLICKS, take all
+  recovered frames vs V0 that are not on the existing variant contact sheet.
+  The existing sheet has the up-to-12 spread frames chosen by linspace, the
+  same rule as `redetect._sheet_indices`.
+- If more than 40 remain for one variant and cell, take a uniform random
+  sample without replacement of 40 with fixed seed 20261221.
+- Tiles: raw 320x240 video frames, no skeleton and no overlay, file names
+  index only (`u000.png` ...), separate key, folder mode 700, files mode 600,
+  under `placement2_<epoch>/fp_check/`.
+- Label by eye from the tiles only: `real hand`, `part of a hand` (cut by an
+  image edge), `not a hand`, or `unclear`. Save the labels file before joining
+  labels with any engine output. Record the labels file timestamp and the
+  first join timestamp.
+- `not a hand` is a false positive. `unclear` does not confirm a hand.
+- A variant counts as free of false positives only if every checked tile is
+  `real hand` or `part of a hand` and the 35 negative-control frames give zero
+  detections. Report recovered total, already shown, newly checked, unchecked,
+  label counts and false positives per variant and cell.
+
+## Visible-but-missed A frames (pre-registered 2026-12-21 19:11 IST)
+
+Written before computing features for these frames or viewing them again.
+Descriptive only; n is small; nothing is tuned.
+
+- Frames: the 29 `sample_lost` tiles labelled A (still lost at 0.3) and the 9
+  `recovered_03` tiles labelled A (recovered at 0.3).
+- Detection for neighbours: single-threshold redetect replay at 0.3 in the
+  same cell. Hand centre = mean of the 21 image landmarks of the first
+  detected hand, in pixels (x*640, y*480). For a target frame f: previous
+  detected frame = nearest frame before f in the same cell with a hand at
+  0.3; next = nearest frame after f. Speed = centre displacement between prev
+  and next divided by the frame count difference (px/frame) and by the time
+  difference (px/s). Time since last detection = t(f) - t(prev); time until
+  next = t(next) - t(f). If either side is missing, report n/a.
+- Box image features: ROI box (0.15, 0.15, 0.85, 0.85) on the raw video frame
+  (640x480 BGR -> grayscale). Laplacian variance = `cv2.Laplacian(gray,
+  cv2.CV_64F).var()`. Luma contrast = p95 - p5 of the grayscale values in the
+  box; also report mean luma. Compute at target frame f and at the prev and
+  next detected frames; report all three.
+- Tile description by eye from the existing 320x240 tiles: palm or back of
+  hand; fingers up, curled, or pointing at the lens; orientation; blur; motion
+  smear; any visible hand. Report counts and which features co-occur. State
+  plainly that n is small, nothing is tuned, and co-occurrence is not cause.
+
+## Preprocessing variants (pre-registered 2026-12-21 19:11 IST)
+
+Written before applying preprocessing or replaying any variant. Same video,
+frame order, timestamps and HandLandmarker options except the stated
+confidence values. Nothing in `campad.py` changes. No other variants.
+
+- P0 raw: no preprocessing; V0 thresholds 0.6/0.5/0.5.
+- P1 gamma: each 8-bit channel of the BGR frame mapped by
+  `out = round(255 * (in/255)^0.6)`; V0 thresholds.
+- P2 CLAHE: BGR to LAB, `cv2.createCLAHE(clipLimit=2.0,
+  tileGridSize=(8,8))` on the L channel, back to BGR; V0 thresholds.
+- P2+V2: same CLAHE as P2; V2 thresholds 0.4/0.3/0.3.
+
+Metrics per cell and variant: scored frames with a hand (count and %);
+recovered and lost vs P0 over scored frames and net = recovered - lost;
+RAISE reps passing (>=4 of 5; no lost gap >0.2 s after first hand-centre
+v<=0.85) and longest gap per rep; FLICKS pooled detection and longest lost
+gap; how many of the 38 A-labelled frames (29 `sample_lost` A + 9
+`recovered_03` A) have a detection and how many are recovered vs P0;
+detections on the 35 eye-C frames.
+
+Per-frame preprocessing cost at 640x480: time the preprocessing function
+alone on every video frame; report median and p95. If median or p95 is above
+3 ms, the variant is infeasible for a 30 fps loop, and this is stated. Also
+report full replay ms/frame for reference.
+
+Eye check of recovered frames: for each preprocessing variant and cell with
+recovered frames vs P0, make raw tiles (the video frame before preprocessing,
+no skeleton or overlay) of ALL recovered frames not already on a sheet for
+that variant and cell (up to 40; fixed seed 20261221 if more), index-only
+file names, separate key, mode 700/600 under
+`placement2_<epoch>/preproc_check/`. Label by eye (`real hand` / `part of a
+hand` / `not a hand` / `unclear`) from tiles only and save labels before
+joining with engine output. Record timestamps.
+
+Helping rule, stated before computing: a preprocessing variant counts as
+helping only if it raises FLICKS pooled detection by at least +3 percentage
+points OR raises RAISE reps passing by at least +1 rep (from P0), AND the eye
+check finds no false positives (all checked tiles real hand or part of a hand;
+no not-a-hand and no unclear; the 35 eye-C frames give zero detections), AND
+preprocessing cost p50 and p95 are both under 3 ms. Report only; do not change
+`campad.py`.
