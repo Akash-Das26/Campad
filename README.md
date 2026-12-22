@@ -98,9 +98,11 @@ binds unreachable.
 same flags and passes them to `campad.py`. The three values are saved in the
 live log metadata (`detect_conf`, `presence_conf`, `tracking_conf`). No
 preprocessing is added to `campad.py`. V2 (0.4/0.3/0.3) is opt-in only and its
-status stays "opt-in flag, not adopted" until the independent labeller's labels
-are in: in one session it recovered 25 raise and 16 flick frames and lost none,
-and it did not meet the pre-registered bar. The defaults stay 0.6/0.5/0.5.
+status stays "opt-in flag, not adopted". On the independent labeller's labels
+all 41 recovered V2 tiles are hand-like (27 real hand, 14 part of a hand, 0 not
+a hand, 0 unclear), while V2 raised RAISE reps from 2/5 to 3/5 and its FLICKS
+gain (+1.8 points) stayed below the pre-registered +3 points. Nothing is
+adopted; the defaults stay 0.6/0.5/0.5.
 
 **Safe daily mode.** The toggle script and `systemd/campad.service.example`
 start campad with `--max-contacts 2` by default ("safe mode: pointer, click,
@@ -1213,20 +1215,26 @@ recovered tile is a hand. Frame 368 shows the man's head and shoulders and no
 hand at any edge, so the eye-C label was right; P2 detects it at handedness
 score 0.9954, with the landmark box x 346-432, y 362-459 px (lower
 centre-right, over the jacket/shoulder), a tracked continuation after the hand
-left (frames 360-368 detected, 369 lost). Step 2 noise floor: V0 replay three
-times gives identical masks (0 differing frames). V0 on the once re-encoded
+left (frames 360-368 detected, 369 lost). Step 2 noise floor, two floors
+stated together: (i) repeat-replay and one re-encode noise: V0 replay three
+times gives identical masks (0 differing frames); V0 on the once re-encoded
 video changes RAISE 5 frames (2 recovered, 3 lost), FLICKS 2 (1 recovered, 1
-lost), LOW HOLD 0 (pooled 7 of 1321 scored frames). Live vs replay: RAISE 453
-vs 448 (8 frames live has/replay lost, 3 live lost/replay has); FLICKS 625 vs
-641 (all 16 live lost/replay has; reps 1/7/11: 8/1/7). RAISE differences above
-the floor of 5: V1 16, V2 25, V3 30, P1 24, P2 41, P2+V2 46. FLICKS differences
-above the floor of 2: V2 16, V3 12, P2 10, P2+V2 13; V1 3 is at the floor and P1
-0 is not. Nothing is adopted. Only an aborted partial lighting folder
+lost), LOW HOLD 0 (pooled 7 of 1321 scored frames). (ii) the live-versus-replay
+gap on the baseline is larger: RAISE 11 frames (453 vs 448; 8 frames live
+has/replay lost, 3 live lost/replay has), FLICKS 16 (625 vs 641; all 16 live
+lost/replay has; reps 1/7/11: 8/1/7), LOW HOLD 0 (27 scored frames pooled).
+Re-reading the variant table per cell against the larger floor (ii): LOW HOLD
+all variants differ 0 (not above 0); RAISE all six vary by more than 11 frames
+(V1 16, V2 25, V3 30, P1 24, P2 41, P2+V2 46); FLICKS none differs by more than
+16 frames (V2 16 equals the floor; V3 12, P2+V2 13, P2 10, V1 3 and P1 0 are
+below it). Against floor (i), RAISE V1 16, V2 25, V3 30, P1 24, P2 41, P2+V2 46
+clear 5; FLICKS V2 16, V3 12, P2 10, P2+V2 13 clear 2, V1 3 is at the floor and
+P1 0 is not. Nothing is adopted. The aborted partial lighting folder
 (`placement2_1797862996`, note "front lamp on, blind closed", 208 frames:
-49 GET_READY and 159 HOLD scored, 0 hands) existed then, so no lighting
-analysis was run. A second, complete front-lit folder (`placement2_1797937643`,
-created 2026-12-22 16:39, note "front lamp on, blind closed", `partial=False`,
-2960 frames) is present; it was not analysed as a lighting result.
+49 GET_READY and 159 HOLD scored, 0 hands) is not a lighting result. The
+complete front-lit folder `placement2_1797937643` (recorded 2026-12-22
+16:37-16:39, note "front lamp on, blind closed", `partial=False`, 2960 frames)
+is analysed below.
 
 **Live timestamps replay (2026-12-22, offline).** The live timestamps were
 reconstructed from the per-frame `t` rows of `frames.npz` with
@@ -1239,6 +1247,55 @@ frames (0 differences), so (ii) does not reproduce the live result better than
 replay found, 8 live found / replay lost; RAISE 11, FLICKS 16). The timestamp
 hypothesis is not supported, and no `campad.py` change is proposed. Nothing is
 adopted.
+
+**Front-lighting run (placement2_1797937643, offline 2026-12-22; not a
+pre-registered pass rule).** Pre-registration 2026-12-21 19:55 IST in
+`trial_criteria.md`. Live detections (`frames.npz n_hands`) against baseline
+`placement2_1797754977`; V0 replay as a second view; floors from Step 2 (i)
+repeat-replay/re-encode: 0/5/2 frames and (ii) live-vs-replay gap: 0/11/16
+frames. RAISE FROM BELOW: 543/601 = 90.3% vs 453/600 = 75.5% (+90 frames,
++14.8 points; above both floors), 5/5 reps passing vs 2/5, longest gap 0.070 s
+vs 1.083 s (replay 545/601 vs 448/600, +97 frames above both floors). NATURAL
+FLICKS: 547/725 = 75.4% vs 625/721 = 86.7% (-78 frames, -11.2 points; worse than
+both floors), longest gap 1.455 s vs 1.232 s, 7 reps with a gap over 0.2 s vs 3
+(replay 548/725 vs 641/721, -93 frames). LOW HOLD v2: median wrist v 0.8865
+(< 0.95), median fingertip v 0.6952, so validity fails and the verdict is
+"not tested" (live 228/240 = 95.0%, 16 rejected frames = 6.7%; wrist_v/tip_v
+were not recorded in the baseline). Light and blur: box Laplacian variance for
+detected scored frames median 163.9 (p5 115.9, p95 182.9) vs 39.3 (27.3, 50.0);
+pre-registered box luma contrast median 198 vs 191; hand-versus-ring contrast
+median +3.9 vs -7.2 gray levels; box mean luma 120.2 vs 108.7; whole-frame mean
+luma 107.5 vs 99.0; bright pixels >250 mean 2.28% vs 3.03%; the brightest blob
+(>250) is at median bbox x 257-321, y 177-250 in the new run vs x 148-233,
+y 244-365 in the baseline, so a bright object (lamp) is near the centre-upper
+of the frame in the new run. Per-second dark (<10) pixels: baseline 0.00% every
+second; new run 85.47% in second 0 and 0.13% in second 1 (startup), 0.00% from
+second 2 on; >250 peak 13.64% in second 1, 1.4-3.1% later. Effective fps: new
+29.70 overall (LOW HOLD 27.41, RAISE 29.98, FLICKS 29.98), gaps over 50 ms
+6/2959 (max 871 ms in LOW HOLD); baseline 29.60 overall, 4/2944 (max 962 ms).
+One run per condition cannot separate small differences; the lighting raises
+sharpness and RAISE detection but lowers FLICKS detection. Nothing is adopted
+and `campad.py` does not change.
+
+**Independent labeller join (2026-12-22).** `fp_check3/labels.csv` was saved at
+2026-12-22 17:10:13 IST (sha256
+`386c276e930f240e311aabf6c61836f905fb5dfb172ad75b2c36bc499a88ebeb`, 143
+labels); the join refused at age 32 s and 48 s and ran at age 78 s. Independent
+labeller false-positive rate 3/35 = 0.086 (frames 2314, 2297, 2305, all "part
+of a hand"); false-negative rate 1/35 = 0.029 (frame 2346, "not a hand").
+Agent (row) vs independent labeller (column), h/p/n/u over all 143 tiles:
+agent h 57/27/5/0 (89), agent p 8/11/7/0 (26), agent n 0/6/22/0 (28); labeller
+totals h 65, p 44, n 34, u 0. Recovered tiles: V2 41 tiles, 27 real hand, 14
+part of a hand, 0 not a hand, 0 unclear (passes the labeller rule); P2 45
+tiles, 28 real hand, 16 part of a hand, 1 not a hand (frame 619, tile y025);
+P2+V2 59 tiles, 30 real hand, 28 part of a hand, 1 not a hand (the same tile).
+Specific frames: 2318 (y092) part of a hand; 2317 (y115) part of a hand; 367
+(y048) part of a hand; 368 appears twice: recovered tile y070 "part of a hand"
+and negative tile y120 "not a hand". Of the 11 negatives the agent called
+hand-like, the labeller says not a hand for 10 and part of a hand for 1 (y035,
+frame 2314). Agreement with the earlier C labels on the 35 eye-C negatives:
+32 agree, 3 disagree (frames 2314, 2297, 2305, all "part of a hand"). Nothing
+is adopted.
 
 **P2 (CLAHE) rejected.** Frame 368 (head and shoulders, no hand in view) was
 detected as a hand with handedness score 0.9954, a tracked continuation of
@@ -1306,15 +1363,28 @@ MJPG 640x480 at 30 and 15 fps. `--list-ctrls` lists `backlight_compensation`
 (int 0..1, default 0, value 0), `auto_exposure` (menu 0..3, value 3 = Aperture
 Priority Mode), `exposure_time_absolute` (int 40..10000, default 312, value
 312, flags=inactive), `gain` 0..4 (value 0), `brightness` -64..64 (value 0) and
-`gamma` 72..500 (value 100). While auto exposure is on,
-`exposure_time_absolute` is marked `inactive`, so its value is not meaningful
-and "half the current exposure" is not proposed. Short manual exposure is
-pre-registered in `trial_criteria.md` (2026-12-22 16:52 IST) as
-`auto_exposure=1` and `exposure_time_absolute = clamp(round(312 * 70 / L), 40,
-10000)`, where L is the ROI-box mean luma measured in the front-lit baseline
-(the completed front-lit folder gives L = 121.8, so 179). The two-direction BLC
-test stays a pre-registered plan only. Nothing was applied and no camera-control
-test was run.
+`gamma` 72..500 (value 100). `--list-formats` lists MJPG and YUYV; the node
+lists Video Capture only (no Metadata Capture in Device Caps). Read-only
+`--get-ctrl=auto_exposure,exposure_time_absolute` returns `auto_exposure: 3
+(Aperture Priority Mode)` and `exposure_time_absolute: 312`. While auto
+exposure is on, `exposure_time_absolute` is marked `inactive` (range 40..10000,
+default 312), so 312 is not the live exposure. The Linux kernel camera-control
+documentation gives `V4L2_CID_EXPOSURE_ABSOLUTE` in 100 us units (1 = 1/10000
+s, 10000 = 1 s), so 312 = 31.2 ms and the range is 4..1000 ms. The live
+exposure cannot be read while auto exposure is on (`--get-ctrl` returns the
+inactive default; no metadata node is listed). Amended plan (pre-registered
+2026-12-22 17:18 IST in `trial_criteria.md`): the "BLC off" arm is removed
+(BLC is already 0 = baseline), and the 312-based formula is removed. Arms:
+baseline (BLC 0, auto exposure), BLC 1, and manual exposure (`auto_exposure=1`,
+`gain=0`, `exposure_time_absolute` 40 / 80 / 160 = 4 / 8 / 16 ms). ROI-box mean
+luma outside 50..120 is reported and the run is not repeated. Replay
+differences are read against the larger floor (ii) 0/11/16 frames. Two runs of
+one cell cannot separate small differences. `scripts/camera_test.sh` (proposed,
+not run) saves `--list-ctrls`, applies one setting, runs `calibrate.py
+--placement2 --dry-run --save-video --note "..."`, and restores the saved
+controls in a trap on EXIT/INT/TERM (including `auto_exposure` back to 3); the
+restore is checked with a before/after `--list-ctrls` diff. Nothing was applied
+and no camera-control test was run.
 
 **Independent labeller tool (2026-12-22).** `label_tiles.py` (offline, no camera)
 builds a new shuffled order in `fp_check3/` (seed 20261222, new index names
@@ -1325,8 +1395,9 @@ hand, `n` no hand, `u` unclear, `b` back one tile, `q` save and quit. It saves
 `labels.csv` after every tile (temp file + rename), supports `--resume`, keeps
 the new key file separate, and shows no label to the labeller. The join is a
 separate command (`analysis/fp3_join.py`): it refuses to run until the labels
-file is at least 60 s old and prints the labels file sha256 and mtime. The tool
-was not run here. Command and time:
+file is at least 60 s old and prints the labels file sha256 and mtime. The user
+ran the tool on 2026-12-22 (labels saved 17:10:13 IST; join at age 78 s).
+Command and time:
 
 ```bash
 .venv/bin/python label_tiles.py            # about 143 tiles, 7-10 min
@@ -1340,6 +1411,8 @@ was not run here. Command and time:
 .venv/bin/python redetect.py --variants ~/.local/share/campad/recordings/placement2_<epoch>
 .venv/bin/python label_tiles.py
 .venv/bin/python label_tiles.py --resume
+scripts/camera_test.sh "backlight_compensation=1" "front lamp, BLC on"
+scripts/camera_test.sh "auto_exposure=1,exposure_time_absolute=80,gain=0" "front lamp, manual 8 ms"
 ```
 
 **Hands-free gain probe (`gain_probe.py`; run 2026-12-19 with the default,

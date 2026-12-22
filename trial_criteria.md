@@ -916,3 +916,52 @@ colour nodes `/dev/video0`, `/dev/video1` and IR nodes `/dev/video2`,
   against the same-session front-lit baseline, on RAISE FROM BELOW and NATURAL
   FLICKS) and its success rule stay as pre-registered on 2026-12-21 20:04 IST.
   Nothing is applied and no camera-control test is run now.
+
+## Camera control test amendment (pre-registered 2026-12-22 17:18 IST)
+
+Written before any camera control is changed. Offline only; nothing is applied
+and no camera-control test is run now. This replaces the manual-exposure rule
+of the 2026-12-22 16:52 IST amendment.
+
+### Arms
+
+- `backlight_compensation` is already 0 (off) in the baseline, so the "BLC
+off" arm duplicates the baseline and is removed. Arms: baseline (BLC 0, auto
+exposure), BLC 1 (`backlight_compensation=1`), and manual exposure.
+- Read-only `v4l2-ctl -d /dev/video0 --get-ctrl=auto_exposure,exposure_time_absolute`
+returns `auto_exposure: 3 (Aperture Priority Mode)` and
+`exposure_time_absolute: 312`; `--list-ctrls` marks `exposure_time_absolute`
+as `flags=inactive` with `min=40 max=10000 step=1 default=312`. The Linux
+kernel camera-control documentation says `V4L2_CID_EXPOSURE_ABSOLUTE` is in
+100 us units (1 = 1/10000 s, 10000 = 1 s), and uvcvideo maps UVC exposure in
+the same 100 us units. So 312 = 31.2 ms and the range is 4 ms .. 1000 ms.
+That value is still not the live exposure (the control is inactive while auto
+exposure is on). The live exposure cannot be read while auto exposure is on:
+`--get-ctrl` returns the inactive default, and this node lists Video Capture
+only (no Metadata Capture in Device Caps), so a UVC metadata read is not
+available either. The 16:52 IST formula
+`clamp(round(312 * 70 / L), 40, 10000)` is removed.
+- Manual exposure arms (order: `auto_exposure=1`, `gain=0`, then
+`exposure_time_absolute`): short 40 (4 ms), medium 80 (8 ms), long 160 (16
+ms). One run each, in front lighting.
+
+### Rules
+
+- ROI box (0.15, 0.15, 0.85, 0.85) mean luma of each run. If it is outside
+50..120, report that and do not repeat the run; nothing is tuned after data.
+- Cells: RAISE FROM BELOW and NATURAL FLICKS; LOW HOLD v2 is reported too
+(validity: median wrist v >= 0.95, fingertip v <= 0.85; PASS/FAIL or "not
+tested").
+- Floors when reading any replay-based difference, stated together: (i)
+repeat-replay and one re-encode noise: LOW HOLD 0, RAISE 5, FLICKS 2 frames;
+(ii) the live-versus-replay gap on the baseline: LOW HOLD 0, RAISE 11, FLICKS
+16 frames (27 total). Any replay-based difference is read against floor (ii).
+- Two runs of one cell cannot separate small differences; one run per
+condition is stated with every result.
+- Wrapper `scripts/camera_test.sh` (proposed, not run): saves
+`v4l2-ctl --list-ctrls` to a file, applies one setting, runs
+`calibrate.py --placement2 --dry-run --save-video --note "..."`, and restores
+the saved values in a trap on EXIT/INT/TERM, with `auto_exposure` back to its
+original value (3). The restore is checked with a before/after
+`--list-ctrls` diff.
+- Nothing is adopted; `campad.py` does not change.
