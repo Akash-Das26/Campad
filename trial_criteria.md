@@ -1075,3 +1075,75 @@ The front lamp raised hand-box sharpness about 4x (Laplacian variance 164 vs
 39), so auto exposure probably chose shorter exposures. Lamp placement is a
 bigger lever than the manual-exposure arms. The pre-registered camera plan is
 unchanged. Nothing is applied and `scripts/camera_test.sh` is not run.
+
+## Free-use A/B comparison (pre-registered 2026-12-23 00:07 IST)
+
+Written before any free-use session exists. Offline only; report only.
+
+- Sessions, one each, same seat, same light, same mark key (`scripts/campad-mark.sh`
+  records one wall-clock timestamp per mark), same 10 minutes, same safe mode
+  (`--max-contacts 2`, automatic for FREE):
+  - FREE-A: current setup. `.venv/bin/python run_trial.py --script FREE
+    --minutes 10 --note "FREE-A: current setup"`.
+  - FREE-B: after the user tilts the screen forward until the `campad.py
+    --dry-run --preview` readout is GREEN while the hand is held in the natural
+    pointing and clicking position. `.venv/bin/python run_trial.py --script
+    FREE --minutes 10 --note "FREE-B: screen tilted forward"`.
+- The readout (display only; no engine, ROI or log change): wrist v = image y
+  of landmark 0, tip v = image y of the index fingertip (landmark 8). GREEN:
+  wrist v < 0.95 AND tip v < 0.90. RED: wrist v >= 0.95. AMBER: wrist v < 0.95
+  and tip v >= 0.90. "no hand" when there is no accepted hand. A thin line marks
+  v 0.95. The `--note` text is saved in the live log metadata (`note`) and
+  printed at the end.
+- Accepted frames = frames with `hand_i >= 0` (chosen hand); all frames = every
+  log frame. Time from the log frame timestamps. Landmarks from the chosen
+  accepted hand (`lm`). One session per condition, so all results are
+  descriptive only.
+- Primary metric: fraction of accepted frames with wrist v >= 0.95.
+- Secondary metrics:
+  - lost % = `n_hands == 0` / all frames; rejected % = (`n_hands > 0` and
+    `hand_i == -1`) / all frames; also report their sum.
+  - contact lifts caused by rejection: count > 0 to 0 (frame i with
+    `count[i-1] > 0` and `count[i] == 0`) and a rejected frame at j with
+    i-3 <= j <= i. Report the count and each lift frame.
+  - marks per minute = marks in `marks_<epoch>.txt` / log duration in minutes.
+  - stray presses per minute: a press is a `click` false->true frame. A press
+    is stray when the pinch ratio (thumb-index distance / palm length) was not
+    below `PINCH_ON` (0.24) on any frame in the 0.5 s before the press frame
+    (frames with t in [t_press - 0.5, t_press)), i.e. the thumb and index were
+    not close in that window. Report count / log minutes. (The 2026-12-22
+    17:31 IST definition, presses in the 3 s before a mark, is reported
+    separately.)
+  - contact runs shorter than 250 ms: number and list.
+  - wrist v and tip v medians over accepted frames.
+- ROI replay V0-V4 on `raw_lm` (`replay_roi.py`) and the gap classification
+  stay as pre-registered (2026-12-22 17:31 IST) for FREE-A and FREE-B
+  separately. Validity first: V0 must match the logged accepted flags and
+  counts exactly, otherwise INVALID and no support is claimed. If a session has
+  no `raw_lm`, say so and claim nothing from the replay.
+- Decision rule (chosen before the data): the physical change (screen tilted
+  forward in FREE-B) counts as helping if the primary metric falls below 25%
+  (it was 57% in the Trial v2 logs) AND (lost % + rejected %) in FREE-B does
+  not rise above FREE-A AND marks per minute in FREE-B does not rise above
+  FREE-A. Anything else is "not shown". One session per condition: a practice
+  effect and a different task mix can all move these numbers; this comparison
+  is descriptive and does not prove cause.
+- Commands for the two sessions and the analysis of both:
+
+```bash
+# FREE-A (current setup)
+.venv/bin/python run_trial.py --script FREE --minutes 10 --note "FREE-A: current setup"
+# during each session, press the mark key (or run scripts/campad-mark.sh)
+
+# check and set the screen tilt for FREE-B (stop the preview with q or Esc)
+.venv/bin/python campad.py --dry-run --preview
+# FREE-B (screen tilted forward until the readout is GREEN in the natural position)
+.venv/bin/python run_trial.py --script FREE --minutes 10 --note "FREE-B: screen tilted forward"
+
+# analysis, run once with the FREE-A <epoch> and once with the FREE-B <epoch>
+.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --marks ~/.local/share/campad/recordings/marks_<epoch>.txt \
+  --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log \
+  --cursor ~/.local/share/campad/recordings/cursor_<epoch>.csv
+.venv/bin/python replay_roi.py ~/.local/share/campad/recordings/live_<epoch>.npz
+```

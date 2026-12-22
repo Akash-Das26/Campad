@@ -393,6 +393,24 @@ class TestRunTrial(unittest.TestCase):
         self.assertFalse(os.path.exists(self.cues_argv_log))
         self._assert_no_children()
 
+    def test_free_mode_note_passed_and_printed(self):
+        rc, out, err = self._run("FREE", ready_timeout=5.0, minutes=0.005,
+                                 note="baseline")
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertIn("--note", argv)
+        self.assertEqual(argv[argv.index("--note") + 1], "baseline")
+        self.assertIn("run_trial: note: baseline", out)
+        self._assert_no_children()
+
+    def test_note_only_for_free(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            run_trial.main(["--script", "A", "--note", "x"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--note is only for script FREE", err.getvalue())
+
     def test_free_mode_waits_for_minutes(self):
         t0 = time.monotonic()
         rc, out, err = self._run("FREE", ready_timeout=5.0, minutes=0.01)

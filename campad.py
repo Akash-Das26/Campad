@@ -967,7 +967,7 @@ class LiveLogger:
     """
 
     def __init__(self, path, flush_s=10.0, clock=time.monotonic, background=True,
-                 detect_conf=0.6, presence_conf=0.5, tracking_conf=0.5):
+                 detect_conf=0.6, presence_conf=0.5, tracking_conf=0.5, note=""):
         import threading
         import numpy as np
         self._np = np
@@ -976,6 +976,7 @@ class LiveLogger:
         self.detect_conf = float(detect_conf)
         self.presence_conf = float(presence_conf)
         self.tracking_conf = float(tracking_conf)
+        self.note = str(note or "")
         self.flush_s = flush_s
         self.clock = clock
         self.background = background
@@ -1086,6 +1087,7 @@ class LiveLogger:
         arr["detect_conf"] = self._np.float64(self.detect_conf)
         arr["presence_conf"] = self._np.float64(self.presence_conf)
         arr["tracking_conf"] = self._np.float64(self.tracking_conf)
+        arr["note"] = self._np.array(str(self.note or ""))
         arr["constants"] = self._np.array(json.dumps(engine_constants()))
         return save_npz(self.path, partial=partial, verify=verify, **arr)
 
@@ -1256,6 +1258,29 @@ def ensure_model():
     urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
 
 
+def hand_height_readout(frame, lm):
+    """Preview-only hand-height readout text and BGR colour (no engine/log effect).
+
+    wrist v = y of landmark 0, tip v = y of the index fingertip (landmark 8), in
+    image-normalised units. GREEN: wrist v < 0.95 and tip v < 0.90. RED: wrist
+    v >= 0.95 (wrist at/beyond the bottom edge). AMBER: wrist in view but tip
+    v >= 0.90. Light grey "no hand" when there is no accepted hand.
+    """
+    h, w = frame.shape[:2]
+    # Thin line at v 0.95 (wrist limit).
+    cv2.line(frame, (0, int(0.95 * h)), (w - 1, int(0.95 * h)), (0, 200, 255), 1)
+    if not lm:
+        return "no hand", (220, 220, 220)
+    wrist_v = float(lm[0][1])
+    tip_v = float(lm[8][1])
+    text = f"wrist v {wrist_v:.2f} / tip v {tip_v:.2f}"
+    if wrist_v >= 0.95:
+        return text, (0, 0, 255)           # RED
+    if tip_v < 0.90:
+        return text, (0, 255, 0)           # GREEN
+    return text, (0, 200, 255)             # AMBER: wrist in view, tip too low
+
+
 def draw_preview(frame, lm, contacts, click, info, fps):
     h, w = frame.shape[:2]
     cv2.rectangle(frame, (int(ROI[0] * w), int(ROI[1] * h)),
@@ -1275,6 +1300,9 @@ def draw_preview(frame, lm, contacts, click, info, fps):
                          for nm, on, a in zip(("I", "M", "R", "P"),
                                               info["flags"], info["angles"]))
         cv2.putText(frame, line, (10, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 2)
+    readout, read_col = hand_height_readout(frame, lm)
+    cv2.putText(frame, readout, (10, 76), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                read_col, 2)
     cv2.imshow("campad (q / Esc to quit)", frame)
     return cv2.waitKey(1) & 0xFF in (27, ord("q"))
 
@@ -1551,6 +1579,8 @@ def main():
                     help="HandLandmarker min_hand_presence_confidence (default 0.5)")
     ap.add_argument("--tracking-conf", type=float, default=0.5,
                     help="HandLandmarker min_tracking_confidence (default 0.5)")
+    ap.add_argument("--note", default="",
+                    help="free-text setup note stored in the live log metadata")
     args = ap.parse_args()
     global HAND_STICKY
     HAND_STICKY = bool(args.sticky_hand)
@@ -1615,7 +1645,8 @@ def main():
 
     log = (LiveLogger(live_log_path(), detect_conf=args.detect_conf,
                       presence_conf=args.presence_conf,
-                      tracking_conf=args.tracking_conf) if args.log else None)
+                      tracking_conf=args.tracking_conf,
+                      note=args.note) if args.log else None)
     if log is not None:
         print(f"log -> {log.path}", flush=True)
     print("campad running. Ctrl-C to quit.", flush=True)
@@ -1663,6 +1694,8 @@ def main():
                     print(f"log saved: {info} ({log.n} frames)", flush=True)
                 else:
                     print(f"log save FAILED: {info}", flush=True)
+            if args.note:
+                print(f"note: {args.note}", flush=True)
             for name, exc in errs:
                 print(f"cleanup {name} FAILED: {exc}", flush=True)
         except Exception as exc:                 # noqa: BLE001

@@ -81,7 +81,10 @@ numpy buffers. The periodic flush every 10 s runs on a background thread without
 the load-back check, so the camera loop does not wait for the write; the save at
 exit is synchronous and does the load-back check. Saves use the same
 temp-file/rename and partial-file rules as the recorders. `--log-events` prints
-only count changes, presses and releases with timestamps.
+only count changes, presses and releases with timestamps. `--note TEXT` stores
+a setup note in the live log metadata (`note`; empty string by default) and
+prints `note: TEXT` at exit. `--preview` draws the hand-height readout
+described below (display only).
 
 ```bash
 .venv/bin/python campad.py --dry-run --log --log-events
@@ -97,12 +100,27 @@ binds unreachable.
 0.5) set the three HandLandmarker confidence values. `run_trial.py` accepts the
 same flags and passes them to `campad.py`. The three values are saved in the
 live log metadata (`detect_conf`, `presence_conf`, `tracking_conf`). No
-preprocessing is added to `campad.py`. V2 (0.4/0.3/0.3) is opt-in only and its
-status stays "opt-in flag, not adopted". On the independent labeller's labels
-all 41 recovered V2 tiles are hand-like (27 real hand, 14 part of a hand, 0 not
-a hand, 0 unclear), while V2 raised RAISE reps from 2/5 to 3/5 and its FLICKS
-gain (+1.8 points) stayed below the pre-registered +3 points. Nothing is
-adopted; the defaults stay 0.6/0.5/0.5.
+preprocessing is added to `campad.py`. V2 (0.4/0.3/0.3) is an opt-in flag, not
+recommended. On the independent labeller's labels all 41 recovered V2 tiles
+are hand-like (27 real hand, 14 part of a hand, 0 not a hand, 0 unclear), while
+V2 raised RAISE reps from 2/5 to 3/5 and its FLICKS gain (+1.8 points) stayed
+below the pre-registered +3 points. 12 of the 14 "part of a hand" recoveries
+have landmarks beyond the bottom edge. In the engine replay those frames gave
+count 4 with all four flags ON (9 frames), and V2 added 3 touch-downs with
+count 4 and 3 click frames compared with V0. Nothing is adopted; the defaults
+stay 0.6/0.5/0.5.
+
+**Preview hand-height readout (display only).** `campad.py --preview` (also with
+`--dry-run`) draws a live readout `wrist v 0.93 / tip v 0.55` from the chosen
+hand landmarks: wrist v = image y of landmark 0, tip v = image y of the index
+fingertip (landmark 8). It is GREEN when wrist v < 0.95 and tip v < 0.90, RED
+when wrist v >= 0.95, AMBER when the wrist is in view but tip v >= 0.90, and
+the light-grey text `no hand` when there is no accepted hand. A thin line marks
+image v 0.95. It changes no engine, ROI or log behaviour; `test_smoke.py` runs
+the readout through `main()` with a fake camera and detector and checks that
+the live log arrays and stdout are identical with the readout on and off. On
+rejected-hand frames the preview shows `no hand` while the engine count can
+still be held briefly (LOST_FRAMES).
 
 **Safe daily mode.** The toggle script and `systemd/campad.service.example`
 start campad with `--max-contacts 2` by default ("safe mode: pointer, click,
@@ -148,9 +166,15 @@ and are complete. It runs no analysis.
 .venv/bin/python run_trial.py --script A2
 .venv/bin/python run_trial.py --script B
 .venv/bin/python run_trial.py --script B2
+.venv/bin/python run_trial.py --script FREE --minutes 10 --note "baseline"
 # optional: --no-hypr, --no-cursor, --sticky-hand, --hypr-config PATH
 # script B/B2: --with-4finger --with-vertical
 ```
+
+For FREE mode, `--note TEXT` passes a setup note to `campad.py --note`, which
+stores it in the live log metadata key `note`; the launcher prints
+`run_trial: note: TEXT` at the end. `--note` is accepted only with `--script
+FREE` (other scripts give a usage error).
 
 Script A passes `--max-contacts 2`; script A2 is uncapped (no
 `--max-contacts`); script B/B2 use the default 4 contacts. The launcher prints
@@ -1300,9 +1324,14 @@ vs 100%, UP 74.6% vs 83.3%, DOWN 52.7% vs 90.4%. Lamp weak reps: 12 (26.2%,
 lamp run vs 82.5 px/s in the baseline; median flick duration from the phase
 markers 1.98 s in both; median fraction of flick frames with a hand 0.76 vs
 1.00. Per-flick speed vs detection: Pearson -0.287 (lamp) and -0.340
-(baseline), weak negative; reps with detection below 80% had median speed
-160.5 vs 106.4 px/s (lamp) and 81.2 vs 83.8 px/s (baseline). This is not a
-cause claim. Position: 178 lamp missed flick frames and 96 baseline; median
+(baseline), n = 12 flicks each. This correlation is not reliable (only 12
+points per run). Reps with detection below 80% had median speed 160.5 vs 106.4
+px/s (lamp) and 81.2 vs 83.8 px/s (baseline). This is not a cause claim.
+Hand height in the lamp run: during FLICKS the median wrist v was 0.988 and the
+median fingertip v was 0.822, so the hand sat at the bottom edge of the image.
+DOWN flicks fell from 90.4% in the baseline to 52.7% in the lamp run. The
+baseline has no wrist data, so hand height cannot be compared. The link between
+hand height and the FLICKS drop is a hypothesis, not a finding. Position: 178 lamp missed flick frames and 96 baseline; median
 last/next detected hand centre lamp (323.8, 396.7) px, baseline (394.7,
 336.8) px; 0 missed frames in either run had a hand centre within 60 px of its
 run's bright blob (lamp blob centre (289, 213.5) px, baseline (190.5, 304.5)
@@ -1408,6 +1437,58 @@ lower in the image (wrist at or beyond the bottom edge, v near 1.0) than the
 placement-test hand (LOW HOLD median wrist v 0.8865, below the 0.95 the
 placement test needs), so the placement test is not representative; the
 free-use session is the representative data.
+
+**Preview readout test image (2026-12-23, offline).**
+`placement2_1797937643/analysis/preview_readout_test.png` (mode 600, not
+committed; 1280x1542, 2 columns x 3 rows of 640x480 lamp-run frames plus a
+caption strip each) shows the new readout drawn by `campad.draw_preview` on
+existing placement test frames: (1) frame 196, LOW HOLD, `wrist v 0.88 / tip v
+0.67` in GREEN (contacts 1, click YES, hand raised with thumb and index
+together); (2) frame 2155, GET_READY, `wrist v 0.66 / tip v 0.93` in AMBER
+(hand low on the cushion, index tip below v 0.90); (3) frame 2315, FLICK,
+`wrist v 1.06 / tip v 0.69` in RED (wrist below the v 0.95 line); (4) frame
+1676, rejected hand, `no hand` in light grey (no skeleton; the engine still
+reports contacts 1 held from earlier frames); (5) frame 1951, FLICK, `wrist v
+0.91 / tip v 0.55` in GREEN; (6) frame 2270, GET_READY, `no hand` in light
+grey (contacts 0). In every tile the thin v 0.95 line crosses the frame near
+the bottom (y = 456 of 480) and the readout sits under the yellow contact/fps
+line and the green finger-flags line.
+
+**Free-use setup note and A/B comparison (pre-registered 2026-12-23 00:07 IST).**
+`run_trial.py --script FREE --note TEXT` saves the setup note in the live log
+metadata (`note`) and prints it at the end; `--note` is rejected for the
+scripted trials. `trial_criteria.md` pre-registers FREE-A (current setup) vs
+FREE-B (screen tilted forward until the `--preview` readout is GREEN in the
+natural pointing and clicking position), one 10-minute session each, same safe
+mode, mark key, seat and light. Primary metric: fraction of accepted frames
+with wrist v >= 0.95 (57.3% in the Trial v2 logs). Secondary: lost %, rejected
+%, contact lifts caused by rejection, marks per minute, stray presses per
+minute (presses with no pinch ratio < 0.24 in the 0.5 s before the press),
+contact runs shorter than 250 ms, wrist v and tip v medians. Decision rule:
+helping if the primary metric is below 25% AND lost % + rejected % does not
+rise AND marks per minute does not rise; anything else is "not shown". One
+session per condition: a practice effect and a different task mix can move
+these numbers. ROI replay V0-V4 and gap classification stay as pre-registered
+(2026-12-22 17:31 IST). No free-use session has been run.
+
+**Stray clicks in the V0 FLICKS replay (2026-12-23, offline; report only).**
+The 5 V0 click frames in scored NATURAL FLICKS are frames 1740-1741 (rep 2,
+LEFT, 2 frames, 0.033 s) and 1853-1855 (rep 3, LEFT, 3 frames, 0.067 s): two
+separate short presses. At the click frames: pinch ratio 0.106-0.367 (run 1)
+and 0.164-0.477 (run 2), thumb-index distance 9.2-37.1 px (640x480), all four
+finger flags OFF (0000) on all 5 frames, index PIP angle 57-120 deg, wrist to
+tip/PIP ratio 0.84-1.08, palm ratio 1.30-1.76, hand speed 0.05-0.51 ROI/s, and
+no landmark beyond any image edge (max y 0.923, x range 0.504-0.663). In run 1
+the pinch started on frames 1739-1740 while count was 1 (the index was curling:
+angle 112 deg, ratio 0.88-0.90); in run 2 the pinch started on frames 1851-1852
+while count was 0 and the click began when the count came back at 1853
+(touch-down 0 -> 1, flags 0000). Both are the same mechanism as the earlier
+stray presses: a thumb brush during a quick index curl/extend, with the index
+flag OFF and the thumb close to the index tip (pinch ratio < PINCH_ON 0.24).
+The click flag stays one frame longer than the pinch (1741, 1855) because the
+count debounce holds the previous output. Full log
+`placement2_1797937643/analysis/step2_stray_clicks.log`. Propose nothing;
+change nothing.
 
 **P2 (CLAHE) rejected.** Frame 368 (head and shoulders, no hand in view) was
 detected as a hand with handedness score 0.9954, a tracked continuation of

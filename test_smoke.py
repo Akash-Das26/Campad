@@ -113,6 +113,29 @@ class FakePad:
         self.closed = True
 
 
+class HandHeightLandmarker:
+    """One hand with a chosen wrist v (landmark 0) and index-tip v (landmark 8).
+
+    Other landmarks sit between the two so the hand centre stays inside ROI.
+    """
+
+    def __init__(self, wrist_y, tip_y):
+        self.wrist_y = wrist_y
+        self.tip_y = tip_y
+
+    def detect_for_video(self, img, ts):
+        ys = [0.50] * 21
+        ys[0], ys[8] = self.wrist_y, self.tip_y
+        lm = [types.SimpleNamespace(x=0.50, y=y) for y in ys]
+        lmw = [types.SimpleNamespace(x=0.0, y=0.0, z=0.02 * i) for i in range(21)]
+        hd = types.SimpleNamespace(category_name="Right", score=0.95)
+        return types.SimpleNamespace(hand_landmarks=[lm], hand_world_landmarks=[lmw],
+                                     handedness=[[hd]])
+
+    def close(self):
+        self.closed = True
+
+
 class TestMainSmoke(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -190,7 +213,15 @@ class TestMainSmoke(unittest.TestCase):
         return path
 
     def test_normal_end(self):
-        self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True)
+        path = self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True)
+        with np.load(path, allow_pickle=False) as d:
+            self.assertEqual(str(d["note"]), "")
+
+    def test_note_in_log_metadata(self):
+        path = self._run(["--dry-run", "--log", "--note", "screen tilted forward"],
+                         FakeCap(), clean_exit=True)
+        with np.load(path, allow_pickle=False) as d:
+            self.assertEqual(str(d["note"]), "screen tilted forward")
 
     def test_hand_identity_through_main(self):
         self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True,
@@ -345,6 +376,130 @@ class TestMainSmoke(unittest.TestCase):
                                      capture_output=True, text=True, timeout=120)
                 self.assertEqual(out.returncode, 2, out.stderr)
                 self.assertIn("must be in (0, 1]", out.stderr)
+
+
+class TestPreviewHandHeight(unittest.TestCase):
+    """Preview hand-height readout through main() (fake camera and detector)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._rec = campad.REC_DIR
+        campad.REC_DIR = self.tmp.name
+        self.addCleanup(lambda: setattr(campad, "REC_DIR", self._rec))
+
+    def _run_preview(self, argv, landmarker, frames=4):
+        pad = FakePad()
+        cap = FakeCap()
+        put_calls, line_calls = [], []
+        real_put = campad.cv2.putText
+        real_line = campad.cv2.line
+
+        def put(img, text, org, font, scale, colour, thick, *a, **k):
+            put_calls.append((str(text), tuple(int(c) for c in colour)))
+            return real_put(img, text, org, font, scale, colour, thick, *a, **k)
+
+        def line(img, p1, p2, colour, thick, *a, **k):
+            line_calls.append((tuple(p1), tuple(p2), tuple(int(c) for c in colour),
+                               int(thick)))
+            return real_line(img, p1, p2, colour, thick, *a, **k)
+
+        tick = {"t": 0.0}
+
+        def clock():
+            tick["t"] += 0.033
+            return tick["t"]
+
+        real_loop = campad.run_loop
+
+        def loop(*a, **kw):
+            kw.setdefault("max_frames", frames)
+            kw["clock"] = clock
+            return real_loop(*a, **kw)
+
+        out = io.StringIO()
+        with mock.patch.object(campad, "ensure_model", lambda: None), \
+             mock.patch.object(campad, "VirtualTouchpad", lambda: pad), \
+             mock.patch.object(campad, "DryPad", lambda: pad), \
+             mock.patch.object(campad.cv2, "VideoCapture", lambda *a, **k: cap), \
+             mock.patch.object(campad.vision.HandLandmarker, "create_from_options",
+                               lambda *a, **k: landmarker), \
+             mock.patch.object(campad.cv2, "imshow", lambda *a, **k: None), \
+             mock.patch.object(campad.cv2, "waitKey", lambda *a, **k: 255), \
+             mock.patch.object(campad.cv2, "destroyAllWindows", lambda: None), \
+             mock.patch.object(campad.cv2, "putText", put), \
+             mock.patch.object(campad.cv2, "line", line), \
+             mock.patch.object(campad, "run_loop", loop), \
+             mock.patch.object(sys, "argv", ["campad.py"] + argv), \
+             contextlib.redirect_stdout(out):
+            campad.main()
+        files = [f for f in os.listdir(self.tmp.name) if f.startswith("live_")]
+        path = os.path.join(self.tmp.name, files[0]) if files else None
+        return put_calls, line_calls, out.getvalue(), path
+
+    def _readout(self, puts):
+        want = [c for c in puts if c[0].startswith("wrist v") or c[0] == "no hand"]
+        self.assertTrue(want, puts)
+        return want[0]
+
+    def test_green_red_no_hand_and_line(self):
+        # GREEN: wrist v < 0.95 and tip v < 0.90.
+        puts, lines, _out, _p = self._run_preview(
+            ["--dry-run", "--log", "--preview"], HandHeightLandmarker(0.80, 0.50))
+        self.assertEqual(self._readout(puts), ("wrist v 0.80 / tip v 0.50", (0, 255, 0)))
+        # Thin line at v 0.95 on the 480-px frame: y = 456.
+        self.assertTrue(any(p1 == (0, 456) and p2 == (639, 456) and thick == 1
+                            for p1, p2, _col, thick in lines), lines)
+        # RED: wrist v >= 0.95, even with the tip high.
+        puts, _l, _o, _p = self._run_preview(
+            ["--dry-run", "--log", "--preview"], HandHeightLandmarker(0.96, 0.55))
+        self.assertEqual(self._readout(puts), ("wrist v 0.96 / tip v 0.55", (0, 0, 255)))
+        # AMBER: wrist in view but tip v >= 0.90.
+        puts, _l, _o, _p = self._run_preview(
+            ["--dry-run", "--log", "--preview"], HandHeightLandmarker(0.80, 0.90))
+        self.assertEqual(self._readout(puts), ("wrist v 0.80 / tip v 0.90", (0, 200, 255)))
+        # No detection.
+        puts, _l, _o, _p = self._run_preview(
+            ["--dry-run", "--log", "--preview"], FakeLandmarker())
+        self.assertEqual(self._readout(puts), ("no hand", (220, 220, 220)))
+        # Detected but ROI-rejected: no chosen hand, so no hand.
+        puts, _l, _o, _p = self._run_preview(
+            ["--dry-run", "--log", "--preview"], RejectedHandLandmarker())
+        self.assertEqual(self._readout(puts), ("no hand", (220, 220, 220)))
+
+    def test_boundaries(self):
+        frame = np.zeros((480, 640, 3), np.uint8)
+        lm = [(0.5, 0.5)] * 21
+        # wrist 0.95 exactly is RED; 0.949 with tip 0.899 is GREEN; tip 0.90 is not.
+        lm[0] = (0.5, 0.95)
+        lm[8] = (0.5, 0.40)
+        text, col = campad.hand_height_readout(frame, lm)
+        self.assertEqual((text, col), ("wrist v 0.95 / tip v 0.40", (0, 0, 255)))
+        lm[0] = (0.5, 0.949)
+        lm[8] = (0.5, 0.899)
+        self.assertEqual(campad.hand_height_readout(frame, lm)[1], (0, 255, 0))
+        lm[8] = (0.5, 0.90)
+        self.assertEqual(campad.hand_height_readout(frame, lm)[1], (0, 200, 255))
+
+    def test_log_and_stdout_unchanged_by_preview(self):
+        lm_on = HandHeightLandmarker(0.80, 0.50)
+        lm_off = HandHeightLandmarker(0.80, 0.50)
+        _p, _l, out_on, path_on = self._run_preview(
+            ["--dry-run", "--log", "--preview"], lm_on)
+        _p, _l, out_off, path_off = self._run_preview(
+            ["--dry-run", "--log"], lm_off)
+        # The only stdout difference allowed is the epoch-based log path.
+        self.assertEqual(out_on.replace(path_on, "<log>"),
+                         out_off.replace(path_off, "<log>"))
+        with np.load(path_on, allow_pickle=False) as on, \
+                np.load(path_off, allow_pickle=False) as off:
+            self.assertEqual(sorted(on.files), sorted(off.files))
+            for k in on.files:
+                if k == "started":       # wall-clock metadata only
+                    continue
+                eq = np.array_equal(on[k], off[k],
+                                    equal_nan=on[k].dtype.kind == "f")
+                self.assertTrue(eq, k)
 
 
 if __name__ == "__main__":

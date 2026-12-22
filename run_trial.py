@@ -264,7 +264,7 @@ def _term_handler(*_):
 def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
               ready_timeout=READY_TIMEOUT_S, sticky_hand=False, no_cursor=False,
               hypr_config=None, minutes=10.0, detect_conf=0.6, presence_conf=0.5,
-              tracking_conf=0.5):
+              tracking_conf=0.5, note=""):
     folder = rec_dir()
     before = _snapshot(folder)
     ready_dir = tempfile.mkdtemp(prefix="campad_trial_")
@@ -289,6 +289,8 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
         cmd += ["--detect-conf", "%g" % detect_conf,
                 "--presence-conf", "%g" % presence_conf,
                 "--tracking-conf", "%g" % tracking_conf]
+        if note:
+            cmd += ["--note", note]
         cmd += ["--log", "--log-events", "--ready-file", ready_file]
         campad = subprocess.Popen(cmd, start_new_session=True)
         ok, why = wait_ready(campad, ready_file, ready_timeout)
@@ -363,6 +365,8 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
                              need_cursor=not no_cursor, need_cues=(script != "FREE"))
     for line in lines:
         print("  " + line, flush=True)
+    if note:
+        print("run_trial: note: %s" % note, flush=True)
     if abort_reason is not None:
         return 1
     if interrupted:
@@ -402,6 +406,9 @@ def main(argv=None):
                     help="HandLandmarker min_hand_presence_confidence (default 0.5)")
     ap.add_argument("--tracking-conf", type=float, default=0.5,
                     help="HandLandmarker min_tracking_confidence (default 0.5)")
+    ap.add_argument("--note", default="",
+                    help="FREE mode setup note (saved in the live log metadata and "
+                         "printed at the end), e.g. 'baseline' or 'screen tilted forward'")
     args = ap.parse_args(argv)
     for name in ("detect_conf", "presence_conf", "tracking_conf"):
         val = getattr(args, name)
@@ -413,6 +420,8 @@ def main(argv=None):
         ap.error("--minutes is only for script FREE")
     if args.script == "FREE" and args.minutes <= 0:
         ap.error("--minutes must be > 0")
+    if args.note and args.script != "FREE":
+        ap.error("--note is only for script FREE")
     return run_trial(args.script, with_4finger=args.with_4finger,
                      with_vertical=args.with_vertical, no_hypr=args.no_hypr,
                      ready_timeout=args.ready_timeout,
@@ -420,7 +429,7 @@ def main(argv=None):
                      hypr_config=args.hypr_config, minutes=args.minutes,
                      detect_conf=args.detect_conf,
                      presence_conf=args.presence_conf,
-                     tracking_conf=args.tracking_conf)
+                     tracking_conf=args.tracking_conf, note=args.note)
 
 
 if __name__ == "__main__":
