@@ -996,6 +996,16 @@ support rule) is pre-registered in `trial_criteria.md` (2026-12-18 18:03
 `raw_lm` session exists; `replay_roi.py` reuses the real
 `campad.pick_hand()` code. `raw_lm` holds only the best raw hand per frame, so
 two-hand frames are excluded and reported. Nothing is adopted automatically.
+Free-use analysis pre-registered 2026-12-22 17:31 IST (before the session) in
+`trial_criteria.md`: detection/rejected/lost %, gap classification (exit vs
+vanish, with the caveat that last-seen is unreliable after long gaps),
+rejection-caused lifts, ROI replay V0-V4 with the validity check first, stray
+presses per minute (presses in the 3 s before a mark), contact runs shorter
+than 250 ms, marks ranked, hand height, fps and gaps. The questions (most
+common event before a mark; whether rejection or lost frames precede marks
+more than their share of time; whether any ROI variant removes the lifts
+without a pointer jump > 5 mm) are stated there with the exact commands to
+run afterwards.
 
 ## Toggle keybind
 
@@ -1273,9 +1283,44 @@ second; new run 85.47% in second 0 and 0.13% in second 1 (startup), 0.00% from
 second 2 on; >250 peak 13.64% in second 1, 1.4-3.1% later. Effective fps: new
 29.70 overall (LOW HOLD 27.41, RAISE 29.98, FLICKS 29.98), gaps over 50 ms
 6/2959 (max 871 ms in LOW HOLD); baseline 29.60 overall, 4/2944 (max 962 ms).
-One run per condition cannot separate small differences; the lighting raises
-sharpness and RAISE detection but lowers FLICKS detection. Nothing is adopted
-and `campad.py` does not change.
+One run per condition cannot separate small differences. The lamp, the blind and
+the user's practice changed together (one run per condition, practice effect not
+controlled). The pre-registered prediction (detection rises in every cell) held
+for RAISE and failed for FLICKS. Nothing is adopted and `campad.py` does not
+change.
+
+**FLICKS worsening follow-up (2026-12-22, offline; pre-registered 17:31 IST in
+`trial_criteria.md`; report only).** The lamp changed together with the blind,
+one run per condition, practice effect not controlled. Per flick and direction
+(3 flicks each; lamp vs baseline detection): LEFT 85.6% vs 72.8%, RIGHT 89.0%
+vs 100%, UP 74.6% vs 83.3%, DOWN 52.7% vs 90.4%. Lamp weak reps: 12 (26.2%,
+45-frame gap), 8 (51.7%, 29), 11 (52.5%, 20), 2 (60.7%, 21), 6 (66.7%, 18), 7
+(71.7%, 16); baseline weak reps: 1 (18.3%, 38), 7 (50.0%, 30), 11 (72.6%,
+16). Hand motion over detected frames: median mean speed 128.2 px/s in the
+lamp run vs 82.5 px/s in the baseline; median flick duration from the phase
+markers 1.98 s in both; median fraction of flick frames with a hand 0.76 vs
+1.00. Per-flick speed vs detection: Pearson -0.287 (lamp) and -0.340
+(baseline), weak negative; reps with detection below 80% had median speed
+160.5 vs 106.4 px/s (lamp) and 81.2 vs 83.8 px/s (baseline). This is not a
+cause claim. Position: 178 lamp missed flick frames and 96 baseline; median
+last/next detected hand centre lamp (323.8, 396.7) px, baseline (394.7,
+336.8) px; 0 missed frames in either run had a hand centre within 60 px of its
+run's bright blob (lamp blob centre (289, 213.5) px, baseline (190.5, 304.5)
+px; minimum distance 165.5 px lamp, 139.3 px baseline). This is not proof.
+Contact sheet (raw frames, no overlay: 12 worst-missed lamp frames and 6
+baseline weak-flick frames) saved at
+`placement2_1797937643/analysis/flick_contact_sheet.png` (mode 600, not
+committed). Visible in the sheet: both runs show a bright window behind the
+person at upper centre; no lamp fixture is visible in the lamp frames; the
+lamp frames are brighter with the hand motion-blurred and skin-coloured (not
+silhouetted, not strongly overexposed), with a hand or part of a hand visible
+in all 12; the baseline frames are dark and the person and raised hand are
+silhouetted/blurred against the blown-out window, with a hand or part of a
+hand visible in 4 of 6 (frames 2290, 2319, 2802, 2817), frames 1566 and 1603
+too blurred to see a clear hand. These are eye statements; the earlier eye
+labels had a 31% false-positive rate for hands. Full per-missed-frame table
+`placement2_1797937643/analysis/step2_missed_frames.csv`. The pre-registered
+prediction held for RAISE and failed for FLICKS. Nothing is adopted.
 
 **Independent labeller join (2026-12-22).** `fp_check3/labels.csv` was saved at
 2026-12-22 17:10:13 IST (sha256
@@ -1296,6 +1341,73 @@ hand-like, the labeller says not a hand for 10 and part of a hand for 1 (y035,
 frame 2314). Agreement with the earlier C labels on the 35 eye-C negatives:
 32 agree, 3 disagree (frames 2314, 2297, 2305, all "part of a hand"). Nothing
 is adopted.
+
+**Assumptions (assumed from file timestamps).** The user's notes were blank, so
+these are assumed from file timestamps and not confirmed: (1)
+`placement2_1797937643` is the user's lamp redo (folder mtime 2026-12-22
+16:37-16:39, `frames.npz` note "front lamp on, blind closed", `partial=False`;
+baseline folder mtime 2026-12-20 13:54); (2) `fp_check3/labels.csv` are the
+user's own labels (file mtime 2026-12-22 17:10:13 and the `label_tiles.py` save
+format); (3) the lamp run is the user's second time doing the placement test
+(practice), from the recording dates 2026-12-20 and 2026-12-22. The earlier
+wording "I confirmed with you" was wrong: the user's notes were blank. All
+such items are assumed from file timestamps.
+
+**Duplicate frame and label audit (2026-12-22, offline; report only).** Frame
+368 appears twice in the 143 tiles: `y070.png` (recovered, P2;P2+V2) labelled
+"part of a hand" and `y120.png` (negative) labelled "not a hand". The two PNG
+files are pixel-identical (sha256 starts `d139d4a09faf`). The labeller gave
+opposite labels to the same image, so borderline tiles such as the blurred
+shoulder at frame 368 carry label noise, and the two copies do not add
+independent evidence. The three false positives on negatives (frames 2314,
+2297, 2305) are all cell 2 rep 7 (UP) FLICK missed frames (`n_hands` 0); the
+visible part is a small skin-coloured thumb-like tip at the bottom-left of the
+tile near the man's right shoulder (about x 37-50, y 234-239 of 320x240). This
+matches the earlier eye note "small thumb-like tip near right shoulder" on rep
+7 frames 2293, 2306, 2307, 2309, 2316 and 2317. The user's labels therefore say
+3 of the 35 eye-C negatives contained part of a hand. V2's 41 recovered tiles:
+14 are "part of a hand" (27 real hand, 0 not a hand/unclear). Earlier eye
+labels in `labels/labels.csv`: 8 of the 14 are B (hand cut by the bottom edge),
+1 is A (frame 2810), 5 were not in the earlier sample. V2 landmarks at those 14
+frames: 12 frames have landmarks beyond the bottom edge (frames 609-612: wrist
+landmark 0 only, max y 1.001-1.004; frames 1093-1099: landmarks 0, 1, 2, 3, 17,
+max y 1.079-1.121; frame 1353: landmark 0, max y 1.021); 2 frames stay inside
+the image (frame 2318 max y 0.955; frame 2810 max y 0.982) with no landmark
+beyond any edge. Downstream engine replay (pre-registered 17:31 IST;
+`campad.GestureEngine` current defaults over the baseline V0/V2 replays of
+RAISE and FLICKS): V0 RAISE contact 454, touch-down 6, count-change 8, click 0;
+FLICKS contact 579, touch-down 12, count-change 28, click 5. V2 RAISE contact
+469, touch-down 6, count-change 9, click 0; FLICKS contact 606, touch-down 13,
+count-change 30, click 8. V2-only events: 3 clicks (frames 1852, 1985, 1986),
+4 touch-downs with count >= 2 (frames 635 count 2, 1095 count 4, 1355 count 4,
+1580 count 4), 13 count changes (frames 635, 639, 1095, 1355, 1580, 1589, 1600,
+1625, 1852, 2293, 2466, 2570, 2812). At the 14 V2 recovered part-of-hand
+frames: V2 count 4 with all four flags ON on frames 609-612 and 1095-1099 (9
+frames); count 0 with all four flags ON on frames 1093, 1094 and 1353; count 0
+with flags all OFF on frame 2318; count 0 with only the index flag ON on frame
+2810; no click at these frames. Full log
+`placement2_1797937643/analysis/step1_audit.log`. Nothing is adopted; V2 stays
+an opt-in flag, not adopted.
+
+**Daily-use hand height (2026-12-22, offline, existing logs only).** Trial v2
+logs (five, cues paired): per cue type median wrist v / fingertip v /
+wrist-centre px, and fraction of accepted-hand frames with wrist v >= 0.95:
+POINTER n=511, wrist 0.971, tip 0.579, wrist-centre 75 px, >= 0.95 84.1%; CLICK
+n=632, 0.965, 0.711, 65 px, 54.7%; DRAG n=1022, 0.933, 0.611, 79 px, 43.7%;
+HOLD STILL n=1296, 1.012, 0.571, 95 px, 97.3%; SCROLL n=1241, 0.899, 0.447, 125
+px, 38.6%. All five Trial v2 logs pooled: n=11779, wrist 0.967, tip 0.557,
+centre 0.738, wrist-centre 110 px, wrist >= 0.95 57.3%. All live logs pooled:
+n=23513, wrist 0.886, tip 0.537, wrist >= 0.95 33.1%; older logs without Trial
+v2 cues: `live_1797419109` wrist 0.827 (19.7% >= 0.95), `1797496288` 0.874
+(3.1%), `1797496572` 0.867 (3.8%), `1797499967` 0.706 (0.6%). Placement cells
+(lamp run, wrist_v/tip_v recorded): LOW HOLD n=228, wrist 0.886, tip 0.695, >=
+0.95 7.0% (validity fails, verdict not tested); RAISE FROM BELOW n=543, wrist
+0.887, tip 0.580, >= 0.95 24.1%; NATURAL FLICKS n=547, wrist 0.988, tip 0.822,
+>= 0.95 77.1%; the baseline has no wrist_v/tip_v. The daily-use hand is much
+lower in the image (wrist at or beyond the bottom edge, v near 1.0) than the
+placement-test hand (LOW HOLD median wrist v 0.8865, below the 0.95 the
+placement test needs), so the placement test is not representative; the
+free-use session is the representative data.
 
 **P2 (CLAHE) rejected.** Frame 368 (head and shoulders, no hand in view) was
 detected as a hand with handedness score 0.9954, a tracked continuation of
@@ -1384,7 +1496,11 @@ not run) saves `--list-ctrls`, applies one setting, runs `calibrate.py
 --placement2 --dry-run --save-video --note "..."`, and restores the saved
 controls in a trap on EXIT/INT/TERM (including `auto_exposure` back to 3); the
 restore is checked with a before/after `--list-ctrls` diff. Nothing was applied
-and no camera-control test was run.
+and no camera-control test was run. Lamp note (2026-12-22 17:31 IST): the front
+lamp raised hand-box sharpness about 4x (Laplacian variance 164 vs 39), so auto
+exposure probably chose shorter exposures. Lamp placement is a bigger lever
+than the manual-exposure arms. The pre-registered plan is unchanged;
+`scripts/camera_test.sh` was not run.
 
 **Independent labeller tool (2026-12-22).** `label_tiles.py` (offline, no camera)
 builds a new shuffled order in `fp_check3/` (seed 20261222, new index names
@@ -1395,8 +1511,9 @@ hand, `n` no hand, `u` unclear, `b` back one tile, `q` save and quit. It saves
 `labels.csv` after every tile (temp file + rename), supports `--resume`, keeps
 the new key file separate, and shows no label to the labeller. The join is a
 separate command (`analysis/fp3_join.py`): it refuses to run until the labels
-file is at least 60 s old and prints the labels file sha256 and mtime. The user
-ran the tool on 2026-12-22 (labels saved 17:10:13 IST; join at age 78 s).
+file is at least 60 s old and prints the labels file sha256 and mtime. The
+labels file was saved on 2026-12-22 at 17:10:13 IST (assumed from file
+timestamps to be the user's own run of the tool; join at age 78 s).
 Command and time:
 
 ```bash

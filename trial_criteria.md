@@ -965,3 +965,113 @@ the saved values in a trap on EXIT/INT/TERM, with `auto_exposure` back to its
 original value (3). The restore is checked with a before/after
 `--list-ctrls` diff.
 - Nothing is adopted; `campad.py` does not change.
+
+## Downstream engine replay check (pre-registered 2026-12-22 17:31 IST)
+
+Written before any engine replay is computed. Offline only; report only.
+
+- Engine: `campad.GestureEngine` with the current defaults (same pipeline as
+  `campad.py`: `update(lm, t)` in frame order, `aspect = 640/480`). Feed the
+  stored replay landmarks for the baseline `placement2_1797754977` V0 and V2
+  detections (from the variant replay of `placement2.avi`), with `t = frame /
+  30.0` s and `lm = None` on a frame with no detection.
+- Cells: RAISE FROM BELOW and NATURAL FLICKS (scored frames), per cell and
+  variant V0 and V2. Report: contact frames (`count > 0`), touch-downs (`count`
+  > 0 after 0), count changes (`count` differs from the previous frame), and
+  click frames (`click` true; any click in these cells is stray because there
+  is no pinch cue).
+- List every frame where V2 produced a click, a touch-down with `count >= 2`,
+  or a count change that V0 did not.
+- For the 14 V2 recovered tiles that the independent labeller called `part of a
+  hand`: report the finger flags and the engine count at that frame.
+- Nothing is adopted.
+
+## FLICKS worsening analysis (pre-registered 2026-12-22 17:31 IST)
+
+Written before computing any metric for this comparison. Offline only; report
+only.
+
+- Runs: lamp run `placement2_1797937643` vs baseline `placement2_1797754977`.
+- Per-flick table, both runs, per direction (reps 1-3 LEFT, 4-6 RIGHT, 7-9 UP,
+  10-12 DOWN, 3 flicks each): detection % (live `n_hands > 0` on scored FLICK
+  frames) and longest lost gap (first to last lost frame, seconds; count).
+- Hand motion, both runs, per flick: hand-centre path length (px, image centre
+  of the 21 landmarks on frames with a hand) and mean speed (px/s) over
+  consecutive detected frames, flick duration from the FLICK phase markers,
+  and the fraction of the flick's frames with a hand. Report whether the lamp
+  run was faster (medians and per-flick table) and whether detection is related
+  to speed in either run (per-rep table; missed-frame speed vs detected-frame
+  speed). No cause claim.
+- Position: bright blob (>250) centres from the lighting features: new run
+  x 257-321, y 177-250 (centre 289, 213.5 px); baseline x 148-233, y 244-365
+  (centre 190.5, 304.5 px). For every missed flick frame in both runs: the
+  last and the next detected hand centre (px), and the count of lamp-run missed
+  frames with a hand centre within 60 px of the new blob centre, versus the
+  same count for the baseline blob centre in the baseline run. This is not
+  proof.
+- Contact sheet: raw frames, no overlay, no skeleton: the 12 worst-missed
+  frames of the lamp run and 6 from the baseline weak flicks. Describe only what
+  is visible: lamp or window and where; hand overexposed, silhouetted or
+  blurred; any part of a hand visible. Eye-label statements carry the 31%
+  false-positive rate for hands. Saved under the run folder (mode 600), not
+  committed.
+- Summary: the lamp and the blind changed together, one run per condition, and
+  the practice effect is not controlled. The pre-registered prediction
+  (detection rises in every cell) held for RAISE and failed for FLICKS.
+
+## Free-use session analysis (pre-registered 2026-12-22 17:31 IST)
+
+Written before a free-use session exists. Offline only; report only. Log:
+`run_trial.py --script FREE` (safe mode, `--max-contacts 2`, with marks).
+
+- Detection / rejected / lost % over the whole log: `n_hands > 0` / (`n_hands >
+  0` and `hand_i == -1`) / `n_hands == 0`, each divided by all frames.
+- Gap classification: apply the Lost-gap classes (2026-12-20 13:31 IST) to the
+  whole log (no cue windows): a gap is a maximal run of at least 3 consecutive
+  `n_hands == 0` frames; last-seen = nearest earlier frame with `n_hands > 0`,
+  first-seen = nearest later frame with `n_hands > 0`; velocity from the 5
+  most recent detected frames; EXIT-BOTTOM/TOP/LEFT/RIGHT (a landmark beyond
+  the edge, or centre within 0.08 of the edge and moving toward it), VANISH-MID
+  (all landmarks inside, centre 0.15..0.85, speed below the log median speed),
+  OTHER otherwise. Caveat: after a long gap the hand can move, so the last-seen
+  position is unreliable; the class describes the last-seen frame, not proof.
+- Contact lifts caused by rejection: count > 0 to 0 within 3 frames of a
+  rejected frame (`n_hands > 0`, `hand_i == -1`). Report each lift frame.
+- ROI replay V0-V4 on `raw_lm` with `replay_roi.py`: run the validity check
+  first (V0 must match the logged accepted flags and counts exactly; otherwise
+  INVALID and no support claimed). Report lifts removed or added per variant
+  and whether any variant removes the rejection-caused lifts without a pointer
+  jump > 5 mm (pre-registered limit in `replay_roi.py`).
+- Stray presses per minute: free use has no cue windows, so report all presses
+  (`click` false->true) per minute, and call a press stray when it falls in the
+  3.0 s before a mark (marks are the user's report of an unwanted event); also
+  report stray presses per minute.
+- Contact runs shorter than 250 ms: number and list.
+- Marks (`analyse_live.py --marks`): the events before each mark (3 s window),
+  ranked, with n; and the number of marks.
+- Hand height: image v of the wrist (landmark 0) and the index fingertip
+  (landmark 8) on accepted-hand frames, median and fraction of frames with
+  wrist v >= 0.95.
+- fps and gaps: effective fps, frame gap p50/p95/max, count of gaps > 50 ms.
+- Questions, stated now: (1) which event type precedes most marks; (2) whether
+  ROI rejection or lost frames precede marks more often than their share of
+  time; (3) whether any ROI variant would remove the lifts without a pointer
+  jump > 5 mm.
+- Commands to run afterwards:
+
+```bash
+.venv/bin/python run_trial.py --script FREE --minutes 10
+# during the session, press the mark key (or run): scripts/campad-mark.sh
+.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \\
+  --marks ~/.local/share/campad/recordings/marks_<epoch>.txt \\
+  --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log \\
+  --cursor ~/.local/share/campad/recordings/cursor_<epoch>.csv
+.venv/bin/python replay_roi.py ~/.local/share/campad/recordings/live_<epoch>.npz
+```
+
+## Note on the lamp and the camera plan (2026-12-22 17:31 IST)
+
+The front lamp raised hand-box sharpness about 4x (Laplacian variance 164 vs
+39), so auto exposure probably chose shorter exposures. Lamp placement is a
+bigger lever than the manual-exposure arms. The pre-registered camera plan is
+unchanged. Nothing is applied and `scripts/camera_test.sh` is not run.
