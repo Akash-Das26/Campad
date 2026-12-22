@@ -845,3 +845,74 @@ values are read and the test is run by the user in front lighting.
 - Controls can persist until the camera is reset or replugged. Restore the
   saved values after every run with
   `v4l2-ctl -d /dev/video0 --set-ctrl=backlight_compensation=<orig>,auto_exposure=<orig>,exposure_time_absolute=<orig>,gain=<orig>,brightness=<orig>`.
+
+## Independent labeller check (pre-registered 2026-12-22 16:44 IST)
+
+Written before building `label_tiles.py` and before the user labels the tiles.
+Offline only: no camera, no uinput, no pointer moves, no config change, nothing
+deleted. The earlier eye labels stay as they are. This replaces the agent as
+the labeller for the same 143 tiles.
+
+### Batch and tool
+
+- Batch: the same 143 raw 320x240 tiles from `placement2_1797754977/fp_check2/`
+  (`x000.png` ... `x142.png`): 59 recovered frames for V2, P2 and P2+V2, the 35
+  eye-C negatives and the 35 V0-detected positives.
+- `label_tiles.py` shows the tiles one at a time in a cv2 window
+  (`QT_QPA_PLATFORM=xcb`, as in `campad.py`), in a new shuffled order (fixed
+  seed 20261222) with new index names (`y000.png` ...). Tiles are enlarged 3x.
+  There is no overlay on the tile, no file name and no frame number. The window
+  shows only "tile N of 143" and the key legend. A fresh key file (`key.csv`,
+  new tile -> source tile -> frame, group, checks) stays separate and the tool
+  never shows it. No label is shown to the labeller by the tool.
+- Keys: `h` = real hand, `p` = only part of a hand, `n` = no hand, `u` =
+  unclear, `b` = back one tile, `q` = save and quit. The labels file is saved
+  after every tile with a temp file + rename, so nothing is lost on a crash.
+  `--resume` continues from the first unlabelled tile. A fresh labels file is
+  separate from the key file.
+- Labels file: `labels.csv` (index, tile, label) in `fp_check3/` (folder mode
+  700, files mode 600).
+
+### Join rule and report items
+
+- The join is a separate command, run at least 60 s after the labels file
+  mtime. It refuses to run when the labels file is newer than 60 s. It prints
+  the labels file sha256 and mtime at save and at join.
+- False-positive rate = negative-control tiles labelled `h` or `p`, divided by
+  35. False-negative rate = known-positive tiles labelled `n` or `u`, divided
+  by 35. Both rates are printed next to every recovered-frame label.
+- Report items: the user's false-positive rate on the 35 known negatives and
+  false-negative rate on the 35 known positives; the agent-versus-user
+  confusion matrix (h/p/n/u) over all 143; the user's labels on the recovered
+  tiles per variant (V2, P2, P2+V2); the user's labels on frames 2318, 2317,
+  367 and 368, and on the 11 negatives that the agent called hand-like; whether
+  the user's labels agree with the earlier C labels.
+
+## Camera control test amendment (pre-registered 2026-12-22 16:52 IST)
+
+Written after a read-only `v4l2-ctl` listing and before any camera control is
+changed. `v4l2-ctl` (v4l-utils 1.32.0) is installed. Read-only results on the
+colour node `/dev/video0` (HP 5MP Camera): `--list-ctrls` has
+`backlight_compensation` (int 0..1, default 0, value 0), `auto_exposure`
+(menu 0..3, value 3 = Aperture Priority Mode), `exposure_time_absolute`
+(int 40..10000, default 312, value 312, flags=inactive), `gain` 0..4 (value 0),
+`brightness` -64..64 (value 0), `gamma` 72..500 (value 100).
+`--list-formats-ext` lists MJPG 640x480 at 30 and 15 fps. `--list-devices` shows
+colour nodes `/dev/video0`, `/dev/video1` and IR nodes `/dev/video2`,
+`/dev/video3`.
+
+- While `auto_exposure` is on, `exposure_time_absolute` is marked `inactive`.
+  Its value (312) is not meaningful as the current exposure, so "half the
+  current exposure" is not proposed.
+- Short manual exposure condition: `auto_exposure=1` and
+  `exposure_time_absolute = clamp(round(312 * 70 / L), 40, 10000)`, where L is
+  the ROI-box mean luma measured in the front-lit baseline recording with auto
+  exposure (target mean luma 70). The measured luma from the completed
+  front-lit folder `placement2_1797937643` is L = 121.8, which gives 179. Use
+  the L measured in the baseline of the same session. If the first manual
+  frames show mean luma outside 50..120, report that and do not repeat the run;
+  nothing is tuned after data.
+- The two-direction BLC test (on vs off, and short manual exposure vs auto,
+  against the same-session front-lit baseline, on RAISE FROM BELOW and NATURAL
+  FLICKS) and its success rule stay as pre-registered on 2026-12-21 20:04 IST.
+  Nothing is applied and no camera-control test is run now.

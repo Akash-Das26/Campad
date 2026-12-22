@@ -97,10 +97,10 @@ binds unreachable.
 0.5) set the three HandLandmarker confidence values. `run_trial.py` accepts the
 same flags and passes them to `campad.py`. The three values are saved in the
 live log metadata (`detect_conf`, `presence_conf`, `tracking_conf`). No
-preprocessing is added to `campad.py`. V2 (0.4/0.3/0.3) is opt-in only: in one
-session it recovered 25 raise and 16 flick frames, lost none, gave 0/35
-detections on known no-hand frames, and did not meet the pre-registered bar. The
-defaults stay 0.6/0.5/0.5.
+preprocessing is added to `campad.py`. V2 (0.4/0.3/0.3) is opt-in only and its
+status stays "opt-in flag, not adopted" until the independent labeller's labels
+are in: in one session it recovered 25 raise and 16 flick frames and lost none,
+and it did not meet the pre-registered bar. The defaults stay 0.6/0.5/0.5.
 
 **Safe daily mode.** The toggle script and `systemd/campad.service.example`
 start campad with `--max-contacts 2` by default ("safe mode: pointer, click,
@@ -1056,7 +1056,7 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
 .venv/bin/python trial_cues.py --script A --fake-clock --out /tmp/cues.json   # offline test
-.venv/bin/python -m unittest test_placement test_calib_placement test_redetect test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live test_smoke test_hypr_events test_trial_cues test_trial_score test_run_trial
+.venv/bin/python -m unittest test_placement test_calib_placement test_redetect test_label_tiles test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live test_smoke test_hypr_events test_trial_cues test_trial_score test_run_trial
 ```
 
 Guided pose keys: `fist`, `index`, `two`, `three`, `four`, `pinch`, `tilt`, `lens`.
@@ -1222,18 +1222,124 @@ vs 448 (8 frames live has/replay lost, 3 live lost/replay has); FLICKS 625 vs
 the floor of 5: V1 16, V2 25, V3 30, P1 24, P2 41, P2+V2 46. FLICKS differences
 above the floor of 2: V2 16, V3 12, P2 10, P2+V2 13; V1 3 is at the floor and P1
 0 is not. Nothing is adopted. Only an aborted partial lighting folder
-(`placement2_1797862996`, note "front lamp on, blind closed", 208 GET_READY
-frames, 0 scored, 0 hands) exists, so no lighting analysis was run. `v4l2-ctl`
-is still not installed; the two-direction camera control test (BLC on vs off,
-short manual exposure vs auto, against a front-lit baseline on RAISE FROM BELOW
-and NATURAL FLICKS) is pre-registered in `trial_criteria.md` and nothing was
-applied.
+(`placement2_1797862996`, note "front lamp on, blind closed", 208 frames:
+49 GET_READY and 159 HOLD scored, 0 hands) existed then, so no lighting
+analysis was run. A second, complete front-lit folder (`placement2_1797937643`,
+created 2026-12-22 16:39, note "front lamp on, blind closed", `partial=False`,
+2960 frames) is present; it was not analysed as a lighting result.
+
+**Live timestamps replay (2026-12-22, offline).** The live timestamps were
+reconstructed from the per-frame `t` rows of `frames.npz` with
+`ms_i = max(int(t_i * 1000), ms_{i-1} + 1)` (live step: median 33 ms, max
+962 ms at the first gap, 3 steps > 50 ms). V0 (0.6/0.5/0.5) was replayed three
+ways: (i) fixed 30 fps, (ii) reconstructed live timestamps, (iii)
+`frame_index * 33 ms`. The three replays gave identical masks on all scored
+frames (0 differences), so (ii) does not reproduce the live result better than
+(i). All three differ from live on the same 27 scored frames (19 live lost /
+replay found, 8 live found / replay lost; RAISE 11, FLICKS 16). The timestamp
+hypothesis is not supported, and no `campad.py` change is proposed. Nothing is
+adopted.
+
+**P2 (CLAHE) rejected.** Frame 368 (head and shoulders, no hand in view) was
+detected as a hand with handedness score 0.9954, a tracked continuation of
+frames 360-368; no preprocessing goes into `campad.py`.
+
+**Eye-label uncertainty (2026-12-22).** In the blinded decoy check the agent's
+eye labels had 11/35 false positives on known-empty tiles (31%), so all earlier
+statements that depend on those eye labels are uncertain. Each item below is
+marked "eye-label based; labeller false-positive rate 31%".
+
+- README, set_* sheet descriptions: "New `set_*` clips (labelled from
+  skeleton-only sheets before engine output ...)" and the tile descriptions
+  that follow -- eye-label based; labeller false-positive rate 31%.
+- README, labels folder: "The `labels/` folder holds raw index-only tiles, a
+  separate `key.csv` and eye labels for the offline ground-truth check." --
+  eye-label based; labeller false-positive rate 31%.
+- README, negative controls: "The 35 eye-C (no hand) negative controls get 0
+  detections at V0-V3." -- eye-label based; labeller false-positive rate 31%.
+- README, blind eye check: "Blind eye check of all unshown recovered frames for
+  V1, V2 and V3 (39 tiles, all recovered frames checked, 0 unchecked) finds a
+  hand on every tile (no false positive)." -- eye-label based; labeller
+  false-positive rate 31%.
+- README, preprocessing control: "P2 and P2+V2 ... each detects 1 of the 35
+  no-hand control frames (frame 368)" -- eye-label based; labeller
+  false-positive rate 31%.
+- README, A-labelled frames: "The 38 A-labelled frames (29 lost, 9 recovered at
+  0.3) are mostly blurred hand at the right side/face" and the feature medians
+  next to it -- eye-label based; labeller false-positive rate 31%.
+- README, second check: "Frame 368 shows the man's head and shoulders and no
+  hand at any edge, so the eye-C label was right" and the agent's recovered-tile
+  labels (V2 1 of 41, P2 4 of 45, P2+V2 4 of 59) -- eye-label based; labeller
+  false-positive rate 31%.
+- trial_criteria.md, Eye ground-truth pre-registration (2026-12-20 18:36 IST):
+  the A/B/C split, the tile sample and "a confusion table against the
+  last-seen exit/mid-frame class" -- eye-label based; labeller false-positive
+  rate 31%.
+- trial_criteria.md, Tracking and presence variant pre-registration (18:54
+  IST): "A variant counts as helping only if ... the eye check finds no false
+  positives" and the contact sheet description rule -- eye-label based;
+  labeller false-positive rate 31%.
+- trial_criteria.md, False-positive control and descriptive checks (19:11 IST):
+  "Ground truth: the 35 `sample_lost` tiles labelled C (no hand in the
+  image)" -- eye-label based; labeller false-positive rate 31%.
+- trial_criteria.md, Visible-but-missed A frames (19:11 IST): "the 29
+  `sample_lost` tiles labelled A ... and the 9 `recovered_03` tiles labelled
+  A" and "Tile description by eye from the existing 320x240 tiles" --
+  eye-label based; labeller false-positive rate 31%.
+- trial_criteria.md, Preprocessing variants (19:11 IST): "the 38 A-labelled
+  frames (29 `sample_lost` A + 9 `recovered_03` A)", "detections on the 35
+  eye-C frames" and "the eye check finds no false positives (all checked tiles
+  real hand or part of a hand; no not-a-hand and no unclear; the 35 eye-C
+  frames give zero detections)" -- eye-label based; labeller false-positive
+  rate 31%.
+- trial_criteria.md, Prediction for the lighting run (19:55 IST): "missed
+  A-labelled frames" -- eye-label based; labeller false-positive rate 31%.
+- trial_criteria.md, False-positive control redo (19:55 IST): "the 35 eye-C
+  no-hand frames from `labels/labels.csv` (known negatives)" -- eye-label
+  based; labeller false-positive rate 31%.
+
+**Camera controls (read-only listing, 2026-12-22 16:44 IST).** `v4l2-ctl` is
+installed (v4l-utils 1.32.0). `--list-devices` shows one HP 5MP Camera with
+colour nodes `/dev/video0` and `/dev/video1` and IR nodes `/dev/video2` and
+`/dev/video3`. On the colour node `/dev/video0`, `--list-formats-ext` lists
+MJPG 640x480 at 30 and 15 fps. `--list-ctrls` lists `backlight_compensation`
+(int 0..1, default 0, value 0), `auto_exposure` (menu 0..3, value 3 = Aperture
+Priority Mode), `exposure_time_absolute` (int 40..10000, default 312, value
+312, flags=inactive), `gain` 0..4 (value 0), `brightness` -64..64 (value 0) and
+`gamma` 72..500 (value 100). While auto exposure is on,
+`exposure_time_absolute` is marked `inactive`, so its value is not meaningful
+and "half the current exposure" is not proposed. Short manual exposure is
+pre-registered in `trial_criteria.md` (2026-12-22 16:52 IST) as
+`auto_exposure=1` and `exposure_time_absolute = clamp(round(312 * 70 / L), 40,
+10000)`, where L is the ROI-box mean luma measured in the front-lit baseline
+(the completed front-lit folder gives L = 121.8, so 179). The two-direction BLC
+test stays a pre-registered plan only. Nothing was applied and no camera-control
+test was run.
+
+**Independent labeller tool (2026-12-22).** `label_tiles.py` (offline, no camera)
+builds a new shuffled order in `fp_check3/` (seed 20261222, new index names
+`y000.png` ...), shows the 143 raw tiles one at a time in a cv2 window
+(`QT_QPA_PLATFORM=xcb`), enlarged 3x with no overlay on the tile, and shows only
+"tile N of 143" and the key legend. Keys: `h` real hand, `p` only part of a
+hand, `n` no hand, `u` unclear, `b` back one tile, `q` save and quit. It saves
+`labels.csv` after every tile (temp file + rename), supports `--resume`, keeps
+the new key file separate, and shows no label to the labeller. The join is a
+separate command (`analysis/fp3_join.py`): it refuses to run until the labels
+file is at least 60 s old and prints the labels file sha256 and mtime. The tool
+was not run here. Command and time:
+
+```bash
+.venv/bin/python label_tiles.py            # about 143 tiles, 7-10 min
+.venv/bin/python label_tiles.py --resume   # continue after a break
+```
 
 ```bash
 .venv/bin/python calibrate.py --placement2 --dry-run
 .venv/bin/python calibrate.py --placement2 --dry-run --save-video --note "lighting condition"
 .venv/bin/python redetect.py ~/.local/share/campad/recordings/placement2_<epoch>
 .venv/bin/python redetect.py --variants ~/.local/share/campad/recordings/placement2_<epoch>
+.venv/bin/python label_tiles.py
+.venv/bin/python label_tiles.py --resume
 ```
 
 **Hands-free gain probe (`gain_probe.py`; run 2026-12-19 with the default,
