@@ -389,6 +389,7 @@ class TestPreviewHandHeight(unittest.TestCase):
         self.addCleanup(lambda: setattr(campad, "REC_DIR", self._rec))
 
     def _run_preview(self, argv, landmarker, frames=4):
+        before = set(os.listdir(self.tmp.name))
         pad = FakePad()
         cap = FakeCap()
         put_calls, line_calls = [], []
@@ -433,12 +434,14 @@ class TestPreviewHandHeight(unittest.TestCase):
              mock.patch.object(sys, "argv", ["campad.py"] + argv), \
              contextlib.redirect_stdout(out):
             campad.main()
-        files = [f for f in os.listdir(self.tmp.name) if f.startswith("live_")]
+        files = [f for f in os.listdir(self.tmp.name)
+                 if f.startswith("live_") and f not in before]
         path = os.path.join(self.tmp.name, files[0]) if files else None
         return put_calls, line_calls, out.getvalue(), path
 
     def _readout(self, puts):
-        want = [c for c in puts if c[0].startswith("wrist v") or c[0] == "no hand"]
+        want = [c for c in puts if c[0].startswith("wrist v")
+                or c[0] in ("no hand", "outside box")]
         self.assertTrue(want, puts)
         return want[0]
 
@@ -462,10 +465,10 @@ class TestPreviewHandHeight(unittest.TestCase):
         puts, _l, _o, _p = self._run_preview(
             ["--dry-run", "--log", "--preview"], FakeLandmarker())
         self.assertEqual(self._readout(puts), ("no hand", (220, 220, 220)))
-        # Detected but ROI-rejected: no chosen hand, so no hand.
+        # Detected but ROI-rejected: raw hand exists, so outside box (amber).
         puts, _l, _o, _p = self._run_preview(
             ["--dry-run", "--log", "--preview"], RejectedHandLandmarker())
-        self.assertEqual(self._readout(puts), ("no hand", (220, 220, 220)))
+        self.assertEqual(self._readout(puts), ("outside box", (0, 200, 255)))
 
     def test_boundaries(self):
         frame = np.zeros((480, 640, 3), np.uint8)
@@ -480,26 +483,35 @@ class TestPreviewHandHeight(unittest.TestCase):
         self.assertEqual(campad.hand_height_readout(frame, lm)[1], (0, 255, 0))
         lm[8] = (0.5, 0.90)
         self.assertEqual(campad.hand_height_readout(frame, lm)[1], (0, 200, 255))
+        # Raw hand but rejected (lm None): outside box. Nothing detected: no hand.
+        raw = [(0.5, 0.96)] * 21
+        self.assertEqual(campad.hand_height_readout(frame, None, raw),
+                         ("outside box", (0, 200, 255)))
+        self.assertEqual(campad.hand_height_readout(frame, None, None),
+                         ("no hand", (220, 220, 220)))
 
     def test_log_and_stdout_unchanged_by_preview(self):
-        lm_on = HandHeightLandmarker(0.80, 0.50)
-        lm_off = HandHeightLandmarker(0.80, 0.50)
-        _p, _l, out_on, path_on = self._run_preview(
-            ["--dry-run", "--log", "--preview"], lm_on)
-        _p, _l, out_off, path_off = self._run_preview(
-            ["--dry-run", "--log"], lm_off)
-        # The only stdout difference allowed is the epoch-based log path.
-        self.assertEqual(out_on.replace(path_on, "<log>"),
-                         out_off.replace(path_off, "<log>"))
-        with np.load(path_on, allow_pickle=False) as on, \
-                np.load(path_off, allow_pickle=False) as off:
-            self.assertEqual(sorted(on.files), sorted(off.files))
-            for k in on.files:
-                if k == "started":       # wall-clock metadata only
-                    continue
-                eq = np.array_equal(on[k], off[k],
-                                    equal_nan=on[k].dtype.kind == "f")
-                self.assertTrue(eq, k)
+        for make in (lambda: HandHeightLandmarker(0.80, 0.50),
+                     RejectedHandLandmarker):
+            _p, _l, out_on, path_on = self._run_preview(
+                ["--dry-run", "--log", "--preview"], make())
+            _p, _l, out_off, path_off = self._run_preview(
+                ["--dry-run", "--log"], make())
+            self.assertIsNotNone(path_on)
+            self.assertIsNotNone(path_off)
+            self.assertNotEqual(path_on, path_off)
+            # The only stdout difference allowed is the epoch-based log path.
+            self.assertEqual(out_on.replace(path_on, "<log>"),
+                             out_off.replace(path_off, "<log>"))
+            with np.load(path_on, allow_pickle=False) as on, \
+                    np.load(path_off, allow_pickle=False) as off:
+                self.assertEqual(sorted(on.files), sorted(off.files))
+                for k in on.files:
+                    if k == "started":       # wall-clock metadata only
+                        continue
+                    eq = np.array_equal(on[k], off[k],
+                                        equal_nan=on[k].dtype.kind == "f")
+                    self.assertTrue(eq, k)
 
 
 if __name__ == "__main__":

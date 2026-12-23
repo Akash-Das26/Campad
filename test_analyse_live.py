@@ -431,6 +431,41 @@ class TestAnalyseLive(unittest.TestCase):
             self.assertIn("(m) marks", out.stdout)
             self.assertIn("outlier-cursor-step", out.stdout)
 
+    def test_intended_clicks_report_and_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_marks.npz")
+            self._build_marks_log(path)
+            data = analyse_live.load(path)
+            self.assertEqual(analyse_live.press_count(data), 1)
+            text = analyse_live.report_intended_clicks(data, 3)
+            self.assertIn("(i) intended clicks (self-reported): 3", text)
+            self.assertIn("presses in log (click false -> true): 1", text)
+            self.assertIn("difference (presses - intended): -2", text)
+            self.assertIn("no automatic count of unintended presses", text)
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "analyse_live.py")
+            out = subprocess.run([sys.executable, script, path,
+                                  "--intended-clicks", "3"],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("(i) intended clicks (self-reported): 3", out.stdout)
+            self.assertIn("difference (presses - intended): -2", out.stdout)
+            out2 = subprocess.run([sys.executable, script, path,
+                                   "--intended-clicks=0"],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(out2.returncode, 0, out2.stderr)
+            self.assertIn("difference (presses - intended): +1", out2.stdout)
+            bad = subprocess.run([sys.executable, script, path,
+                                  "--intended-clicks", "-1"],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("non-negative integer", bad.stderr)
+            bad2 = subprocess.run([sys.executable, script, path,
+                                   "--intended-clicks", "x"],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(bad2.returncode, 2)
+            self.assertIn("non-negative integer", bad2.stderr)
+
     def test_hypr_log_end_reads_stop_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = os.path.join(tmp, "hypr.log")

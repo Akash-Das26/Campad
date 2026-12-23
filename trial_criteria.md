@@ -1147,3 +1147,50 @@ Written before any free-use session exists. Offline only; report only.
   --cursor ~/.local/share/campad/recordings/cursor_<epoch>.csv
 .venv/bin/python replay_roi.py ~/.local/share/campad/recordings/live_<epoch>.npz
 ```
+
+## Free-use A/B comparison amendment (pre-registered 2026-12-23 15:48 IST; final)
+
+Written before any free-use session exists. This amendment replaces the
+stray-press bullet and the primary metric of the 2026-12-23 00:07 IST section.
+It is final: no rule in the FREE-A / FREE-B comparison may change after the
+first session.
+
+- Withdrawn: the stray-press definition "pinch ratio not below PINCH_ON on any
+  frame in the 0.5 s before the press". It can never hold, because a press
+  needs the pinch latch (two frames below PINCH_ON). It is the same flaw as the
+  earlier "press without a recent pinch". No automatic definition of
+  "unintended" exists. The only intent signals in free use are the user's marks
+  and the user's own intended-click count.
+- Press metrics (replace the stray-press bullet):
+  - (a) presses total and per minute of the log duration; a press is a `click`
+    false->true frame (the first frame counts as after false).
+  - (b) share of presses within 3 s before a mark (presses in [mark - 3 s,
+    mark] for any mark), and share of marks with at least one press in the
+    3 s before the mark.
+  - (c) the user's self-reported intended clicks N for the session (given
+    after the session), entered as `analyse_live.py <live.npz>
+    --intended-clicks N`, which prints N, the press count and the difference
+    (presses - N); report the same numbers.
+  - (d) per press, descriptive: duration (press frame to the frame where
+    `click` falls, in ms from the log timestamps); index flag (`flags[0]`) at
+    the press frame; whether the pinch latched while the count was 0; and
+    hand-centre speed at the press frame. Speed = Euclidean step of the mean of
+    the 21 landmarks (ROI-normalised with `campad.to_uv`) between consecutive
+    accepted-hand frames divided by their time step, in ROI units/s; NaN when
+    the previous frame has no accepted hand. The live log does not store the
+    engine pinch state, so "the pinch latched while the count was 0" is read
+    from a `campad.GestureEngine` replay on the logged accepted hand (`lm`,
+    `None` on frames with `hand_i < 0`, `t = ts`): validity first, the replay
+    must reproduce the logged `count`, `click` and `flags` on every frame;
+    otherwise INVALID and say so. If the log has no `lm`, say so.
+  - (e) presses shorter than 300 ms, and re-presses within 1 s (a press whose
+    previous press released less than 1 s earlier).
+- Primary metric (replaces the accepted-only definition): fraction of frames
+  with a detected hand (`n_hands > 0`) and a finite raw wrist v where raw wrist
+  v >= 0.95. Raw wrist v = image y of landmark 0 in `raw_lm` for accepted and
+  rejected hands alike. Report the number of frames used. The accepted-only
+  version (frames with `hand_i >= 0`, wrist v = `lm` landmark 0 y) is reported
+  as a secondary metric. If a log has no `raw_lm`, say so and report only the
+  accepted-only version, labelled as such. The 25% threshold, the lost % +
+  rejected % condition, and the marks-per-minute condition are unchanged. Lost
+  % and rejected % stay over all frames.

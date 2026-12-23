@@ -90,6 +90,7 @@ described below (display only).
 .venv/bin/python campad.py --dry-run --log --log-events
 .venv/bin/python analyse_live.py            # newest live_*.npz (offline only)
 .venv/bin/python analyse_live.py <live.npz> --hypr-events <hypr.log>
+.venv/bin/python analyse_live.py <live.npz> --marks <marks.txt> --intended-clicks N
 ```
 
 `--max-contacts N` (default 4) caps the contacts sent to uinput. Use
@@ -114,13 +115,15 @@ stay 0.6/0.5/0.5.
 `--dry-run`) draws a live readout `wrist v 0.93 / tip v 0.55` from the chosen
 hand landmarks: wrist v = image y of landmark 0, tip v = image y of the index
 fingertip (landmark 8). It is GREEN when wrist v < 0.95 and tip v < 0.90, RED
-when wrist v >= 0.95, AMBER when the wrist is in view but tip v >= 0.90, and
-the light-grey text `no hand` when there is no accepted hand. A thin line marks
-image v 0.95. It changes no engine, ROI or log behaviour; `test_smoke.py` runs
-the readout through `main()` with a fake camera and detector and checks that
-the live log arrays and stdout are identical with the readout on and off. On
-rejected-hand frames the preview shows `no hand` while the engine count can
-still be held briefly (LOST_FRAMES).
+when wrist v >= 0.95, AMBER when the wrist is in view but tip v >= 0.90, AMBER
+`outside box` when a raw hand is detected but the ROI rejects it (`lm` None,
+`raw_lm` present), and the light-grey text `no hand` only when nothing is
+detected. A thin line marks image v 0.95. It changes no engine, ROI or log
+behaviour; `test_smoke.py` runs the readout through `main()` with a fake camera
+and detector (accepted and rejected hands) and checks that the live log arrays
+and stdout are identical with the readout on and off. On rejected-hand frames
+the preview shows `outside box` while the engine count can still be held
+briefly (LOST_FRAMES).
 
 **Safe daily mode.** The toggle script and `systemd/campad.service.example`
 start campad with `--max-contacts 2` by default ("safe mode: pointer, click,
@@ -1447,10 +1450,12 @@ existing placement test frames: (1) frame 196, LOW HOLD, `wrist v 0.88 / tip v
 together); (2) frame 2155, GET_READY, `wrist v 0.66 / tip v 0.93` in AMBER
 (hand low on the cushion, index tip below v 0.90); (3) frame 2315, FLICK,
 `wrist v 1.06 / tip v 0.69` in RED (wrist below the v 0.95 line); (4) frame
-1676, rejected hand, `no hand` in light grey (no skeleton; the engine still
-reports contacts 1 held from earlier frames); (5) frame 1951, FLICK, `wrist v
-0.91 / tip v 0.55` in GREEN; (6) frame 2270, GET_READY, `no hand` in light
-grey (contacts 0). In every tile the thin v 0.95 line crosses the frame near
+1676, rejected hand, drawn before the `outside box` change: the saved image
+shows `no hand` in light grey (no skeleton; the engine still reports contacts
+1 held from earlier frames; the placement run does not store raw landmarks, so
+the tile is not redrawn, and the current code shows `outside box` in amber for
+a rejected hand); (5) frame 1951, FLICK, `wrist v 0.91 / tip v 0.55` in GREEN;
+(6) frame 2270, GET_READY, `no hand` in light grey (contacts 0). In every tile the thin v 0.95 line crosses the frame near
 the bottom (y = 456 of 480) and the readout sits under the yellow contact/fps
 line and the green finger-flags line.
 
@@ -1460,16 +1465,32 @@ metadata (`note`) and prints it at the end; `--note` is rejected for the
 scripted trials. `trial_criteria.md` pre-registers FREE-A (current setup) vs
 FREE-B (screen tilted forward until the `--preview` readout is GREEN in the
 natural pointing and clicking position), one 10-minute session each, same safe
-mode, mark key, seat and light. Primary metric: fraction of accepted frames
-with wrist v >= 0.95 (57.3% in the Trial v2 logs). Secondary: lost %, rejected
-%, contact lifts caused by rejection, marks per minute, stray presses per
-minute (presses with no pinch ratio < 0.24 in the 0.5 s before the press),
-contact runs shorter than 250 ms, wrist v and tip v medians. Decision rule:
-helping if the primary metric is below 25% AND lost % + rejected % does not
-rise AND marks per minute does not rise; anything else is "not shown". One
-session per condition: a practice effect and a different task mix can move
-these numbers. ROI replay V0-V4 and gap classification stay as pre-registered
-(2026-12-22 17:31 IST). No free-use session has been run.
+mode, mark key, seat and light. The final amendment (2026-12-23 15:48 IST,
+in `trial_criteria.md`) replaces the withdrawn stray-press definition (it could
+never hold, because a press needs the pinch latch) and the accepted-only
+primary metric. Primary metric: fraction of frames with a detected hand
+(`n_hands > 0`) and a finite raw wrist v where raw wrist v >= 0.95, using
+`raw_lm` landmark 0 for accepted and rejected hands alike (the accepted-only
+version is a secondary metric; a log without `raw_lm` is labelled so).
+Secondary: lost %, rejected %, contact lifts caused by rejection, marks per
+minute, contact runs shorter than 250 ms, wrist v and tip v medians. Press
+metrics: total and per minute; share of presses within 3 s before a mark and
+share of marks with a press in the 3 s before; the user's self-reported
+intended clicks N (`analyse_live.py --intended-clicks N` prints N, the press
+count and the difference); per press: duration, index flag, whether the pinch
+latched while the count was 0 (from an engine replay on `lm`, validity
+first), hand speed; presses shorter than 300 ms and re-presses within 1 s. No
+automatic definition of "unintended" exists. Decision rule: helping if the
+primary metric is below 25% AND lost % + rejected % does not rise AND marks
+per minute does not rise; anything else is "not shown". One session per
+condition: a practice effect and a different task mix can move these numbers.
+ROI replay V0-V4 and gap classification stay as pre-registered (2026-12-22
+17:31 IST). No free-use session has been run. Existing logs: none of the nine
+complete `live_*.npz` logs has `raw_lm`; the only log with `raw_lm` is the
+partial `live_1797962866_partial.npz` (16249 frames, 541.2 s, `partial=True`),
+where the new primary metric is 644/14019 = 4.6% (accepted-only 591/13976 =
+4.2%; 43 rejected frames, none with wrist v >= 0.95). That is a baseline
+value on a partial log only, not a pre-registered session.
 
 **Stray clicks in the V0 FLICKS replay (2026-12-23, offline; report only).**
 The 5 V0 click frames in scored NATURAL FLICKS are frames 1740-1741 (rep 2,

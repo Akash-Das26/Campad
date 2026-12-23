@@ -1244,7 +1244,8 @@ def run_loop(cap, landmarker, pad, clock=time.monotonic, preview=False, log=None
         fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
         last_t = now
         frames += 1
-        if preview and draw_preview(frame, lm, contacts, click, info, fps):
+        if preview and draw_preview(frame, lm, contacts, click, info, fps,
+                                    raw_lm=raw_lm):
             break
     return engine
 
@@ -1258,18 +1259,21 @@ def ensure_model():
     urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
 
 
-def hand_height_readout(frame, lm):
+def hand_height_readout(frame, lm, raw_lm=None):
     """Preview-only hand-height readout text and BGR colour (no engine/log effect).
 
     wrist v = y of landmark 0, tip v = y of the index fingertip (landmark 8), in
     image-normalised units. GREEN: wrist v < 0.95 and tip v < 0.90. RED: wrist
     v >= 0.95 (wrist at/beyond the bottom edge). AMBER: wrist in view but tip
-    v >= 0.90. Light grey "no hand" when there is no accepted hand.
+    v >= 0.90. Amber "outside box" when a raw hand exists (raw_lm) but the ROI
+    rejected it (lm None). Light grey "no hand" only when nothing is detected.
     """
     h, w = frame.shape[:2]
     # Thin line at v 0.95 (wrist limit).
     cv2.line(frame, (0, int(0.95 * h)), (w - 1, int(0.95 * h)), (0, 200, 255), 1)
     if not lm:
+        if raw_lm:
+            return "outside box", (0, 200, 255)     # AMBER: raw hand, ROI reject
         return "no hand", (220, 220, 220)
     wrist_v = float(lm[0][1])
     tip_v = float(lm[8][1])
@@ -1281,7 +1285,7 @@ def hand_height_readout(frame, lm):
     return text, (0, 200, 255)             # AMBER: wrist in view, tip too low
 
 
-def draw_preview(frame, lm, contacts, click, info, fps):
+def draw_preview(frame, lm, contacts, click, info, fps, raw_lm=None):
     h, w = frame.shape[:2]
     cv2.rectangle(frame, (int(ROI[0] * w), int(ROI[1] * h)),
                   (int(ROI[2] * w), int(ROI[3] * h)), (255, 200, 0), 1)
@@ -1300,7 +1304,7 @@ def draw_preview(frame, lm, contacts, click, info, fps):
                          for nm, on, a in zip(("I", "M", "R", "P"),
                                               info["flags"], info["angles"]))
         cv2.putText(frame, line, (10, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 2)
-    readout, read_col = hand_height_readout(frame, lm)
+    readout, read_col = hand_height_readout(frame, lm, raw_lm)
     cv2.putText(frame, readout, (10, 76), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                 read_col, 2)
     cv2.imshow("campad (q / Esc to quit)", frame)
@@ -1452,6 +1456,7 @@ def _guided_loop(cap, landmarker, snapdir, rows, sheets, todo):
                 res = landmarker.detect_for_video(
                     mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
                 lm, hi = pick_hand(res)
+                raw_lm_g, _raw_i = best_raw_hand(res)
                 contacts, click, info = engine.update(lm, now)
                 rel = now - start
                 if phase == "HOLD" and lm is not None:
@@ -1475,7 +1480,8 @@ def _guided_loop(cap, landmarker, snapdir, rows, sheets, todo):
                         snap_at += SNAP_S
                         save_snapshot(frame, lm, contacts, click,
                                        os.path.join(snapdir, f"p{i:02d}_{rel:05.2f}.png"))
-                draw_preview(frame, lm, contacts, click, info, 0.0)
+                draw_preview(frame, lm, contacts, click, info, 0.0,
+                             raw_lm=raw_lm_g)
                 show_next = next_line if (phase == "GET READY" and left <= GUIDED_NEXT_S) else None
                 draw_guided(frame, phase, title, want, desc, left, next_line=show_next)
                 if cv2.waitKey(1) & 0xFF in (27, ord("q")):

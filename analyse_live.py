@@ -6,6 +6,7 @@
     .venv/bin/python analyse_live.py <path/to/live.npz> --hypr-events <hypr.log>
     .venv/bin/python analyse_live.py <path/to/live.npz> --cues <cues.json> [--hypr-events <hypr.log>]
     .venv/bin/python analyse_live.py <path/to/live.npz> --marks <marks_<epoch>.txt> [--cursor <cursor.csv>]
+    .venv/bin/python analyse_live.py <path/to/live.npz> --intended-clicks N
 
 Offline only. It reads the .npz, never the camera.
 """
@@ -722,6 +723,26 @@ def report_marks(data, res, marks, cursor=None, path=None):
     lines.append("    event types that precede marks (marks with type / occurrences):")
     for kind, (nm, occ) in an["ranking"]:
         lines.append("        %-20s %2d/%d marks  %d occurrence(s)" % (kind, nm, n, occ))
+    return "\n".join(lines)
+
+
+def press_count(data):
+    """Number of presses in the log (click false -> true frames)."""
+    click = data["click"].astype(bool)
+    if len(click) == 0:
+        return 0
+    prev = np.r_[False, click[:-1]]
+    return int(np.sum(click & ~prev))
+
+
+def report_intended_clicks(data, intended):
+    """Self-reported intended clicks vs presses in the log (descriptive)."""
+    p = press_count(data)
+    lines = []
+    lines.append("(i) intended clicks (self-reported): %d" % int(intended))
+    lines.append("    presses in log (click false -> true): %d" % p)
+    lines.append("    difference (presses - intended): %+d" % (p - int(intended)))
+    lines.append("    self-reported only: there is no automatic count of unintended presses")
     return "\n".join(lines)
 
 
@@ -1522,13 +1543,15 @@ def main(argv):
     cues_path = None
     cursor_path = None
     marks_path = None
+    intended_clicks = None
     monitor = None
     swipe_net = None
     path = None
     i = 0
     while i < len(args):
         a = args[i]
-        if a in ("--hypr-events", "--cues", "--cursor", "--monitor-size", "--marks"):
+        if a in ("--hypr-events", "--cues", "--cursor", "--monitor-size", "--marks",
+                 "--intended-clicks"):
             if i + 1 >= len(args):
                 print("%s needs a value" % a, file=sys.stderr)
                 return 2
@@ -1541,6 +1564,15 @@ def main(argv):
                 cursor_path = val
             elif a == "--marks":
                 marks_path = val
+            elif a == "--intended-clicks":
+                try:
+                    intended_clicks = int(val)
+                except ValueError:
+                    intended_clicks = -1
+                if intended_clicks < 0:
+                    print("--intended-clicks needs a non-negative integer",
+                          file=sys.stderr)
+                    return 2
             else:
                 try:
                     w, h = val.lower().split("x", 1)
@@ -1570,6 +1602,17 @@ def main(argv):
                 print("--monitor-size needs WxH, e.g. 1920x1080", file=sys.stderr)
                 return 2
             i += 1
+        elif a.startswith("--intended-clicks="):
+            val = a.split("=", 1)[1]
+            try:
+                intended_clicks = int(val)
+            except ValueError:
+                intended_clicks = -1
+            if intended_clicks < 0:
+                print("--intended-clicks needs a non-negative integer",
+                      file=sys.stderr)
+                return 2
+            i += 1
         elif a == "--swipe-net":
             swipe_net = True
             i += 1
@@ -1586,6 +1629,8 @@ def main(argv):
     data = load(path)
     res = analyse(data)
     print(report(path, data, res))
+    if intended_clicks is not None:
+        print(report_intended_clicks(data, intended_clicks))
     events = None
     hypr_start_ws = None
     if hypr_path is not None:
