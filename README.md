@@ -1569,6 +1569,49 @@ blind, not session A). Possible differences (no cause claim): cue scripts versus
 free use, and posture, lighting and camera angle (not recorded in either log
 type). Full log `partial_1797962866_analysis/explore.log`.
 
+**Why the 22 Dec files ended abnormally (investigated 2026-12-23, offline).**
+The machine went down at about 23:46:48–52 IST and booted again at 23:52:56 IST.
+Journal boot -1 ends at 23:46:43 with routine lines and no shutdown, reboot or
+power message; boot 0 starts at 23:52:56; the log files were last written at
+23:46:48–52. `/var/crash` has no report for campad, cursor_log, hypr_events or
+Hyprland (only blueman-applet at 23:53 and older hypr* files from Dec 21).
+`coredumpctl` and `last` are not installed, and `/sys/fs/pstore` and
+`/var/log/boot.log` are not readable by this user. `campad.py` and
+`hypr_events.py` stop cleanly on SIGINT and SIGTERM, and `cursor_log.py` now
+stops cleanly on SIGINT, SIGTERM and SIGHUP and flushes each row to the file as
+it is written. So the three files ended because the whole system stopped
+abruptly (power loss, hard reset, or a kernel hang/panic); the readable logs
+cannot tell which. It was not an application crash. The mark script was
+installed later (16:09 on Dec 23), so no mark was recorded for this session.
+
+**Presses: which hand and how they group (exploratory, partial log, not session
+A, not blind).** Of the 96 presses, 76 are at frames with one hand visible and
+20 with two hands; the chosen hand index is 0 for 80 and 1 for 16 (model label
+Left 84, Right 12). Frames with two hands visible are 17.1% of the log; 24/96
+presses have a two-hand frame within ±0.1 s, 29/96 within ±0.5 s, 31/96 within
+±1.0 s. All 96 presses are inside contact runs; 89 of the 168 runs have at
+least one press. Grouped with a 1 s gap: 62 single presses, 6 groups of 2, 4 of
+3, 1 of 4, 1 of 6; the six groups of 3 or more start at 47.14 s (3), 185.64 s
+(4), 298.86 s (3), 423.38 s (6), 460.29 s (3), 467.11 s (3). Count changes:
+396 frames (43.9/min, 2.44% of frames; 209 increases, 187 decreases; 0→1 125,
+0→2 43, 1→2 41, 1→0 103, 2→0 65, 2→1 19). Base rate of a count change in the
+0.2 s before a frame: 15.0% of all frames, 17.1% of detected-hand frames; 86/96
+presses (89.6%) have one. At 0.5 s: 30.1% / 34.0% vs 90/96 (93.8%); at 1 s:
+44.8% / 50.3% vs 92/96 (95.8%); at 2 s: 59.8% / 66.6% vs 93/96 (96.9%).
+105/396 count changes (26.5%) have a press within 0.2 s after; 133/396 (33.6%)
+within 0.5 s. Presses follow count changes far more than the base rate; no
+cause is claimed. Full tables: `partial_1797962866_analysis/b_step34.log`.
+
+**Cursor jumps (exploratory, partial log, not session A, not blind).** 10734
+samples at 20 Hz, 10733 steps between samples: p50 0.00 px, p95 16.59 px, p99
+109.55 px, max 2011.71 px. Steps >20 px: 465; >50: 202; >100: 119; >300: 29;
+>500: 9; >1000: 3; >2000: 1. Of the 119 steps over 100 px, 7 are within ±0.1 s
+of a press and 24 within ±0.5 s; 15 are within ±0.1 s of a count change and 40
+within ±0.5 s. Largest: 2011.7 px at 40.905 s ((1,205) → (1918,815)), 1987.6
+px at 40.955 s back to (1,290), 1287.7 px at 33.256 s ((1191,1025) →
+(133,291)), 646.8 px at 71.255 s. Top-20 list and all steps over 300 px:
+`partial_1797962866_analysis/b_step34.log`.
+
 **Stray clicks in the V0 FLICKS replay (2026-12-23, offline; report only).**
 The 5 V0 click frames in scored NATURAL FLICKS are frames 1740-1741 (rep 2,
 LEFT, 2 frames, 0.033 s) and 1853-1855 (rep 3, LEFT, 3 frames, 0.067 s): two
@@ -1786,6 +1829,35 @@ and reloads Hyprland. The planned commands are:
 .venv/bin/python gain_probe.py --block sensitivity --sensitivity 0.4
 .venv/bin/python gain_probe.py --block flat
 ```
+
+**Gain blocks of 2026-12-22 17:26–17:28 IST (default, sensitivity 0.2, 0.3,
+0.4; analysed 2026-12-23, offline, per `probes.md`; options only, no config was
+changed).** Four CSVs: `gain_1797940592.csv` (default, sensitivity '', lengths
+20/40 mm), `gain_1797940638.csv` (sensitivity 0.2, 15 mm),
+`gain_1797940673.csv` (0.3, 15 mm), `gain_1797940709.csv` (0.4, 15 mm); each
+has 30 rows: 5 speeds × 2 axes × 3 reps. They match the planned same-day set.
+Default block validity (5 and 20 mm/s, horizontal and vertical, median of
+non-clamped strokes, late included): 9.400, 9.400, 10.350, 10.350 px/mm; all
+inside 8.0–13.0, so PROBE VALID. All 120 rows of the four blocks are
+non-clamped, non-cross-axis and not late (the only spreads not 0.00 are 0.07
+px/mm at 150 mm/s vertical for 0.3 and 150 mm/s horizontal for 0.4). Median
+gain in px/mm by speed (horizontal = vertical in every cell): default 9.40 /
+10.35 / 10.05 / 10.07 / 10.40; 0.2: 14.27 / 15.60 / 15.07 / 14.13 / 13.80; 0.3:
+17.13 / 18.73 / 18.13 / 17.07 / 16.60; 0.4: 20.40 / 22.27 / 21.53 / 20.27 /
+19.73 (speeds 5/20/50/100/150). Ratio of medians to default per cell (n=3 vs 3
+in every cell): 0.2: 1.518 / 1.507 / 1.499 / 1.403 / 1.327; 0.3: 1.823 / 1.810 /
+1.804 / 1.694 / 1.596; 0.4: 2.170 / 2.151 / 2.143 / 2.012 / 1.897. All ratios
+are well above 1.0, so each keyword changed the gain of the device created
+after it. Full-sweep coverage of the usable 80 × 60 mm pad as a % of the 1920
+× 1200 screen (pad mm × median gain / screen px): default: 20 mm/s 43.1% wide,
+51.7% tall; 50 mm/s 41.9%, 50.2%. 0.2: 20 mm/s 65.0% / 78.0%; 50 mm/s 62.8% /
+75.3%. 0.3: 20 mm/s 78.1% / 93.7%; 50 mm/s 75.6% / 90.7%. 0.4: 20 mm/s 92.8% /
+111.3%; 50 mm/s 89.7% / 107.7%. Pad in mm needed for the full screen at 20 and
+50 mm/s: default 186–191 wide and 116–119 tall; 0.2: 123–127 / 77–80; 0.3:
+102–106 / 64–66; 0.4: 86–89 / 54–56. So only sensitivity 0.4 covers the full
+height with a 60 mm sweep; even at 0.4 the 80 mm width sweep covers 89.7–92.8%,
+not all 1920 px. Measured values only; no interpolation is used. Full tables:
+`partial_1797962866_analysis/gain_dec22.log`.
 
 **Lost data.** The measurement numbers quoted earlier in this project — the
 `@intended` figures, the anchor-study tables in commit messages, and the 40–78°
