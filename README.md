@@ -1492,6 +1492,72 @@ where the new primary metric is 644/14019 = 4.6% (accepted-only 591/13976 =
 4.2%; 43 rejected frames, none with wrist v >= 0.95). That is a baseline
 value on a partial log only, not a pre-registered session.
 
+**Free-use A/B design repair (pre-registered 2026-12-23 16:02 IST; final).**
+Motivated by the exploratory log below (seen), made before any registered
+session. Reason: the rule "helping if the primary metric < 25%" cannot
+discriminate if the free-use baseline is already near 5%. Gate: session A is
+run first and analysed first; if A's primary metric is below 25%, the
+hypothesis "my daily-use hand sits too low in the image" is recorded as NOT
+SUPPORTED for free use, session B is skipped, and no screen-tilt change is
+needed for tracking reasons; if A's primary metric is 25% or more, session B
+runs under the original rule with the original conditions. Added to the
+secondary list: presses within 3 s of a mark, the self-reported intended click
+count N (and presses - N), and the wrist-v distribution (p5/median/p95).
+Everything else is unchanged. Not decided by this design: practice effects, a
+different task mix, one session per condition, and anything about the screen
+tilt if session B is skipped.
+
+**Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
+exploratory, partial log, not session A, not blind).** The log started
+2026-12-22 23:37:46 IST (epoch 1797962866), 16249 frames, 541.2 s (9.02 min),
+`partial=True`. `hypr_1797962866.log` and `cursor_1797962866.csv` share the
+epoch; there is no marks file and no cue JSON. The cursor's first sample is
+0.65 s before the live logger start; only `run_trial.py` starts `cursor_log.py`
+with the others, and the log's counts match a `GestureEngine` replay with the
+count capped at 2 (`--max-contacts 2`, which FREE sets automatically), so it
+was most likely `run_trial.py --script FREE`. No launcher log exists, so the
+exact command and `--minutes` are unknown (the 10-minute default is 59 s longer
+than the log). It ends abnormally: no frame gap over 39 ms, last frame at
+541.23 s with a hand visible (`n_hands` 1, `hand_i` 0, count 0, click 0), last
+press 509.85 s, last count change 511.48 s; the hypr log has no `# stopped`
+marker and the cursor file ends with 486 NUL bytes with its mtime 10 s after
+its last row; no complete `live_1797962866.npz` exists. So no clean shutdown
+ran; the files cannot tell a crash from a kill. The user notes for this log
+were unfilled placeholders: what it was, why it ended, the marks pressed and
+the intended clicks are unknown.
+
+Numbers (exploratory, partial log, not session A, not blind): detection 86.3%
+detected, 0.3% rejected (43 frames), 13.7% lost. Hand height on detected-hand
+frames from `raw_lm` (n=14019): wrist v p5/p50/p95 = 0.614/0.696/0.941, wrist v
+>= 0.95 in 644 = 4.6%; tip v p5/p50/p95 = 0.343/0.520/0.678. Accepted-only
+(n=13976): wrist 0.615/0.696/0.932, >= 0.95 in 591 = 4.2%; tip
+0.343/0.520/0.668. Gaps of 3+ lost frames: 10 (EXIT-BOTTOM 1, EXIT-TOP 1, OTHER
+8, VANISH-MID 0; whole-log median centre speed 0.052 image units/s); longest
+gaps 38.7 s at 211.8-250.5 s, 14.1 s, 13.5 s (last-seen is unreliable after
+long gaps). Contact lifts caused by rejection: 2 (18.220 s, 330.775 s). ROI
+replay VALID (V0 mismatches 0; 13472 replayable frames, 2777 two-hand frames
+excluded): rejected V0 43, V1 39, V2 32, V3 57, V4 76; lifts after rejection 2
+in every variant (0% removed); re-acceptance jump max 10.16 mm for V0-V2 and
+2.23 mm for V3/V4; no variant supported. Presses: 96 (10.64/min); no marks
+file, so mark shares are not computable; intended clicks unknown; duration
+p5/p50/p95/max 67/400/4037/6663 ms; index flag ON at the press frame in 3/96
+(93 presses flags 0000, 3 flags 1000); pinch latched while count was 0 in
+84/96; hand speed at the press p5/p50/p95 = 0.027/0.148/1.403 ROI/s (max
+18.16); presses shorter than 300 ms: 39; re-presses within 1 s: 35; presses
+within 2 s of a count change: 95/96. Contact runs: 168; 19 shorter than 250 ms
+(230-237 ms). Effective fps 30.02; frame gap p50/p95/max 32.3/36.6/39.3 ms;
+0 gaps over 50 ms. Cursor: 10734 samples at 20 Hz, last sample 5.2 s before
+the log end; net dx -1216, dy -130 (1222.9 px), range x 1917, y 1197 px, step
+p95 16.6 px, max 2011.7 px, 119 steps over 100 px. Trial v2 pooled (accepted
+only, no `raw_lm`): detected 61.3%, rejected 7.1%, lost 38.7%, wrist
+p5/p50/p95 0.660/0.967/1.075, >= 0.95 in 57.3%, tip p50 0.557; this partial
+log: 86.3%, 0.3%, 13.7%, 0.614/0.696/0.941, 4.6%, tip p50 0.520. This partial
+free-use log suggests that the hand-height problem found in the cue-script
+logs does not appear in normal use; it is one partial log (exploratory, not
+blind, not session A). Possible differences (no cause claim): cue scripts versus
+free use, and posture, lighting and camera angle (not recorded in either log
+type). Full log `partial_1797962866_analysis/explore.log`.
+
 **Stray clicks in the V0 FLICKS replay (2026-12-23, offline; report only).**
 The 5 V0 click frames in scored NATURAL FLICKS are frames 1740-1741 (rep 2,
 LEFT, 2 frames, 0.033 s) and 1853-1855 (rep 3, LEFT, 3 frames, 0.067 s): two

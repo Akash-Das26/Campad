@@ -1194,3 +1194,55 @@ first session.
   accepted-only version, labelled as such. The 25% threshold, the lost % +
   rejected % condition, and the marks-per-minute condition are unchanged. Lost
   % and rejected % stay over all frames.
+
+## Free-use A/B design repair (pre-registered 2026-12-23 16:02 IST; final)
+
+Motivated by the exploratory log `live_1797962866_partial.npz` (seen), made
+before any registered free-use session exists. This amendment changes the gate
+and the secondary list of the free-use A/B comparison; everything else in the
+2026-12-23 00:07 IST section and the 2026-12-23 15:48 IST amendment stays.
+
+- Reason: the decision rule "helping if the primary metric falls below 25%"
+  cannot discriminate if the free-use baseline is already near 5%, as the
+  exploratory log suggests. That log (541 s, 16249 frames; exploratory, partial
+  log, not session A, not blind) has primary metric 644/14019 = 4.6% (wrist v
+  >= 0.95 over frames with a detected hand, raw_lm landmark 0) and accepted-only
+  4.2%; median raw wrist v 0.696. The Trial v2 cue-script logs had 57.3%
+  (accepted-only; they have no raw_lm).
+- (a) Session A is run first and analysed first.
+- (b) Gate: if A's primary metric is below 25%, the hypothesis "my daily-use
+  hand sits too low in the image" is recorded as NOT SUPPORTED for free use,
+  session B is skipped, and no screen-tilt change is needed for tracking
+  reasons. If A's primary metric is 25% or more, session B runs under the
+  original rule with the original conditions (same 10 minutes, safe mode, mark
+  key, seat and light; FREE-B after the screen is tilted forward until the
+  preview readout is GREEN in the natural pointing and clicking position).
+- (c) Added to the secondary list: presses within 3 s of a mark; the user's
+  self-reported intended click count N (and presses - N); and the wrist-v
+  distribution (p5/median/p95) for the raw_lm primary set and the accepted-only
+  set.
+- (d) Everything else is unchanged: the primary metric definition and the
+  accepted-only secondary, lost % and rejected % over all frames, contact lifts
+  caused by rejection, marks per minute, contact runs shorter than 250 ms, wrist
+  v and tip v medians, press metrics (a)-(e), ROI replay V0-V4 (validity first)
+  and gap classification, one session per condition, descriptive only, no cause
+  claim.
+- Not decided by this design: practice effects, a different task mix between
+  the sessions, and anything about one session per condition. If session B is
+  skipped, there is no evidence about the screen tilt. The comparison is
+  descriptive and does not prove cause.
+
+Commands for session A and its analysis:
+
+```bash
+# session A (run first; mark the unwanted events with the mark key)
+.venv/bin/python run_trial.py --script FREE --minutes 10 --note "FREE-A: current setup"
+
+# analysis of session A (<epoch> from the run_trial output; N = self-reported intended clicks)
+.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --marks ~/.local/share/campad/recordings/marks_<epoch>.txt \
+  --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log \
+  --cursor ~/.local/share/campad/recordings/cursor_<epoch>.csv \
+  --intended-clicks <N>
+.venv/bin/python replay_roi.py ~/.local/share/campad/recordings/live_<epoch>.npz
+```
