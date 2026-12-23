@@ -1521,6 +1521,71 @@ Everything else is unchanged. Not decided by this design: practice effects, a
 different task mix, one session per condition, and anything about the screen
 tilt if session B is skipped.
 
+**Free-use session A result (pre-registered FREE-A, analysed 2026-12-23,
+offline).** Log: `live_1798023753.npz`, note `FREE-A: current setup`,
+`started` 1798023753.705 (2026-12-23 16:42 IST), `partial=False`, 18009 frames,
+599.85 s (10.00 min), effective fps 30.02. The log has `raw_lm` and
+`MAX_CONTACTS` 4 in its constants; FREE safe mode caps the count at 2. One
+session only; all values are descriptive.
+
+- Gate (pre-registered 2026-12-23 16:02 IST): the primary metric (frames with
+  `n_hands > 0` and finite raw wrist v, raw wrist v >= 0.95) is 2156 / 12311 =
+  **17.51%**. That is below 25%, so the hypothesis "my daily-use hand sits too
+  low in the image" is **NOT SUPPORTED for free use**, and **session B is
+  skipped**. No screen-tilt change is made for tracking reasons.
+- Hand height: raw wrist v p5/p50/p95 = 0.612 / 0.923 / 0.981 (n=12311); raw
+  tip v (landmark 8) p5/p50/p95 = 0.415 / 0.685 / 0.961. Accepted-only (frames
+  with `hand_i >= 0`, `lm` landmark 0): 1241 / 9488 = 13.08%, wrist v
+  p5/p50/p95 = 0.559 / 0.911 / 0.973, tip v p50 0.650. Rejected frames: 790 /
+  2823 have raw wrist v >= 0.95 (raw wrist v p50 0.935). Of the frames with raw
+  wrist v >= 0.95, 1366 have an accepted hand and 790 a rejected hand.
+- Detection over all frames: detected (`n_hands > 0`) 12311 = 68.36%; rejected
+  (`n_hands > 0`, `hand_i == -1`) 2823 = 15.68%; lost (`n_hands == 0`) 5698 =
+  31.64%; accepted (`hand_i >= 0`) 9488 = 52.68%; `n_hands` counts 0: 5698,
+  1: 10832, 2: 1479. **Lost + rejected = 47.32%** of frames with no usable
+  hand. That is comparable to the Trial v2 pooled value (lost 38.7% + rejected
+  7.1% = 45.8%, about 46%) and well above the exploratory partial log of
+  Dec 22 (lost 13.7% + rejected 0.3% = 14.0%).
+- The gate tested one hypothesis only: whether the wrist sits at the image
+  edge. It does not explain why 47.3% of frames had no usable hand.
+- Gaps of 3+ lost frames: 23 (EXIT-BOTTOM 8, EXIT-RIGHT 2, OTHER 13,
+  VANISH-MID 0), 5685 frames; whole-log median centre speed 0.056 image
+  units/s. Caveat as pre-registered: last-seen is unreliable after a long gap.
+- Contact lifts caused by rejection (count > 0 to 0, rejected frame in [i-3,
+  i]): 9 at log t 4.658, 6.194, 7.158, 35.837, 252.392, 290.166, 388.067,
+  414.914 and 573.872 s; all count > 0 to 0 transitions: 91.
+- ROI replay V0-V4 (`replay_roi.py`): validity first: V0 mismatches 0, accepted
+  count replay 8023 vs logged 8023 = VALID. Rejected frames V0 2823, V1 2782,
+  V2 562, V3 94, V4 122; lifts after rejection removed 0% (V0), 11% (V1), 67%
+  (V2), 44% (V3), 33% (V4); re-acceptance jump max 42.48 mm (V0), 42.48 (V1),
+  39.07 (V2), 39.07 (V3), 54.09 (V4). No variant is supported (each removes <
+  50% of the lifts or has a jump > 5 mm). Nothing adopted.
+- Presses: 28 total = 2.80/min (28 / 10.00 min); all 28 released by log end;
+  duration p5/p50/p95 = 58.2 / 333.9 / 2240.8 ms (min 32.8, max 2431.7 ms);
+  index flag ON at the press frame 6/28; pinch latched while count was 0 19/28;
+  hand speed at the press p5/p50/p95 = 0.014 / 0.135 / 0.748 ROI units/s.
+  Engine replay validity: click mismatches 0, flag mismatches 0, count
+  mismatches 0 with count capped at 2 = VALID. Presses shorter than 300 ms:
+  12 (8.92, 10.99, 38.60, 39.04, 80.74, 81.51, 182.21, 246.83, 288.44,
+  408.15, 573.61 s; 49.23 s is 300 ms and is not counted). Re-presses within
+  1 s: 8. Contact runs: 91; runs shorter than 250 ms: 5 (39.04, 182.21,
+  288.43, 563.15, 573.61 s; 232 ms each).
+- Marks: no `marks_1798023753.txt` or other `marks_*.txt` existed at analysis
+  time (a `marks_fallback.txt` with two timestamps appeared later, at 22:15,
+  from a test with no session running). Marks per minute, presses within 3 s
+  of a mark, and the share of marks with a press before them are therefore not
+  computable for session A. Intended clicks N was not given, so presses - N is
+  not computable.
+- Frame gaps: p50/p95/max 32.4 / 36.7 / 47.7 ms; 0 gaps over 50 ms.
+
+**Correction to the exploratory wording (2026-12-23).** The earlier sentence
+that the cue-script hand-height problem "does not appear in normal use" is
+wrong. It was based on one partial session (`live_1797962866_partial.npz`),
+which is an outlier on hand height and unusable frames: session A (the
+pre-registered free-use session) gives 47.3% lost + rejected, about the same
+as Trial v2's 46%, and 17.51% wrist v >= 0.95 (vs 4.6% in that partial log).
+One partial session cannot show that a problem is absent.
+
 **Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
 exploratory, partial log, not session A, not blind).** The log started
 2026-12-22 23:37:46 IST (epoch 1797962866), 16249 frames, 541.2 s (9.02 min),
@@ -1566,11 +1631,12 @@ p95 16.6 px, max 2011.7 px, 119 steps over 100 px. Trial v2 pooled (accepted
 only, no `raw_lm`): detected 61.3%, rejected 7.1%, lost 38.7%, wrist
 p5/p50/p95 0.660/0.967/1.075, >= 0.95 in 57.3%, tip p50 0.557; this partial
 log: 86.3%, 0.3%, 13.7%, 0.614/0.696/0.941, 4.6%, tip p50 0.520. This partial
-free-use log suggests that the hand-height problem found in the cue-script
-logs does not appear in normal use; it is one partial log (exploratory, not
-blind, not session A). Possible differences (no cause claim): cue scripts versus
-free use, and posture, lighting and camera angle (not recorded in either log
-type). Full log `partial_1797962866_analysis/explore.log`.
+free-use log was at first read as suggesting that the hand-height problem found
+in the cue-script logs does not appear in normal use; that reading is corrected
+above: it is one partial session (exploratory, not blind, not session A) and an
+outlier compared with pre-registered session A. Possible differences (no cause
+claim): cue scripts versus free use, and posture, lighting and camera angle (not
+recorded in either log type). Full log `partial_1797962866_analysis/explore.log`.
 
 **Why the 22 Dec files ended abnormally (investigated 2026-12-23, offline).**
 The machine went down at about 23:46:48–52 IST and booted again at 23:52:56 IST.
