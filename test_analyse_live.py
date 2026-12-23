@@ -409,6 +409,37 @@ class TestAnalyseLive(unittest.TestCase):
             text = analyse_live.report_marks(self.data, self.res, [])
             self.assertIn("no marks in this file", text)
 
+    def test_marks_inside_outside_and_wrong_file_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_marks.npz")
+            end_t = self._build_marks_log(path)
+            data = analyse_live.load(path)
+            started = float(data["started"])
+            last_in = started + float(data["ts"][-1]) - 0.001
+            marks = [started + 0.10, last_in, started + end_t + 50.0]
+            s, e, inside, outside = analyse_live.marks_span(data, marks)
+            self.assertEqual((inside, outside), (2, 1))
+            self.assertAlmostEqual(s, started)
+            self.assertAlmostEqual(e, started + float(data["ts"][-1]))
+            text = analyse_live.report_marks(data, data, marks)
+            self.assertIn("inside the log's time span", text)
+            self.assertIn(": 2; outside: 1", text)
+            self.assertNotIn("WARNING: NONE", text)
+            wrong = [started - 100.0, started + end_t + 100.0]
+            text2 = analyse_live.report_marks(data, data, wrong)
+            self.assertIn(": 0; outside: 2", text2)
+            self.assertIn("WARNING: NONE of the 2 marks fall inside", text2)
+            mp = os.path.join(tmp, "marks_wrong.txt")
+            with open(mp, "w", encoding="utf-8") as fh:
+                fh.write("%.3f\n" % wrong[0])
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "analyse_live.py")
+            out = subprocess.run([sys.executable, script, path, "--marks", mp],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("WARNING", out.stdout)
+            self.assertIn("none of the 1 marks", out.stderr)
+
     def test_marks_cli_with_synthetic_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "live_marks.npz")

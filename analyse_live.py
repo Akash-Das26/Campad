@@ -695,6 +695,18 @@ def marks_timeline(data, marks, cursor=None, window=MARK_WINDOW_S,
                 ranking=ranking, cursor_used=bool(cursor))
 
 
+def marks_span(data, marks):
+    """Count marks inside the log's time span [started, started + last ts]."""
+    started = data.get("started")
+    if started is None:
+        return None, None, 0, len(marks)
+    started = float(started)
+    ts = data["ts"]
+    end = started + float(ts[-1]) if len(ts) else started
+    inside = sum(1 for m in marks if started <= m <= end)
+    return started, end, inside, len(marks) - inside
+
+
 def report_marks(data, res, marks, cursor=None, path=None):
     an = marks_timeline(data, marks, cursor=cursor)
     lines = []
@@ -707,6 +719,12 @@ def report_marks(data, res, marks, cursor=None, path=None):
         lines.append("    cannot align: this live log has no 'started' start time")
         return "\n".join(lines)
     n = len(marks)
+    started, end, inside, outside = marks_span(data, marks)
+    lines.append("    inside the log's time span (%.3f .. %.3f): %d; outside: %d"
+                 % (started, end, inside, outside))
+    if inside == 0:
+        lines.append("    WARNING: NONE of the %d marks fall inside this log's time span. "
+                     "This marks file belongs to another log (check the epoch)." % n)
     if n < 10:
         lines.append("    n = %d is small: no inference; list only, exploratory" % n)
     if not an["cursor_used"]:
@@ -1653,7 +1671,14 @@ def main(argv):
         if not os.path.exists(marks_path):
             print("marks file not found: %s" % marks_path, file=sys.stderr)
             return 2
-        print(report_marks(data, res, load_marks(marks_path),
+        marks_vals = load_marks(marks_path)
+        started, end, inside, outside = marks_span(data, marks_vals)
+        if marks_vals and started is not None and inside == 0:
+            print("WARNING: none of the %d marks in %s fall inside this log's "
+                  "time span (%.3f .. %.3f). Wrong marks file for this log? "
+                  "marks_<epoch>.txt belongs to live_<epoch>.npz."
+                  % (len(marks_vals), marks_path, started, end), file=sys.stderr)
+        print(report_marks(data, res, marks_vals,
                            cursor=cursor, path=marks_path))
     if cues_path is not None:
         if not os.path.exists(cues_path):

@@ -307,7 +307,7 @@ Offline tests (run with `-W error::ResourceWarning`):
     test_foreshorten test_no_overwrite test_candidates test_live_log \
     test_analyse_live test_smoke test_hypr_events test_trial_cues \
     test_trial_score test_run_trial test_cursor_log test_replay_roi \
-    test_calib_placement test_gain_probe test_compile_all
+    test_calib_placement test_gain_probe test_compile_all test_campad_mark
 ```
 
 ## Hyprland configuration
@@ -995,10 +995,19 @@ demand than to `enable` it permanently. campad handles SIGTERM, so `stop` releas
 the camera and lifts all contacts cleanly.
 
 **Marks and free-use sessions.** `scripts/campad-mark.sh` appends one
-wall-clock timestamp `<epoch.3f>` to
-`~/.local/share/campad/recordings/marks_<epoch>.txt` for the newest live
-session (fallback `marks_fallback.txt`) and shows `notify-send "mark"` when
-available. It reads or sends nothing else. `run_trial.py --script FREE
+wall-clock timestamp `<epoch.3f>` to the running session's marks file
+(`~/.local/share/campad/recordings/marks_<epoch>.txt`) and shows
+`notify-send "mark"` when available. It reads or sends nothing else. While
+campad runs, the session exists only as `live_<epoch>_partial.npz` (campad
+writes it every 10 s). The script uses the newest such partial file if its
+mtime is at most 30 s old and writes `marks_<epoch>.txt` with that epoch;
+with no running session it writes `marks_fallback.txt`. So
+`marks_<epoch>.txt` belongs to `live_<epoch>.npz` (same epoch number): the
+complete file appears only at a clean exit, and the partial file during the
+run has the same epoch. A mark pressed in the first ~10 s of a session,
+before the first partial write, goes to `marks_fallback.txt`. Check that the
+epoch in the marks file name equals the epoch of the running
+`live_*_partial.npz`. `run_trial.py --script FREE
 --minutes 10` starts `hypr_events.py`, `cursor_log.py` and `campad.py
 --max-contacts 2 --log --log-events --ready-file` with no cues, waits for the
 ready file, notifies `campad on, free use, N minutes` and
@@ -1017,7 +1026,9 @@ stored in that session's `live_<epoch>.npz`. Follow-up analysis (offline):
 `--marks` lists a compact 3 s timeline before each mark (touch-downs, count
 changes, lifts, presses/releases, rejected frames, hand-index switches,
 outlier cursor steps) and ranks event types that precede marks; it says how
-small n is. The ROI replay study (measurements, V0-V4 variants, validity and
+small n is. It also prints how many marks fall inside the log's time span and
+how many outside, and warns loudly (in the report and on stderr) when no mark
+falls inside: that usually means the wrong marks file (check the epoch). The ROI replay study (measurements, V0-V4 variants, validity and
 support rule) is pre-registered in `trial_criteria.md` (2026-12-18 18:03
 +0530; amended 2026-12-19 14:25 +0530 with post-hoc V3/V4 shifts) before any
 `raw_lm` session exists; `replay_roi.py` reuses the real
@@ -1095,7 +1106,7 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
 .venv/bin/python trial_cues.py --script A --fake-clock --out /tmp/cues.json   # offline test
-.venv/bin/python -m unittest test_placement test_calib_placement test_redetect test_label_tiles test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live test_smoke test_hypr_events test_trial_cues test_trial_score test_run_trial
+.venv/bin/python -m unittest test_placement test_calib_placement test_redetect test_label_tiles test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live test_smoke test_hypr_events test_trial_cues test_trial_score test_run_trial test_campad_mark
 ```
 
 Guided pose keys: `fist`, `index`, `two`, `three`, `four`, `pinch`, `tilt`, `lens`.
