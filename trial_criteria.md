@@ -1246,3 +1246,135 @@ Commands for session A and its analysis:
   --intended-clicks <N>
 .venv/bin/python replay_roi.py ~/.local/share/campad/recordings/live_<epoch>.npz
 ```
+
+## Session A follow-up analysis (pre-registered 2026-12-23 22:21 IST; offline; report only)
+
+Written before any of the numbers below are computed. Log: session A
+`live_1798023753.npz` (FREE-A, complete, 18009 frames, duration 599.85 s),
+except where the Dec 22 exploratory partial log `live_1797962866_partial.npz`
+is named. Offline only; no code, config or engine change; report numbers only
+(no tuning).
+
+### Step 2a: activity split without marks
+
+- Touch-down frame: frame i with `count[i] > 0` and (i == 0 or `count[i-1] == 0`).
+  A contact run is a maximal consecutive run of frames with `count > 0`.
+- Active period of a run: [ts[run_start] - 3.0 s, ts[run_end] + 3.0 s]. Merge
+  two active periods when the next start minus the previous end is strictly
+  less than 5.0 s. A frame is active when its ts lies in a merged active
+  period; every other frame is idle.
+- Report: frames and time (frames / effective fps, effective fps = (N-1)/dur)
+  in active and idle periods; lost % (`n_hands == 0` / frames in the set),
+  rejected % (`n_hands > 0` and `hand_i == -1` / frames in the set) and their
+  sum in each set; frames with `n_hands > 0` and finite raw wrist v (landmark 0
+  of `raw_lm`), count and % with raw wrist v >= 0.95 in active and in idle;
+  where the lost frames are (active vs idle count and share of all lost
+  frames).
+
+### Step 2b: the 2823 rejected frames
+
+- Rejected frame: `n_hands > 0` and `hand_i == -1`. Use `raw_lm` landmarks
+  0..20 of the best raw hand; centre = mean of the 21 landmarks (camera
+  x, y in 0..1). If any of the 21 landmarks is not finite, report the frame as
+  no-raw_lm.
+- Accepted box (campad ROI plus ROI_SLACK): x in [0.13, 0.87], y in
+  [0.13, 0.87] in camera coordinates (ROI units u = (x - 0.15)/0.70, v =
+  (y - 0.15)/0.70, so the box is [-0.02857, 1.02857] on both axes).
+- Violated edge: LEFT if centre x < 0.13, RIGHT if x > 0.87, TOP if centre
+  y < 0.13, BOTTOM if y > 0.87. A frame can violate two edges (corner):
+  report each edge count separately and the exact combination counts. Amount
+  beyond the slack edge in camera units (0.13 - x for LEFT, x - 0.87 for
+  RIGHT, 0.13 - y for TOP, y - 0.87 for BOTTOM): per edge count, median, p95
+  and max, and bins 0..0.02, >0.02..0.05, >0.05..0.10, >0.10..0.20, >0.20.
+  Also report the count of rejected frames whose centre is inside the accepted
+  box (not explained by a centre edge).
+- Hand state at the frame before (`i-1`), from the log: `count[i-1]`,
+  `flags[i-1]` (4-bit pattern) and class: fist = frame i-1 accepted
+  (`hand_i >= 0`) with count 0 and all four flags false; open = frame i-1
+  accepted with any flag true; pinch-latched = frame i-1 accepted with
+  count > 0 and all four flags false; no-accepted-hand-before = i == 0 or
+  `hand_i[i-1] < 0`. Report class counts and the count and flag patterns.
+- Fist/open classification from `raw_lm` for every detected-hand frame with
+  finite `raw_lm` (accepted and rejected): apply the engine's ON thresholds to
+  that frame only, using the same geometry as `campad.GestureEngine._analyse`
+  (x scaled by 640/480): finger j is extended when the 2D PIP bend angle
+  (MCP-PIP-DIP) < ANGLE_ON (20 deg) and wrist->tip / wrist->pip ratio
+  >= RATIO_FLOOR_ON (0.85). `fist` = no finger extended; `open` = at least
+  one finger extended.
+- Centre-minus-wrist offset = (mean landmark x - landmark 0 x, mean landmark y
+  - landmark 0 y), camera units. Report median and p5/p95 of the x and y
+  offset for fist vs open, for accepted and rejected frames separately, and
+  for rejected frames split by raw wrist v >= 0.95 vs < 0.95. Hypothesis to
+  test: for a fist the centre moves toward the wrist, so the y offset moves
+  toward 0 (less negative; the centre is lower, nearer the bottom edge).
+  Report the measured values; no tuning.
+
+### Step 2c: all 91 contact lifts
+
+- Lift frame: i with `count[i-1] > 0` and `count[i] == 0`.
+- Cause, in this fixed priority order:
+  1. a rejected frame at j with i-3 <= j <= i;
+  2. else `n_hands[i] == 0`;
+  3. else the hand is detected at frame i (`n_hands[i] > 0`) and all four
+     flags at frame i are false (0000);
+  4. else the GestureEngine replay (same replay as the session A analysis;
+     valid only if click and flag mismatches are 0 and count mismatches are 0
+     with the count capped at 2) shows pinched True at i-1 and False at i
+     (pinch release);
+  5. other.
+- Per class report: count; median time to the next touch-down (next frame
+  j > i with `count[j] > 0` and `count[j-1] == 0`, time ts[j] - ts[i], with
+  the number of lifts that have a next touch-down; no next touch-down by log
+  end is excluded from the median); lifts during a press = `click[i-1]` is
+  true; lifts during a 2-contact run = the contact run ending at i-1 has max
+  count 2 (also report count[i-1] == 2).
+
+### Step 2d: the 13 OTHER gaps
+
+- Take the gaps of >= 3 consecutive `n_hands == 0` frames and their class
+  exactly as in the session A analysis (whole-log gap classification of
+  trial_criteria.md 2026-12-22 17:31 IST, as implemented in analyse_A.py).
+- For each OTHER gap report: start and end frame, frame count, duration
+  (ts[first detected after] - ts[last detected before], s), last-seen centre
+  (camera x,y as (0.15 + 0.70 * hand_centres of the chosen hand), and ROI u,v),
+  wrist v (raw_lm landmark 0 y, and lm landmark 0 y if the last frame is
+  accepted), hand state at the last-seen frame (`n_hands`, `hand_i`, count,
+  flags) and speed (vx, vy, |v| in camera units/s from the last up-to-5
+  detected frames, as in classify). Numbers only.
+
+### Step 3: presses in session A (definitions)
+
+- Press frame: `click` false -> true. Groups, fixed now: "touch-down from
+  lifted" when `count[i-1] == 0` (the press starts at a new contact from zero
+  contacts; `count[i] == 1` for a click); "inside a run" when
+  `count[i-1] > 0`; "other" otherwise.
+- Compare with the Dec 22 partial log on the same denominators: two-hand share
+  of all frames (`n_hands == 2` / all frames), press groups (same rule) with
+  group share of presses, and chosen hand at the press frame (`hand_i` and
+  `hand_label` counts), plus per press group: duration, index flag ON,
+  `n_hands` and chosen-hand label.
+- Presses within +/-0.5 s of a cursor step over 100 px: a press is counted
+  when a step > 100 px in `cursor_<epoch>.csv` (between consecutive cursor
+  samples, Euclidean px) has its later sample's wall time within 0.5 s
+  inclusive of the press wall time (`started` + ts).
+
+### Step 4: cursor steps over 100 px (definitions)
+
+- Cursor step: change between consecutive samples of the cursor CSV; step
+  size in px (Euclidean); step time = wall time of the later sample; log time
+  = wall time - `started` of the matching live log.
+- Priority classification, fixed now:
+  1. contact-driven: a campad log frame within +/-0.10 s of the step time has
+     `count > 0`;
+  2. else coincident with a Hyprland event: any non-comment line in
+     `hypr_<epoch>.log` has |event wall time - step wall time| <= 0.5 s;
+  3. else unexplained.
+- For the two 2011 px steps around 40.9 s in the Dec 22 partial log, show the
+  cursor rows in 40.8-41.05 s, the campad frames in that span (ts, count,
+  click, `hand_i`, `n_hands`, contact positions) and the Hyprland events in
+  that span.
+- Read-only `hyprctl getoption` values for `cursor:warp_on_change_workspace`,
+  `cursor:persistent_warps`, `cursor:no_warps`, `input:follow_mouse`.
+- For session A's steps over 100 px: same classification (contact-driven /
+  Hyprland event within +/-0.5 s / unexplained) and presses within +/-0.5 s
+  (as in Step 3).
