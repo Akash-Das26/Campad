@@ -1572,7 +1572,7 @@ session only; all values are descriptive.
   288.43, 563.15, 573.61 s; 232 ms each).
 - Marks: no `marks_1798023753.txt` or other `marks_*.txt` existed at analysis
   time (a `marks_fallback.txt` with two timestamps appeared later, at 22:15,
-  from a test with no session running). Marks per minute, presses within 3 s
+  with no running session). Marks per minute, presses within 3 s
   of a mark, and the share of marks with a press before them are therefore not
   computable for session A. Intended clicks N was not given, so presses - N is
   not computable.
@@ -1585,6 +1585,189 @@ which is an outlier on hand height and unusable frames: session A (the
 pre-registered free-use session) gives 47.3% lost + rejected, about the same
 as Trial v2's 46%, and 17.51% wrist v >= 0.95 (vs 4.6% in that partial log).
 One partial session cannot show that a problem is absent.
+
+**Session A follow-up, Step 2: where the unusable frames come from
+(pre-registered 2026-12-23 22:21 IST; offline; report only).** Definitions are
+in `trial_criteria.md` and were written before any number was computed. Full
+log: `free_A_1798023753_analysis/step2.log`.
+
+- Activity split without marks (active = run start -3 s to run end +3 s,
+  merging periods under 5 s apart): 91 contact runs give 4 merged active
+  periods, 386.75 s (6.45 min). Active frames 11614 = 64.49% (386.87 s, 6.45
+  min), idle frames 6395 = 35.51% (213.02 s, 3.55 min). Active: lost 903 =
+  7.78%, rejected 1223 = 10.53%, sum 18.31%; raw wrist v set n=10711, >= 0.95
+  in 2025 = 18.91%. Idle: lost 4795 = 74.98%, rejected 1600 = 25.02%, sum
+  100.00%; raw wrist v set n=1600, >= 0.95 in 131 = 8.19%. Lost frames: 903
+  active (15.85%), 4795 idle (84.15%). So most lost frames are in idle periods
+  and whole-session loss (31.64%) overstates loss during use: active lost +
+  rejected is 18.31%.
+- The 2823 rejected frames (all have finite `raw_lm`): centre edges LEFT 0,
+  RIGHT 30 (1.06%), TOP 0, BOTTOM 2793 (98.94%), inside box 0; combinations
+  BOTTOM 2793, RIGHT 30. Amount beyond the slack edge: BOTTOM n=2793 p50
+  0.028, p95 0.053, max 0.115 (bins <=0.02 / 0.02-0.05 / 0.05-0.10 /
+  0.10-0.20 / >0.20: 88 / 2265 / 429 / 11 / 0); RIGHT n=30 p50 0.020, p95
+  0.099, max 0.104 (15 / 4 / 9 / 2 / 0). State at the frame before (logged):
+  no accepted hand before 2786, open 20, fist 12, pinch-latched 5; count
+  before {0: 2730, 1: 36, 2: 57}; flags 0000 in 2803 of 2823. Single-frame
+  `raw_lm` pose over detected frames: fist 4957, open 7354; accepted fist 2338
+  / open 7150; rejected fist 2619 / open 204. Centre-minus-wrist offset
+  (camera units), dy p50: accepted fist -0.113 (p5 -0.194, p95 -0.040),
+  accepted open -0.162 (p5 -0.245, p95 -0.087); rejected fist -0.038 (p5
+  -0.042, p95 -0.030), rejected open -0.164 (p5 -0.208, p95 0.001). dx p50:
+  accepted fist -0.032, open -0.036; rejected fist -0.068, open -0.037. The
+  hypothesis direction matches: the fist centre sits closer to the wrist, so
+  it is lower in the image and reaches the bottom edge sooner. The 2033
+  rejected frames with raw wrist v < 0.95 have wrist v p5/p50/p95 =
+  0.924/0.933/0.946 (min 0.596, max 0.950) and centre y p5/p50/p95 =
+  0.892/0.896/0.910; 2003 of 2033 are below the bottom edge (centre y > 0.87)
+  and 30 are at the right edge. Rejected wrist v bins (<0.80 / 0.80-0.85 /
+  0.85-0.90 / 0.90-0.95 / 0.95-1.00 / >=1.00): 5 / 1 / 26 / 2001 / 587 / 203.
+- All 91 contact lifts by fixed cause priority (engine replay VALID: click 0,
+  flag 0, count cap 2 0 mismatches): 1 rejected frame in [i-3, i] 9; 2 hand
+  lost (`n_hands == 0`) 6; 3 all flags off with hand detected 76; 4 pinch
+  release 0; 5 other 0. Class 1: 9 next touch-downs, time p50 0.900 s, p95
+  42.484 s, min 0.236, max 68.919; during a press 2/9; during a 2-contact run
+  5/9 (`count[i-1] == 2` 5); times 4.658, 6.194, 7.158, 35.837, 252.392,
+  290.166, 388.067, 414.914, 573.872 s. Class 2: 6 next touch-downs, p50
+  1.914 s, p95 84.302 s, min 0.600, max 108.828; during a press 0/6; 2-contact
+  run 5/6 (`count[i-1] == 2` 5); times 62.987, 377.639, 435.733, 546.292,
+  561.348, 575.703 s. Class 3: 75 of 76 have a next touch-down, p50 0.668 s,
+  p95 2.669 s, min 0.100, max 52.830; during a press 8/76; 2-contact run 65/76
+  (`count[i-1] == 2` 55); times 10.721, 14.421, 23.445, 30.609, 38.736,
+  39.305, 41.300, 46.033, 54.292, 56.691, 64.520, 68.283, 70.448, 74.148,
+  80.175, 81.612, 86.139, 100.825, 104.059, 159.320, 163.652, 165.052,
+  170.316, 177.975, 180.575, 182.107, 182.471, 184.038, 187.434, 189.835,
+  193.966, 197.030, 198.864, 203.659, 205.690, 246.560, 251.760, 286.803,
+  288.699, 289.335, 360.616, 364.248, 366.580, 368.548, 370.411, 372.476,
+  380.839, 383.670, 386.167, 392.195, 397.095, 399.890, 401.959, 405.454,
+  407.720, 408.551, 409.886, 411.182, 417.145, 418.678, 422.442, 424.573,
+  426.574, 428.205, 429.737, 431.469, 432.601, 548.588, 550.988, 560.018,
+  563.411, 565.579, 566.380, 572.539, 588.631, 599.854 s.
+- The 13 OTHER gaps of the 23 gaps >= 3 lost frames (numbers only; whole-log
+  median centre speed 0.056 camera units/s; camera x,y and ROI u,v are the
+  last-seen chosen-hand centre; lm wrist v is NaN when the last frame is
+  rejected; last-seen is unreliable after long gaps):
+
+| Gap frames | n | Duration s | t_last s | Centre camera (x,y) | ROI (u,v) | Wrist v raw / lm | Last state (n_hands, hand_i, count, flags) | Speed vx, vy, abs (camera/s) |
+| --- | ---: | ---: | ---: | --- | --- | --- | --- | --- |
+| 0-100 | 101 | no last-seen before start | - | - | - | - | - | - |
+| 168-171 | 4 | 0.167 | 5.558 | (0.676, 0.894) | (0.751, 1.063) | 0.997 / NaN | (1, -1, 0, 0000) | 0.008, -0.076, 0.076 |
+| 1080-1091 | 12 | 0.436 | 35.937 | (0.913, 0.741) | (1.090, 0.845) | 0.904 / NaN | (1, -1, 0, 0000) | 0.194, 0.139, 0.238 |
+| 1884-1906 | 23 | 0.799 | 62.720 | (0.519, 0.656) | (0.527, 0.723) | 0.812 / 0.812 | (1, 0, 2, 1100) | -0.199, 1.524, 1.537 |
+| 2043-2046 | 4 | 0.167 | 68.016 | (0.587, 0.214) | (0.624, 0.091) | 0.309 / 0.309 | (1, 0, 2, 1111) | 0.202, -1.010, 1.030 |
+| 2070-2077 | 8 | 0.300 | 68.916 | (0.576, 0.571) | (0.608, 0.601) | 0.615 / 0.615 | (1, 0, 0, 0000) | 0.246, 0.593, 0.642 |
+| 8990-10777 | 1788 | 59.595 | 299.426 | (0.627, 0.961) | (0.681, 1.158) | 0.987 / NaN | (1, -1, 0, 0000) | -0.005, -0.047, 0.047 |
+| 11185-11187 | 3 | 0.133 | 372.544 | (0.568, 0.419) | (0.598, 0.384) | 0.470 / 0.470 | (1, 0, 0, 0000) | 0.178, 0.787, 0.807 |
+| 11658-11730 | 73 | 2.463 | 388.299 | (0.682, 0.973) | (0.760, 1.176) | 0.965 / NaN | (1, -1, 0, 0000) | -0.061, -0.113, 0.128 |
+| 11905-11908 | 4 | 0.168 | 396.526 | (0.633, 0.334) | (0.690, 0.264) | 0.432 / 0.432 | (1, 0, 2, 0000) | -0.397, 0.356, 0.533 |
+| 11913-11918 | 6 | 0.233 | 396.795 | (0.573, 0.597) | (0.605, 0.638) | 0.618 / 0.618 | (1, 0, 2, 1111) | -0.275, 1.035, 1.071 |
+| 17009-17067 | 59 | 1.999 | 566.544 | (0.654, 0.884) | (0.719, 1.049) | 0.976 / NaN | (1, -1, 0, 0000) | -0.353, 1.116, 1.171 |
+| 17882-17937 | 56 | 1.895 | 595.627 | (0.660, 0.915) | (0.729, 1.093) | 0.990 / NaN | (1, -1, 0, 0000) | -0.006, -0.230, 0.230 |
+
+**Session A follow-up, Steps 3-4 (offline; report only).** Definitions fixed
+before computing in `trial_criteria.md` (22:21 IST). Full log:
+`free_A_1798023753_analysis/step34.log`.
+
+- Intended clicks N: the notes are still placeholders, so presses - N is not
+  computable (session A 28 presses; Dec 22 partial log 96).
+- Press groups (press frame `click` false->true; touch-down from lifted when
+  `count[i-1] == 0`, inside a run when `count[i-1] > 0`, other otherwise).
+  Session A: 19 from lifted (67.9%; duration ms n=19 p5/p50/p95 = 32.9/467.9/
+  2148.7, min 32.8, max 2299.4; index flag ON 3/19; n_hands {1: 18, 2: 1};
+  hand_i {0: 18, 1: 1}; labels Left 17, Right 2), 9 inside a run (32.1%;
+  duration n=9 p5/p50/p95 = 115.6/300.2/2284.0, min 105.1, max 2431.7; index
+  flag ON 3/9; n_hands {1: 9}; hand_i {0: 9}; labels Left 9), 0 other. Dec 22
+  partial log: 84 from lifted (87.5%; duration p5/p50/p95 = 99.8/433.5/
+  4058.2, min 36.0, max 6662.9; index flag ON 0/84; n_hands {1: 66, 2: 18};
+  hand_i {0: 69, 1: 15}; labels Left 73, Right 11), 12 inside a run (12.5%;
+  duration p5/p50/p95 = 36.7/231.5/1921.0; index flag ON 3/12; n_hands
+  {1: 10, 2: 2}; hand_i {0: 11, 1: 1}; labels Left 11, Right 1), 0 other. Same
+  denominators: two-hand share of all frames 1479/18009 = 8.21% (session A)
+  vs 2777/16249 = 17.09% (Dec 22 partial); chosen hand over accepted frames:
+  hand_i == 1 1341/9488 = 14.13% vs 1880/13976 = 13.45%; labels Left 7879 /
+  Right 1609 vs Left 11738 / Right 2238; at the press frame labels Left 26 /
+  Right 2 vs Left 84 / Right 12. The press rate differs (2.80/min vs
+  10.64/min); the two logs cannot show why.
+- Presses within +/-0.5 s of a cursor step over 100 px: session A 0/28 (29
+  steps over 100 px); Dec 22 partial 17/96 presses near one of its 119 steps.
+- Cursor steps over 100 px, fixed priority (contact-driven: a log frame
+  within +/-0.10 s has count > 0; else a Hyprland event within +/-0.5 s; else
+  unexplained). Dec 22 partial log: 119 steps over 100 px -> contact-driven 79,
+  Hyprland event 2, unexplained 38 (of the 79 contact-driven, the nearest
+  frame had count 0 in 3 cases and another frame within 0.10 s had count > 0).
+  Session A: 29 steps over 100 px -> contact-driven 4 (nearest count 1 in 2,
+  count 2 in 2), Hyprland event 2 (318.4 px and 160.7 px at 491.355 and
+  491.405 s, workspace/activewindow lines), unexplained 23 (all with the
+  nearest frame `n_hands == 0`, `hand_i == -1`, count 0). Session A cursor:
+  12049 samples, 12048 steps, step px p50/p95/p99/max = 0.00/3.16/26.21/387.74;
+  >100 px 29, >300 px 3, >500 px 0. The two 2011 px steps at 40.9 s in the
+  Dec 22 log are contact-driven: cursor rows (log t, x, y, step) 40.805 s
+  (254,243) 120.1 px; 40.855 s (1,205) 255.8 px; 40.905 s (1918,815) 2011.7
+  px; 40.955 s (1,290) 1987.6 px; 41.009 s (1,229) 61.0 px. Campad frames
+  1225-1232 (40.802-41.038 s) all have count 1, click 1, hand_i 0, n_hands 1,
+  contact positions near (440, 916) pad units; no Hyprland events in 40.8-41.05
+  s. `hyprctl -j getoption` (read-only): cursor:warp_on_change_workspace = 2
+  (set true), cursor:persistent_warps = 0 (set false), cursor:no_warps = 1
+  (set true), input:follow_mouse = 1 (set true).
+
+**Marks check and proposal (Step 5, 2026-12-23; no change applied).** The
+installed `~/.config/hypr/scripts/campad-mark.sh` is 1211 bytes, mode 755,
+mtime 2026-12-23 16:30:39 IST; the repo copy is 1211 bytes, mode 755, mtime
+16:27:27; `cmp` says identical; sha256
+f7dcb5188b6088973d6766aba32009bba63576da0f9b50b3182168014e06d1e0 for both. The
+bind is key X, modmask 65 (SUPER+SHIFT), dispatcher exec, arg
+/home/sage/.config/hypr/scripts/campad-mark.sh (`UserKeybinds.conf` line 56,
+file mtime 2026-12-19 14:26 IST, before session A). Marks files in
+`~/.local/share/campad`: only `marks_fallback.txt` (30 bytes, two lines
+1798044297.800 and 1798044303.332 = 2026-12-23 22:15:03 and 22:15:05 IST, mode
+664); there is no `marks_1798023753.txt` or other `marks_*.txt`. Files cannot
+tell if the mark key was pressed in session A; no mark was recorded for it.
+The two fallback lines show the script worked with no session running (files
+cannot tell key press from a manual run). Possible causes, checked read-only:
+different HOME/CAMPAD_DATA_DIR: `/proc/<Hyprland>/environ` has HOME=/home/sage
+and no CAMPAD_DATA_DIR; `systemctl --user show-environment` and the current
+shell have the same (CAMPAD_DATA_DIR unset). A temp test with HOME set to a
+temp folder and no CAMPAD_DATA_DIR wrote under that HOME; with a temp
+CAMPAD_DATA_DIR it wrote there. Locale: installed locales are C, C.utf8,
+POSIX and en_* only; no comma-decimal locale is installed, so the comma
+decimal printf failure could not be reproduced here. `env -i` tests with
+LC_ALL=de_DE.UTF-8 and LC_NUMERIC=de_DE.UTF-8 (not installed; fell back to C)
+wrote dot-decimal lines. Hyprland's environment has LANG=en_US.UTF-8, no
+LC_ALL/LC_NUMERIC, PATH with /usr/bin (notify-send at /usr/bin/notify-send),
+DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus,
+XDG_RUNTIME_DIR=/run/user/1000, SHELL=/usr/bin/zsh, USER=sage. A failure today
+would be silent: with CAMPAD_DATA_DIR=/dev/null/x the current script printed a
+stderr error but exited 0 and logged nothing. Proposal (not installed; diff
+shown to the user): log any failure to `recordings/marks_errors.log` with a
+UTC timestamp and show `notify-send "mark FAILED: ..."`, pin LC_ALL=C for the
+timestamp, and make the success notification name the file (`mark ->
+marks_<epoch>.txt` or `mark -> marks_fallback.txt`). Tested in temp folders:
+the running-session test wrote `marks_3000.txt` and notified `mark ->
+marks_3000.txt`; the no-session test wrote `marks_fallback.txt` and notified
+`mark -> marks_fallback.txt`; an output path that is a directory exited 1,
+wrote `2026-12-23T16:58:02Z mark FAILED: cannot write ...` to
+`marks_errors.log` and notified `mark FAILED: cannot write ...`; an unwritable
+data dir exited 1 and notified `mark FAILED: cannot create ...`; the 9 existing
+`test_campad_mark.py` tests pass against the proposed copy.
+
+**Sensitivity proposal (Step 6, 2026-12-23; no config edit).** Existing line in
+`~/.config/hypr/UserConfigs/UserSettings.conf` line 18:
+`device[campad-virtual-touchpad]:tap-to-click = false`. Proposed line, same
+file and syntax, directly after it:
+`device[campad-virtual-touchpad]:sensitivity = 0.3`. To remove: delete that
+line (or comment it with `#`), then `hyprctl reload`; start campad again so the
+virtual device is created after the reload. After the line is in the config,
+`gain_probe.py`'s default block runs `hyprctl reload` only, so the setting
+stays, and its pre-registered validity check at 5 and 20 mm/s will fail by
+design: measured 0.3 gains (Dec 22) are 17.13 px/mm at 5 mm/s and 18.73 px/mm
+at 20 mm/s (both axes equal), outside 8.0-13.0, so all four cells print INVALID
+and `PROBE INVALID`. Read that as evidence that the sensitivity setting applied,
+not as a probe fault. Jitter cost, scaling estimate only: Trial v2 HOLD STILL
+cursor steps (five logs, 8 cues, n=1275 steps) p95 1.00 px, max 33.14 px; scaled
+by 1.8 (sensitivity 0.3): p95 1.80 px, max 59.65 px; scaled by 2.15
+(sensitivity 0.4): p95 2.15 px, max 71.25 px. This is an estimate: libinput
+acceleration is not linear and the cursor samples are integer pixels at 20 Hz.
+Wait for the user's OK before changing config.
 
 **Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
 exploratory, partial log, not session A, not blind).** The log started
