@@ -8,7 +8,8 @@ It samples `hyprctl cursorpos` at about 20 Hz and writes wall-clock times and
 cursor pixels to ~/.local/share/campad/recordings/cursor_<epoch>.csv. It never
 sends a dispatch, setcursor or keyword request: the only command it runs is
 `hyprctl cursorpos`, which reads the pointer position. It does not open the
-camera or the touchpad. Stop it with Ctrl-C or SIGTERM.
+camera or the touchpad. Stop it with Ctrl-C, SIGTERM or SIGHUP. Each row is
+flushed to the file as soon as it is written.
 
 Offline test: pass --hyprctl PATH to a fake executable and --duration SECONDS.
 """
@@ -91,7 +92,10 @@ class CursorLogger:
             stop = True
 
         old = {}
-        for name in (signal.SIGINT, signal.SIGTERM):
+        names = [signal.SIGINT, signal.SIGTERM]
+        if hasattr(signal, "SIGHUP"):
+            names.append(signal.SIGHUP)
+        for name in names:
             try:
                 old[name] = signal.getsignal(name)
                 signal.signal(name, on_signal)
