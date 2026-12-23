@@ -4,7 +4,8 @@
 #
 # While campad runs, the session exists only as live_<epoch>_partial.npz
 # (written every 10 s). It counts as running if that file's mtime is at most
-# 30 s old. Without a running session the mark goes to marks_fallback.txt.
+# 30 s old and no complete live_<epoch>.npz exists yet. Without a running
+# session the mark goes to marks_fallback.txt.
 
 data="${CAMPAD_DATA_DIR:-$HOME/.local/share/campad}"
 rec="$data/recordings"
@@ -19,7 +20,10 @@ if [ -n "$latest" ]; then
     if [ "$age" -le 30 ]; then
         base=$(basename "$latest" _partial.npz)
         epoch=${base#live_}
-        out="$rec/marks_${epoch}.txt"
+        # A complete log with the same epoch means the session has ended.
+        if [ ! -e "$rec/live_${epoch}.npz" ]; then
+            out="$rec/marks_${epoch}.txt"
+        fi
     fi
 fi
 

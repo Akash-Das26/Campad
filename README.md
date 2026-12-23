@@ -1004,7 +1004,10 @@ mtime is at most 30 s old and writes `marks_<epoch>.txt` with that epoch;
 with no running session it writes `marks_fallback.txt`. So
 `marks_<epoch>.txt` belongs to `live_<epoch>.npz` (same epoch number): the
 complete file appears only at a clean exit, and the partial file during the
-run has the same epoch. A mark pressed in the first ~10 s of a session,
+run has the same epoch. A clean exit leaves both `live_<epoch>.npz` and the
+last `live_<epoch>_partial.npz` in the folder; if the complete
+`live_<epoch>.npz` exists the script treats the session as ended and uses
+`marks_fallback.txt`. A mark pressed in the first ~10 s of a session,
 before the first partial write, goes to `marks_fallback.txt`. Check that the
 epoch in the marks file name equals the epoch of the running
 `live_*_partial.npz`. `run_trial.py --script FREE

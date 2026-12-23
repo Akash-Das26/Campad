@@ -91,6 +91,13 @@ class TestCampadMark(unittest.TestCase):
         self._run()
         self.assertEqual(self._marks_files(), ["marks_fallback.txt"])
 
+    def test_ended_session_leaves_both_files_and_uses_fallback(self):
+        # A clean exit leaves the complete log and the last partial file.
+        self._touch("live_4000.npz", 5)
+        self._touch("live_4000_partial.npz", 5)
+        self._run()
+        self.assertEqual(self._marks_files(), ["marks_fallback.txt"])
+
     def test_partial_just_over_30s_uses_fallback(self):
         self._touch("live_3000_partial.npz", 33)
         self._run()
