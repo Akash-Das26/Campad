@@ -1674,3 +1674,43 @@ One session can show no more than "worth testing again"; nothing is adopted.
   (whole log, gap < 0.5 s) before/after, release latency (median, p95), and any
   default press > 500 ms cut or split, noted per log. No support verdicts there.
 - Nothing is adopted automatically.
+
+## Session D amendment: R5 and RP3 out-of-sample (pre-registered 2026-12-24 17:37 IST; before session D is run)
+
+Written after the session C R5/RP3 replay was computed and before session D
+exists. This adds R5 and RP3 to the session D pre-registration above. Session D
+is still the same repeat of session C (same launcher, cues, block windows, safe
+mode, N prompt). No value, metric or rule is changed between C and D.
+
+- Candidate values (same as in the R5/RP3 pre-registration): R5 is
+  `PINCH_ON = 0.20` with `PINCH_OFF = 0.35` unchanged; RP3 is
+  `PINCH_RELEASE_FRAMES = 3` with `PINCH_OTHERS_MIN` unchanged (1).
+- Evaluation: `replay_r5_rp3.py` on the session D log with the session D cue
+  JSON, cap 2; validity first (default replay must reproduce logged count
+  capped at 2, click and flags on every frame; 0 mismatches).
+- Metrics and support rules on session D are exactly the step 3 rules:
+  - R5: supported only if it removes at least 50% of the default T2+T4 presses
+    (removed / default T2+T4 >= 0.50) AND T1 presses >= 0.90 * N - 1 (35 when
+    N = 40; one press below that threshold is not allowed).
+  - RP3: supported only if (i) re-presses with gap < 0.5 s (whole log, gap =
+    press time - previous release time) fall by at least 70%, (ii) T1 presses
+    stay in N-2 .. N+3, (iii) the added release latency is reported in ms
+    (median, p95), and (iv) no T1 press over 500 ms (default replay) is cut or
+    split (same match window [default press time, default release time +
+    0.10 s]: exactly one new press, duration >= 500 ms, release not earlier
+    than default release - 0.10 s).
+- PINCH_MIN_HOLD_S values 0.12, 0.20 and 0.30 s stay as registered above, with
+  the same rule and no changes.
+- "Supported on two sessions" is stated only if the same candidate (same name,
+  same value, same metric, same support rule, nothing changed between C and D)
+  passes on session C and on session D. On session C, R5 met its pre-registered
+  rule (one session; not adopted) and RP3 did not. If a candidate passes on D
+  but not on C, report the D result as descriptive on one session, not
+  "supported on two sessions". One session can show no more than "worth testing
+  again"; nothing is adopted automatically.
+- Analysis commands for session D: same as the session D block above, plus:
+
+```bash
+.venv/bin/python replay_r5_rp3.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json
+```
