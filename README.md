@@ -1598,9 +1598,13 @@ log: `free_A_1798023753_analysis/step2.log`.
   7.78%, rejected 1223 = 10.53%, sum 18.31%; raw wrist v set n=10711, >= 0.95
   in 2025 = 18.91%. Idle: lost 4795 = 74.98%, rejected 1600 = 25.02%, sum
   100.00%; raw wrist v set n=1600, >= 0.95 in 131 = 8.19%. Lost frames: 903
-  active (15.85%), 4795 idle (84.15%). So most lost frames are in idle periods
-  and whole-session loss (31.64%) overstates loss during use: active lost +
-  rejected is 18.31%.
+  active (15.85%), 4795 idle (84.15%). Correction (2026-12-24): this
+  active/idle split is circular. "Idle" was defined as no contact run, and a
+  run needs a tracked hand, so idle frames cannot contain a usable hand by
+  construction (idle = 100% lost or rejected). The earlier claim that
+  whole-session loss "overstates loss during use" is removed. Active-period
+  loss of 18.3% is a lower bound only, because the active periods were defined
+  from tracking outcome.
 - The 2823 rejected frames (all have finite `raw_lm`): centre edges LEFT 0,
   RIGHT 30 (1.06%), TOP 0, BOTTOM 2793 (98.94%), inside box 0; combinations
   BOTTOM 2793, RIGHT 30. Amount beyond the slack edge: BOTTOM n=2793 p50
@@ -1610,7 +1614,14 @@ log: `free_A_1798023753_analysis/step2.log`.
   no accepted hand before 2786, open 20, fist 12, pinch-latched 5; count
   before {0: 2730, 1: 36, 2: 57}; flags 0000 in 2803 of 2823. Single-frame
   `raw_lm` pose over detected frames: fist 4957, open 7354; accepted fist 2338
-  / open 7150; rejected fist 2619 / open 204. Centre-minus-wrist offset
+  / open 7150; rejected fist 2619 / open 204. Correction (2026-12-24): this
+  single-frame fist/open split depends on a pose rule and is not proven. The
+  rule quoted from `trial_criteria.md`: finger j is extended when the 2D PIP
+  bend angle (MCP-PIP-DIP) is < ANGLE_ON (20 deg) and wrist->tip / wrist->pip
+  ratio >= RATIO_FLOOR_ON (0.85), with x scaled by 640/480; fist = no finger
+  extended, open = at least one finger extended. The conclusion "likely
+  harmless (a fist means lifted)" is marked likely harmless (a fist means
+  lifted), not proven. Centre-minus-wrist offset
   (camera units), dy p50: accepted fist -0.113 (p5 -0.194, p95 -0.040),
   accepted open -0.162 (p5 -0.245, p95 -0.087); rejected fist -0.038 (p5
   -0.042, p95 -0.030), rejected open -0.164 (p5 -0.208, p95 0.001). dx p50:
