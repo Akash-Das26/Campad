@@ -231,6 +231,10 @@ PINCH_ARMED_S = 0.0
 # emitted (BTN_LEFT down) only after the pinch has been true for at least
 # PINCH_MIN_HOLD_S seconds. A pinch released earlier produces no click.
 PINCH_MIN_HOLD_S = 0.0
+# CLICK_FOLLOWS_PINCH: candidate rule, default False. When True, a tracked hand
+# with pinch False gives click = False at once, even if contacts are held
+# (held last output). The hand-loss hold (lm is None) is unchanged.
+CLICK_FOLLOWS_PINCH = False
 # Foreshortening gate for the pinch. Measured as 2D palm length (wrist 0 -> index MCP
 # 9) / palm width (index MCP 5 -> pinky MCP 17): on the guided session it reads
 # 0.77-0.90 for fingers pointing at the lens and >= 1.42 for every real pinch frame.
@@ -810,6 +814,14 @@ class GestureEngine:
             if self.pinch_frames >= 2:
                 self._set_pinch(True, t)
 
+    def _held(self, info, tracked):
+        """Held last output; CLICK_FOLLOWS_PINCH needs a pinch for click."""
+        contacts, click = self.last_out
+        if CLICK_FOLLOWS_PINCH and tracked and not self.pinched and click:
+            click = False
+            self.last_out = (contacts, False)
+        return contacts, click, info
+
     # -- main entry ----------------------------------------------------------
     def update(self, lm, t):
         """lm: 21 (x, y) camera-normalised landmarks (already mirrored) or None.
@@ -859,7 +871,7 @@ class GestureEngine:
             # outside a pinch, only a prefix from the index is a valid pose
             if not (all(flags[:want]) and not any(flags[want:])):
                 self._remember(t, self.last_out[0])
-                return (*self.last_out, info)             # non-prefix: hold output
+                return self._held(info, True)             # non-prefix: hold output
         # debounce the finger count
         if want == self.cand:
             self.cand_frames += 1
@@ -872,18 +884,18 @@ class GestureEngine:
         if self.cand != self.active:
             if self.cand_frames < need:
                 if not TRACK_WHILE_UNDECIDED or not self.active:
-                    return (*self.last_out, info)         # undecided: hold last output
+                    return self._held(info, True)         # undecided: hold last output
             elif self.cand < self.active and t - self.last_add_t < MIN_CONTACT_S:
-                return (*self.last_out, info)             # too young to lift: hold it
+                return self._held(info, True)             # too young to lift: hold it
             elif (TOUCHDOWN_GATE and self.active == 0 and self.cand > 0
                   and self.palm_ratio < TOUCHDOWN_RATIO_MIN):
-                return (*self.last_out, info)             # edge-on: no touch-down
+                return self._held(info, True)             # edge-on: no touch-down
             elif (INDEX_REQUIRED_TOUCHDOWN and self.active == 0 and self.cand > 0
                   and not self.pinched and not self.cur_flags[0]):
-                return (*self.last_out, info)             # no index: no touch-down
+                return self._held(info, True)             # no index: no touch-down
             elif (TOUCHDOWN_SETTLE and self.active == 0 and self.cand > 0
                   and self.cand >= SETTLE_MIN_CONTACTS and not self._settled(t)):
-                return (*self.last_out, info)             # hand still moving: wait
+                return self._held(info, True)             # hand still moving: wait
             else:
                 self._apply_count(self.cand, t)
 

@@ -21,7 +21,8 @@ class Base(unittest.TestCase):
     KEYS = ("TOUCHDOWN_GATE", "PINCH_RELEASE_FRAMES", "PINCH_OTHERS_MIN",
             "SWIPE_LATCH", "INDEX_REQUIRED_TOUCHDOWN", "PREFIX_ONLY",
             "TOUCHDOWN_SETTLE", "TOUCHDOWN_SETTLE_SPEED", "TOUCHDOWN_SETTLE_S",
-            "SETTLE_MIN_CONTACTS", "PINCH_ARMED_S", "PINCH_MIN_HOLD_S")
+            "SETTLE_MIN_CONTACTS", "PINCH_ARMED_S", "PINCH_MIN_HOLD_S",
+            "CLICK_FOLLOWS_PINCH")
 
     def setUp(self):
         self._saved = {k: getattr(campad, k) for k in self.KEYS}
@@ -56,6 +57,7 @@ class TestDefaults(Base):
         self.assertEqual(campad.SETTLE_MIN_CONTACTS, 1)
         self.assertEqual(campad.PINCH_ARMED_S, 0.0)
         self.assertEqual(campad.PINCH_MIN_HOLD_S, 0.0)
+        self.assertFalse(campad.CLICK_FOLLOWS_PINCH)
 
 
 class TestTouchdownGate(Base):
@@ -445,6 +447,96 @@ class TestTouchdownSettle(Base):
             n = [len(eng.update(frame(LM, 0.08 * k), t)[0])
                  for k, t in enumerate(ts)]
             self.assertEqual(max(n), 0, f"flags {flags}")
+
+
+class TestClickFollowsPinch(Base):
+    def _click_engine(self, follows):
+        campad.CLICK_FOLLOWS_PINCH = follows
+        eng, st = self.engine([True, False, False, False], pinch=0.10)
+        t = 0.1
+        for k in range(3):
+            c, click, _info = eng.update(frame(LM), t)
+            t += 0.033
+        self.assertEqual(len(c), 1)
+        self.assertTrue(click)
+        self.assertTrue(eng.pinched)
+        return eng, st, t
+
+    def test_pinch_end_during_count_debounce_gives_click_false_same_frame(self):
+        eng, st, t = self._click_engine(True)
+        st["flags"] = [False] * 4
+        st["pinch"] = 0.40
+        c, click, _info = eng.update(frame(LM), t)
+        self.assertFalse(eng.pinched)
+        self.assertEqual(len(c), 1, "contacts are still held")
+        self.assertFalse(click, "candidate: click False the same frame")
+        self.assertEqual(eng.cand, 0)
+        self.assertLess(eng.cand_frames, campad.STABLE_FRAMES)
+        # default holds the click during the same debounce
+        eng2, st2, t2 = self._click_engine(False)
+        st2["flags"] = [False] * 4
+        st2["pinch"] = 0.40
+        c2, click2, _info = eng2.update(frame(LM), t2)
+        self.assertEqual(len(c2), 1)
+        self.assertTrue(click2)
+
+    def test_hand_lost_hold_is_unchanged(self):
+        eng, st, t = self._click_engine(True)
+        c, click, _info = eng.update(None, t)
+        self.assertEqual(len(c), 1)
+        self.assertTrue(click, "hand-loss hold still keeps the click")
+        # after a tracked pinch-off masked click to False, the hold stays False
+        st["flags"] = [False] * 4
+        st["pinch"] = 0.40
+        eng.update(frame(LM), t + 0.033)
+        c2, click2, _info = eng.update(None, t + 0.066)
+        self.assertEqual(len(c2), 1)
+        self.assertFalse(click2)
+
+    def test_pinch_end_during_min_contact_s_gives_click_false_contact_held(self):
+        eng, st, t = self._click_engine(True)
+        st["flags"] = [False] * 4
+        st["pinch"] = 0.40
+        seen = None
+        for k in range(6):
+            c, click, _info = eng.update(frame(LM), t + 0.033 * k)
+            if (not eng.pinched and eng.cand == 0
+                    and eng.cand_frames >= campad.STABLE_FRAMES):
+                seen = (len(c), click, t + 0.033 * k - eng.last_add_t)
+                break
+        self.assertIsNotNone(seen, "MIN_CONTACT_S branch not reached")
+        n, click, age = seen
+        self.assertEqual(n, 1, "contact is held during MIN_CONTACT_S")
+        self.assertFalse(click)
+        self.assertLess(age, campad.MIN_CONTACT_S)
+        # default holds the click in the same branch
+        eng2, st2, t2 = self._click_engine(False)
+        st2["flags"] = [False] * 4
+        st2["pinch"] = 0.40
+        clicks = []
+        for k in range(6):
+            c2, click2, _info = eng2.update(frame(LM), t2 + 0.033 * k)
+            clicks.append((len(c2), click2))
+        self.assertIn((1, True), clicks)
+
+    def test_long_drag_is_not_split(self):
+        eng, st, t = self._click_engine(True)
+        st["flags"] = [False] * 4
+        st["pinch"] = 0.15
+        clicks = []
+        for k in range(20):
+            c, click, _info = eng.update(frame(LM, 0.002 * (k + 1)), t + 0.033 * k)
+            self.assertEqual(len(c), 1)
+            clicks.append(click)
+        c, click, _info = eng.update(None, t + 0.033 * 20)      # brief hand loss
+        self.assertEqual(len(c), 1)
+        clicks.append(click)
+        for k in range(5):
+            c, click, _info = eng.update(frame(LM, 0.05 + 0.002 * k),
+                                          t + 0.033 * (21 + k))
+            self.assertEqual(len(c), 1)
+            clicks.append(click)
+        self.assertTrue(all(clicks), "long drag must not be split")
 
 
 if __name__ == "__main__":
