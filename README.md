@@ -22,43 +22,63 @@ replacement for a touchpad. Use it in safe mode.
 - Sensitivity 0.3 is applied in `~/.config/hypr/UserConfigs/UserSettings.conf`
   lines 19-20; measured gain is about 1.6-1.8x the default (17-19 px/mm vs
   9-10).
-- Two logs with the current logger exist: session A (free use) and session C
-  (task-structured). Their replay checks are valid.
+- Three logs with the current logger exist: session A (free use), session C
+  and session D (task-structured). Their replay checks are valid.
 
 **What does not work (evidence so far).**
 - "Hand sits too low" is not supported for free use (session A gate 17.51% <
   25%).
 - Clicks are noisy. In session C T1 had 47 presses for N = 40 typed clicks;
-  T2 had 6 presses in 120 s when no click was asked; T3 had 15 presses. The
-  armed rule `PINCH_ARMED_S` is not supported (it removed 1 of 6 T2+T4
-  presses and would cost 20 T1 presses) and stays 0. The index flag is not a
-  usable discriminator for intended clicks (only 5 of 47 T1 presses had it
-  ON).
-- `PINCH_MIN_HOLD_S` is not supported on session C. Values 0.12, 0.20 and
-  0.30 s kept only 30, 20 and 15 of the 47 T1 presses (threshold 35) and
-  removed 1, 2 and 3 of 6 T2+T4 presses (17%, 33%, 50%). It stays 0 (off).
+  T2 had 6 presses in 120 s when no click was asked; T3 had 15 presses. In
+  session D T1 had 20 presses for N = 20; T2 had 8 presses in 120 s; T4 had
+  no contact; T5 had 5 presses and 0 pairs (N5 = 20 typed, not truth). The
+  armed rule `PINCH_ARMED_S` is not supported on C or D (C: removed 1 of 6
+  T2+T4 presses and would cost 20 T1 presses; D: removed 3 of 8 T2+T4
+  presses and cost 18 T1 presses) and stays 0. The index flag is not a
+  usable discriminator for intended clicks (C: 5 of 47 T1 presses had it ON;
+  D: 1 of 20).
+- `PINCH_MIN_HOLD_S` is not supported on session C or D. On C, values 0.12,
+  0.20 and 0.30 s kept only 30, 20 and 15 of the 47 T1 presses (threshold 35)
+  and removed 1, 2 and 3 of 6 T2+T4 presses (17%, 33%, 50%). On D they kept
+  17, 6 and 3 of the 20 T1 presses (threshold 17), removed 3, 4 and 5 of 8
+  T2+T4 presses (37.5%, 50%, 62.5%), and all failed the T5 rule (5, 5 and 3
+  presses against threshold 35). It stays 0 (off).
 - Tracking is lossy: session C detection 61.3% (T1), 84.2% (T2), 53.5% (T3),
-  1.6% (T4, expected hands off).
+  1.6% (T4, expected hands off); session D detection 19.5% (T1), 88.5% (T2),
+  78.5% (T3), 5.0% (T4), 22.7% (T5).
 - Most big cursor steps are not campad: in session C 43 of 46 in-block steps
-  over 100 px coincided with the real touchpad (event9).
+  over 100 px coincided with the real touchpad (event9). In session D, of 67
+  steps over 100 px, 54 had real-touchpad (event9) events within ±0.2 s, 9
+  had event20 (campad) events, and 4 had no pointer event.
 - R5 (`PINCH_ON = 0.20`) met its pre-registered rule on session C only, and
   only at the bar: T1 47 -> 38 (threshold 35), T2+T4 6 -> 3 (50.0%; one press
   different would fail). T1 47 -> 38 against N = 40 removes 9 presses, so some
-  intended presses are probably lost. Status: "worth testing again" only.
-  `PINCH_ON` stays 0.24 unless R5 passes on C and D under the registered rule
-  and the user says OK. RP3 (`PINCH_RELEASE_FRAMES = 3`) is NOT SUPPORTED:
-  re-presses 30 -> 28 (6.7%, need 70%), T1 46 outside 38-43, one long T1
-  press cut. RP3 is dropped from further testing. Nothing is adopted.
+  intended presses are probably lost. On session D, R5 met the base rule (T1
+  20 -> 20, threshold 17; T2+T4 8 -> 4, removed 4 = 50.0%) but failed the T5
+  rule added before the run (5 T5 presses against threshold 35, because N5 =
+  20 typed). So R5 is NOT SUPPORTED on session D and not "supported on two
+  sessions". `PINCH_ON` stays 0.24. RP3 (`PINCH_RELEASE_FRAMES = 3`) is NOT
+  SUPPORTED on C (re-presses 30 -> 28, 6.7%, need 70%; T1 46 outside 38-43;
+  one long T1 press cut) and is dropped from further testing; it was not
+  evaluated on D. Nothing is adopted.
 - CLICK_FOLLOWS_PINCH (default False) is not supported on session C: 100% of
   tracked-hand presses had click outlive pinch by <= 1 frame and no press was
   removed; T2/T4 were unchanged; but it split the 2,899 ms press at 64.354 s
-  (100 ms pinch gap) and T1 went 47 -> 48 (outside N-2..N+3 = 38..43). It is
-  also not supported on the Dec 22 partial and session A (descriptive only:
-  9 and 1 splits). Its T5 rule is registered for session D.
+  (100 ms pinch gap) and T1 went 47 -> 48 (outside N-2..N+3 = 38..43). On
+  session D it had 53/53 tracked-hand presses outlive pinch 0 frames, no
+  press removed, T2/T4 unchanged, no T5 press lost, pair count not lower; but
+  criterion (iv) failed: 1 of 15 presses > 500 ms was split (631.4 ms at
+  339.865 s, T3). Criterion (iv) counts any split of a > 500 ms press; it
+  cannot tell an intended split (two presses the default merged, as T5 was
+  meant to test) from an unintended split (a drag broken by a pinch flicker).
+  Two splits occurred, both in T3 and both pinch flickers; 0 in T5. So it is
+  not supported on C or D. It is also not supported on the Dec 22 partial
+  and session A (descriptive only: 9 and 1 splits).
 - Candidate pinch fixes stay off except `INDEX_REQUIRED_TOUCHDOWN`.
 
 **What is unmeasured.**
-- True intent per press; N is a typed count and the sessions are single runs.
+- True intent per press; N and N5 are typed counts and the sessions are
+  single runs. T5 had no pairs, and session D T3 marks are missing.
 - Other lighting, camera positions, a second hand or a second person.
 - Long free use, drag accuracy, and swipe reliability in daily use.
 - Whether the sensitivity 0.3 jitter cost is acceptable: T2 rest cursor p95
@@ -2227,8 +2247,8 @@ come back later.
   held; long drag not split) pass, with 8 replay tests. Adopted by nobody.
 
 **Session D (repeat of session C; pre-registered 2026-12-24 17:24 IST; amended
-17:37 IST with R5/RP3 and 22:20 IST final with T5, RP3 dropped; built, not
-run).** TASKS script version 4 keeps T1-T4 in the registered order and
+17:37 IST with R5/RP3 and 22:20 IST final with T5, RP3 dropped; built and run;
+results above).** TASKS script version 4 keeps T1-T4 in the registered order and
 appends T5 DOUBLE-CLICK: a 10 s GET READY phase ("Double-click 10 times: two
 quick clicks each, about 3 s between doubles. Count your doubles.") then a
 60 s DOUBLE-CLICK phase, then the typed prompt "How many double-clicks did
@@ -2275,6 +2295,152 @@ sudo libinput debug-events > ~/libinput_sessionD.txt 2>&1
 .venv/bin/python replay_t5.py ~/.local/share/campad/recordings/live_<epoch>.npz \
   --cues ~/.local/share/campad/recordings/cues_<epoch>.json
 ```
+
+**Session D run (2026-12-24 22:37–22:46 IST; two sessions, one person; one
+session, descriptive only; pre-registered analysis; offline report).** Files
+(epoch 1798132042): `live_1798132042.npz` 4,207,492 B complete
+(`partial=False`, 16318 frames, 543.53 s, 30.0 fps);
+`live_1798132042_partial.npz` 4,207,019 B is the leftover partial;
+`cues_1798132042.json` 3360 B complete (script_version 4, 5 cues; T1 answer
+`n=20` answered, T5 answer `n=20` answered); `hypr_1798132041.log` 14,268 B
+complete (324 lines, `# stopped 1798132587.147`); `cursor_1798132041.csv`
+268,963 B, 10,902 samples; **no `marks_1798132042.txt`** (T3 marks cannot be
+evaluated; `marks_fallback.txt` has no line in the session window); no
+`marks_errors.log`. The user notes stayed placeholders ("don't remember").
+Cue times 1798132042.71–1798132586.35; log span 1798132042.63–1798132586.16;
+cursor 1798132041.96–1798132587.01; hypr 1798132042.72–1798132587.15. All
+block windows are inside the log: T1 0.08–122.12 s, T2 124.94–244.97 s, T3
+244.97–425.01 s, T4 425.01–470.03 s, T5 480.06–542.07 s (the 10 s GET READY
+phase 470.0–480.0 s is excluded). The last T5 answer was saved 0.19 s after
+the last log frame. Clock accuracy: one frame gap (p50 32.3 ms, p95 36.7 ms,
+max 39.2 ms, none > 100 ms) plus logger-init to first-frame delay (not
+stored). Libinput logger `~/libinput_sessionD.txt` exists and covers the
+session; it is still running and growing after the session (1,439,666 B at
+22:56 IST, tail +1124.9 s; ask before deleting). Alignment: campad press wall
+= 1798132033.592 + libinput relative time; 55/55 presses matched within
+0.15 s, residual abs p50 1.8 ms, p95 4.0 ms, max 8.8 ms. Replay validity:
+0 count mismatches (cap 2), 0 click, 0 flag — VALID.
+
+- T1 CLICK (122.0 s, 3664 frames; 20 runs, 20 touch-downs, 20 lifts): 20
+  presses vs N = 20 (+0). Durations min 231.9 / p50 268.6 / max 765.0 ms;
+  index flag ON 1/20; pinch latched at a count-0 touch-down 18/20; all 20 at
+  n_hands 1, hand_i 0, count 1 (flags 1000 once, 0000 19 times). Detection
+  19.5%, rejected 0.0%, lost 80.5%. wrist v p5/p50/p95 = 0.712/0.730/0.740
+  (n=715 accepted frames).
+- T2 NO-CLICK (120.0 s, 3604 frames; 25 runs): 8 presses (4.00/min);
+  durations min 167.2 / p50 269.0 / max 1400.6 ms; index ON 1/8; latch at
+  count-0 touch-down 7/8; all n_hands 1, hand_i 0, count 1 (flags 1000 once,
+  0000 7 times). Contact lifts 24 (12.00/min). Detection 88.5%, rejected
+  2.1%, lost 9.5%. wrist v 0.711/0.775/0.980 (n=3189).
+- T3 NATURAL (180.0 s, 5404 frames; 35 runs): 17 presses (5.67/min);
+  durations min 35.9 / p50 499.4 / max 2832.0 ms; index ON 1/17; latch 10/17;
+  all n_hands 1, hand_i 0, count 1. T3 marks: marks file missing, cannot be
+  evaluated. Detection 78.5%, rejected 3.3%, lost 18.3%. wrist v
+  0.710/0.771/0.880 (n=4240).
+- T4 REST (45.0 s, 1352 frames): 0 runs, 0 touch-downs, 0 presses. Detection
+  5.0%, rejected 0.1%, lost 94.9%. wrist v 0.765/0.772/0.814 (n=68).
+- T5 DOUBLE-CLICK (60 s task phase + 2 s reaction = 62.0 s, 1862 frames; 5
+  runs): 5 presses (4.84/min); N5 = 20 typed (not truth); intended 2 x N5 =
+  40; extra 0, missing 35; pairs (press gap < 0.6 s) = 0 vs N5 = 20;
+  durations min 299.4 / p50 863.7 / max 8265.3 ms; index ON 0/5; latch at
+  count-0 touch-down 5/5; all n_hands 1, hand_i 0, count 1 (flags 0000).
+  Per-press min pinch trigger ratio: 0.1577, 0.1411, 0.1354, 0.1314, 0.1373
+  (min 0.1314 / p50 0.1373 / max 0.1577). Five more presses at t = 475.839,
+  476.773, 477.940, 478.704, 479.505 s fall in the GET READY phase and are
+  outside the T5 window by rule. Detection 22.7%, rejected 0.2%, lost 77.1%.
+  wrist v 0.746/0.779/0.785 (n=423).
+
+Candidate verdicts on session D, as written (all replays VALID):
+
+- PINCH_ARMED_S = 1.0: T1 20 -> 2 (lost 18, allowed 2.0, fails); T2 8 -> 5;
+  T3 17 -> 8; T4 0 -> 0; T5 5 -> 0. T2+T4 pooled 8 -> 5, removed 3 (37.5%;
+  needs >= 80%, fails). Verdict: NOT SUPPORTED.
+- PINCH_MIN_HOLD_S = 0.12 s: T1 20 -> 17 (threshold 17.0, passes), T2 5,
+  T4 0; T2+T4 8 -> 5, removed 3 (37.5%, fails); T5 5 -> 5 (threshold 35,
+  fails); added latency p50 68.1 / p95 132.0 / max 267.9 ms. Verdict: NOT
+  SUPPORTED.
+- 0.20 s: T1 20 -> 6 (fails), T2 4, T4 0; T2+T4 8 -> 4, removed 4 (50.0%,
+  passes); T5 5 -> 5 (fails); latency p50 163.7 / p95 231.7 / max 368.7 ms.
+  Verdict: NOT SUPPORTED.
+- 0.30 s: T1 20 -> 3 (fails), T2 3, T4 0; T2+T4 8 -> 3, removed 5 (62.5%,
+  passes); T5 5 -> 3 (fails); latency p50 267.6 / p95 331.5 / max 331.7 ms.
+  Verdict: NOT SUPPORTED.
+- R5 (`PINCH_ON = 0.20`, `PINCH_OFF = 0.35`): base rule passes: T1 20 -> 20
+  (threshold 17.0, passes); T2 8 -> 4; T4 0 -> 0; T2+T4 8 -> 4, removed 4
+  (50.0%, passes). T5 rule fails: 5 T5 presses against >= 0.90*(2*N5) - 1 =
+  35.0 (N5 = 20 typed). Under the final pre-registration (T5 rule added before
+  the run), R5 is NOT SUPPORTED on session D. It passed the session C rule
+  only (C had no T5), so it is not "supported on two sessions"; `PINCH_ON`
+  stays 0.24.
+- CLICK_FOLLOWS_PINCH: default 55 -> candidate 58 presses (removed 0, added
+  3 via splits). (i) tracked-hand presses 53/53 (100.0%) outlive pinch by <= 1
+  frame (all 0 frames); 2 presses with a hand-loss frame also 0 frames.
+  (ii) no press removed (missing press starts 0). (iii) 2 splits, T1 20 -> 20
+  (in N-2..N+3 = 18..23). (iv) presses > 500 ms: 15 checked, 1 split (t =
+  339.865 s) -> fails. (v) T2 8 -> 8, T4 0 -> 0 unchanged. T5 rule: no T5
+  press lost (5 -> 5) and pair count not lower (0 -> 0) -> passes. Registered
+  verdict: NOT SUPPORTED (criterion (iv) fails). Not supported on C or D.
+- RP3 is dropped and was not evaluated. No candidate is "supported on two
+  sessions".
+
+Breakdown for CLICK_FOLLOWS_PINCH (report only; no rule changed): 0 splits
+inside T5 (no double-click pair was merged; T5 has 5 presses, 0 pairs, and
+the candidate also has 5 presses and 0 pairs). Splits of long presses
+elsewhere: 2, both in T3 NATURAL: t = 336.433 s (default 300.3 ms, 2 runs,
+gap 100 ms at 336.469 s) and t = 339.865 s (default 631.4 ms, 3 runs, gaps
+100 ms at 339.898 s and 68 ms at 340.266 s). Both gaps are pinch flickers:
+pinch ratio rises above PINCH_OFF 0.35 (0.533/0.502 and 0.512/0.478 etc.) for
+1–2 frames while count stays 1. Criterion (iv) checks only presses > 500 ms
+and cannot tell an intended split (two presses the default merged) from an
+unintended split (a drag broken by a pinch flicker).
+
+Does session C's pattern repeat on D? No. Conditions: T1 presses - N > 0: D
+0 (no), C +7 (yes); T2 presses > 0: D 8 (4.00/min, yes), C 6 (3.00/min, yes);
+at least one T4 contact or press: D 0 contacts and 0 presses (no), C one
+0.43 s contact run (count 2, 1 touch-down, 0 presses) at 440.70 s (yes). So
+D meets 1 of 3 conditions and C met 3 of 3. Per-block comparison (D vs C):
+
+- T1: D presses 20 vs N 20 (+0); detection/rejected/lost 19.5/0.0/80.5;
+  wrist v p5/p50/p95 0.712/0.730/0.740. C: 47 vs 40 (+7); 61.3/4.3/34.4;
+  0.750/0.786/0.834.
+- T2: D 4.00 presses/min (8), lifts 12.00/min (24), 88.5/2.1/9.5, wrist
+  0.711/0.775/0.980. C: 3.00/min (6), lifts 13.99/min (28), 84.2/2.4/13.4,
+  wrist 0.472/0.761/0.863.
+- T3: D 5.67 presses/min (17), 78.5/3.3/18.3, wrist 0.710/0.771/0.880. C:
+  5.00/min (15), 53.5/0.5/46.0, wrist 0.556/0.778/0.866.
+- T4: D 0 presses, 0 contacts, 5.0/0.1/94.9, wrist 0.765/0.772/0.814. C: 0
+  presses, 1 contact, 1.6/0.0/98.4, wrist 0.758/0.776/0.810.
+- T5: D 5 presses (4.84/min), 0 pairs vs N5 20, detection/rejected/lost
+  22.7/0.2/77.1, wrist 0.746/0.779/0.785. C: no T5.
+
+Practice and fatigue: T5 is last; it had only 5 campad presses (4.84/min) and
+77.1% lost, while the physical touchpad event9 buttons appear at 497–542 s;
+T1 (first) also had 80.5% lost, so practice/fatigue cannot be separated from
+tracking loss and touchpad use.
+
+Cursor jumps and libinput (report only). Cursor steps p50 0.00 / p95 18.60 /
+p99 70.04 / max 450.18 px. Steps over 100 px: 67 whole log. Within ±0.2 s of
+each step, pointer events came from event9 ELAN07D5 Touchpad only for 54
+steps, event20 CamPad Virtual Touchpad only for 9 steps, and no pointer event
+for 4 steps; no step had both devices within ±0.2 s. Per block: T1 15 (all
+event9), T2 6 (4 event9, 2 event20), T3 27 (19 event9, 6 event20, 2 none),
+T4 3 (2 event9, 1 none), T5 14 (12 event9, 1 event20, 1 none), outside 2
+(event9). event20-only steps: t = 231.631, 231.682, 259.481, 259.731,
+259.781, 259.832, 259.931, 341.981, 494.382 s. No-event steps: t = 254.581,
+346.831, 453.281, 512.681 s. Devices in the session window: event20 CamPad
+Virtual Touchpad (110 POINTER_BUTTON = 55 press + 55 release, 1893 motion,
+1132 scroll-finger, pinch 2/218/2, hold 102/113; log time 1.57–494.39 s);
+event9 ELAN07D5 Touchpad (2586 motion, 611 scroll-finger, 35 POINTER_BUTTON
+= 17 pressed + 18 released, 1359 swipe-update, 54/62 swipe begin/end,
+83/85 hold, pinch 3/44/3); event4 keyboard 10 keys; event8 ELAN07D5 Mouse 0.
+event9 (the physical touchpad) had pointer events in every block, including
+button events in T1 (5 pressed), T2 (2), T3 (2) and T5 (8); the user notes
+are placeholders. The cursor file alone has only wall time, x and y: it
+cannot separate which device moved the pointer (campad virtual touchpad,
+physical ELAN touchpad, or another device), nor a deliberate pointer move
+from a physical-touchpad gesture or campad contact drift. Libinput names a
+device only inside the ±0.2 s window; overlapping devices or a step with no
+event nearby cannot be attributed to one device.
 
 **Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
 exploratory, partial log, not session A, not blind).** The log started
