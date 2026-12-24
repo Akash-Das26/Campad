@@ -16,8 +16,8 @@ replacement for a touchpad. Use it in safe mode.
 - The mark key writes unwanted-event timestamps
   (`scripts/campad-mark.sh`).
 - Offline tools: `analyse_live.py` scores FREE/TASKS logs and marks;
-  `replay_armed.py` and `replay_min_hold.py` replay the engine on a saved
-  log; `gain_probe.py` measures pointer gain.
+  `replay_armed.py`, `replay_min_hold.py` and `replay_r5_rp3.py` replay the
+  engine on a saved log; `gain_probe.py` measures pointer gain.
 - Sensitivity 0.3 is applied in `~/.config/hypr/UserConfigs/UserSettings.conf`
   lines 19-20; measured gain is about 1.6-1.8x the default (17-19 px/mm vs
   9-10).
@@ -40,6 +40,11 @@ replacement for a touchpad. Use it in safe mode.
   1.6% (T4, expected hands off).
 - Most big cursor steps are not campad: in session C 43 of 46 in-block steps
   over 100 px coincided with the real touchpad (event9).
+- R5 (`PINCH_ON = 0.20`) met its pre-registered rule on session C only: T1
+  47 -> 38 (threshold 35), T2+T4 6 -> 3 (50.0%). RP3
+  (`PINCH_RELEASE_FRAMES = 3`) did not: re-presses 30 -> 28 (6.7%, need 70%),
+  T1 46 outside 38-43, one long T1 press cut. Both wait for session D;
+  nothing is adopted.
 - Candidate pinch fixes stay off except `INDEX_REQUIRED_TOUCHDOWN`.
 
 **What is unmeasured.**
@@ -382,7 +387,7 @@ Offline tests (run with `-W error::ResourceWarning`):
     test_analyse_live test_smoke test_hypr_events test_trial_cues \
     test_trial_score test_run_trial test_cursor_log test_replay_roi \
     test_calib_placement test_gain_probe test_compile_all test_campad_mark \
-    test_replay_armed test_replay_min_hold
+    test_replay_armed test_replay_min_hold test_replay_r5_rp3
 ```
 
 ## Hyprland configuration
@@ -2085,8 +2090,81 @@ press at all, not a stuck press. Descriptive replays (no intended counts): Dec
 15 / 30 / 43, latency p50 68.1 / 164.0 / 267.1 ms; session A VALID, 28 presses
 -> 19 / 15 / 12, removed 9 / 13 / 16, latency p50 67.9 / 167.6 / 264.2 ms.
 
-**Session D (repeat of session C; pre-registered 2026-12-24 17:24 IST; built,
-not run).** No new scripts: `run_trial.py --script TASKS --note "SESSION-D:
+**Session C press duration vs pinch duration (offline, report only).** Default
+replay VALID. A press is a click run. The pinch state that triggers it starts
+at a latch frame L (pinch False -> True) and ends at E. Click ON starts only
+when `pinched` is true and the contact count is 1: 0 frames after the latch
+inside a run, and 2 frames (about 67 ms) after it from count 0, because the
+count needs STABLE_FRAMES = 3 frames. After the pinch ends, click stays ON
+until a hold path lets it fall: count debounce (STABLE_FRAMES = 3; 2-4 frames,
+about 67 ms), the MIN_CONTACT_S = 0.25 s rule (a 1-contact run cannot lift
+sooner than 250 ms after touch-down; up to 5 more frames), or LOST_FRAMES = 8
+on hand loss (about 265 ms). T1: click p50 268.1 ms against pinch-state p50
+169.0 ms; 120 held-beyond frames (74 count debounce, 46 MIN_CONTACT_S); 36 of
+47 presses have the click outlive the pinch, outlive of the last pinch p50
+67.8 ms, max 235.9 ms. One T1 click run (t = 64.354 s, 2899.2 ms) spans two
+pinch intervals (first pinch 199.0 ms; the second pinch keeps the click
+down). So PINCH_MIN_HOLD_S removed more presses than the count of short
+clicks: it measures the pinch hold from pinch start, not the click duration.
+T2: 6 presses, click p50 364.6 ms, pinch p50 364.5 ms; 18 held frames (10
+debounce, 7 hand lost, 1 MIN_CONTACT_S); outlive p50 68.4, max 300.2 ms. T3:
+15 presses, click p50 399.7 ms, pinch p50 394.8 ms; 14 held frames (all
+debounce); outlive max 68.8 ms. T4: 0 presses. At every release frame the
+pinch was already OFF (0 of 68 presses have pinch ON at the release frame). Of
+the 36 T1 releases whose release frame has count 0 ("contact lifted"), all 36
+had pinch OFF: the click stays down until the contact lifts although the
+pinch is already over. Worst outlive-last-pinch cases: t = 214.488 s (T2,
+300.2 ms, 7 hand-lost frames + 2 debounce), t = 45.035 s (T1, 235.9 ms), t =
+47.233 s (T1, 231.9 ms; 2 debounce + 5 MIN_CONTACT_S). All pinch intervals by
+block (block of pinch start): T1 52 intervals p50 167.9 ms, p95 1586.9 ms, 10
+over 500 ms; T2 7 intervals p50 268.0 ms, p95 1622.2 ms, 1 over 500 ms; T3 16
+intervals p50 313.7 ms, p95 2382.8 ms, 6 over 500 ms; T4 0. T1 pinch durations
+look shorter than T2/T3, but T2 has only 7 intervals and T4 has none.
+
+**Session C pinch ratio at the trigger frames (pre-registered 2026-12-24
+17:33 IST; descriptive).** Trigger frames = L-1 and L (pinch latch frame).
+min trigger ratio = min of the two; min during press = min logged pinch over
+click-True frames. T1 (n=47): min trigger p5/p50/p95 = 0.126 / 0.162 / 0.208;
+min during press 0.117 / 0.165 / 0.229. T2 (n=6): 0.089 / 0.192 / 0.226;
+0.028 / 0.179 / 0.237. T3 (n=15): 0.084 / 0.166 / 0.210; 0.012 / 0.132 /
+0.300. T4 (0). T2 presses (t, click ms, min trigger, min press): 164.822,
+364.6, 0.0763, 0.0303; 179.977, 64.3, 0.2226, 0.2451; 210.123, 265.0, 0.1265,
+0.1560; 214.488, 2364.4, 0.1836, 0.2105; 242.299, 267.6, 0.2009, 0.2009;
+254.126, 432.0, 0.2267, 0.0265. T1 shortest seven (t, click ms, min trigger,
+min press): 49.566, 62.8, 0.1751, 0.1751; 49.398, 67.1, 0.1738, 0.1738;
+39.570, 67.8, 0.2268, 0.2299; 49.730, 68.2, 0.1769, 0.1769; 49.198, 68.8,
+0.1779, 0.1779; 19.784, 98.7, 0.2097, 0.1803; 74.012, 100.9, 0.1622, 0.1622.
+Descriptive extras (median min trigger / min during press): Dec 22 partial
+(96 presses, VALID) 0.164 / 0.109; session A (28 presses, VALID) 0.128 /
+0.126. T2 has 6 presses and nothing here is a test.
+
+**R5 and RP3 replays (pre-registered 2026-12-24 17:35 IST; replay only; one
+session, descriptive).** Default replay VALID on session C (0 count
+mismatches cap 2, 0 click, 0 flag), Dec 22 partial and session A. Session C
+(68 presses):
+- R5 (`PINCH_ON = 0.20`, `PINCH_OFF = 0.35`): T1 47 -> 38 (threshold 35,
+  passes); T2 6 -> 3; T4 0 -> 0; T2+T4 6 -> 3, removed 3 (50.0%, passes) ->
+  SUPPORTED by the pre-registered rule on this one session ("worth testing
+  again"; nothing adopted). Burst 49.15-49.75 s before: 49.198 (68.8 ms),
+  49.398 (67.1), 49.566 (62.8), 49.730 (68.2); after: 49.198 kept (68.8 ms),
+  49.566 kept (62.8 ms); 49.398 and 49.730 removed.
+- RP3 (`PINCH_RELEASE_FRAMES = 3`): presses 68 -> 68; re-presses gap < 0.5 s
+  30 -> 28, fall 6.7% (need 70%) fails; T1 47 -> 46, outside 38-43 fails;
+  added release latency p50 67.3 / p95 399.7 ms (n=63 matched, max 4027.1),
+  T1 p50 66.7 / p95 399.7 (n=43); T1 presses > 500 ms: 10 checked, 1 bad:
+  t = 11.955 s cut (missing), fails -> NOT SUPPORTED. Burst after: 49.198
+  click 131.2 ms, 49.398 click 466.8 ms; 49.566 and 49.730 removed.
+- Descriptive (no intended counts): Dec 22 partial (VALID, 96 presses): R5
+  96 -> 74 (removed 22); RP3 96 -> 83, re-presses 26 -> 17, release latency
+  p50 68.1 / p95 3995.9 ms. Session A (VALID, 28 presses): R5 28 -> 24; RP3
+  28 -> 27, re-presses 4 -> 1, latency p50 68.3 / p95 468.5 ms.
+One session can show no more than "worth testing again". R5 and RP3 are
+replayed unchanged on session D (amendment pre-registered 2026-12-24 17:37
+IST; "supported on two sessions" only if the same candidate passes on both C
+and D).
+
+**Session D (repeat of session C; pre-registered 2026-12-24 17:24 IST; amended
+17:37 IST with R5 and RP3; built, not run).** No new scripts: `run_trial.py --script TASKS --note "SESSION-D:
 task-structured repeat" --libinput-log ~/libinput_sessionD.txt`. The new
 optional `--libinput-log PATH` (default off) never runs sudo: it prints the
 exact command `sudo libinput debug-events > PATH 2>&1` for the user to run in
@@ -2094,9 +2172,11 @@ another terminal, and checks that the file exists and grew (size at end > size
 at start, or it did not exist before); if not, the launcher reports MISSING or
 did not grow and exits non-zero. Primary question: does session C's pattern
 repeat (T1 presses - N > 0, T2 presses > 0, at least one T4 contact or press),
-descriptive only. `replay_min_hold.py` is run on D with the same values 0.12,
-0.20, 0.30 s and the same support rule, no changes; "supported on two
-sessions" is used only if the same value passes on both C and D. Commands:
+descriptive only. Three candidate checks run on D with the same values and the
+same support rules, no changes: `replay_min_hold.py` (0.12, 0.20, 0.30 s) and
+`replay_r5_rp3.py` (R5 `PINCH_ON = 0.20`; RP3 `PINCH_RELEASE_FRAMES = 3`).
+"Supported on two sessions" is used only if the same candidate passes on both
+C and D. Commands:
 
 ```bash
 .venv/bin/python run_trial.py --script TASKS --note "SESSION-D: task-structured repeat" \
@@ -2110,6 +2190,8 @@ sessions" is used only if the same value passes on both C and D. Commands:
 .venv/bin/python replay_armed.py ~/.local/share/campad/recordings/live_<epoch>.npz \
   --cues ~/.local/share/campad/recordings/cues_<epoch>.json --seconds 1.0
 .venv/bin/python replay_min_hold.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json
+.venv/bin/python replay_r5_rp3.py ~/.local/share/campad/recordings/live_<epoch>.npz \
   --cues ~/.local/share/campad/recordings/cues_<epoch>.json
 ```
 
