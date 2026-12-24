@@ -436,6 +436,47 @@ class TestRunTrial(unittest.TestCase):
         self.assertIn("run_trial: note: SESSION-C: task-structured", out)
         self._assert_no_children()
 
+    def test_libinput_log_prints_command_and_checks_growth(self):
+        lib = os.path.join(self.tmp.name, "libinput_sessionD.txt")
+        with mock.patch.object(run_trial, "_libinput_size", side_effect=[10, 25]):
+            rc, out, err = self._run("TASKS", ready_timeout=5.0,
+                                     libinput_log=lib)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("sudo libinput debug-events > %s 2>&1" % lib, out)
+        self.assertIn("run_trial never runs it", out)
+        self.assertIn("libinput log: %s (25 bytes, grew by 15)" % lib, out)
+        self._assert_no_children()
+
+    def test_libinput_log_missing_or_not_growing_fails(self):
+        lib = os.path.join(self.tmp.name, "libinput_sessionD.txt")
+        rc, out, err = self._run("TASKS", ready_timeout=5.0, libinput_log=lib)
+        self.assertEqual(rc, 1)
+        self.assertIn("MISSING or did not grow", out)
+        with open(lib, "w") as fh:
+            fh.write("no growth\n")
+        rc, out, err = self._run("TASKS", ready_timeout=5.0, libinput_log=lib)
+        self.assertEqual(rc, 1)
+        self.assertIn("MISSING or did not grow", out)
+        self._assert_no_children()
+
+    def test_main_libinput_log_forwarded(self):
+        seen = {}
+
+        def fake(script, **kw):
+            seen["script"] = script
+            seen.update(kw)
+            return 0
+        old = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        with mock.patch.object(run_trial, "run_trial", fake):
+            rc = run_trial.main(["--script", "TASKS",
+                                 "--libinput-log", "/tmp/libinput_x.txt"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen["libinput_log"], "/tmp/libinput_x.txt")
+            rc = run_trial.main(["--script", "TASKS"])
+            self.assertEqual(rc, 0)
+            self.assertIsNone(seen["libinput_log"])
+
     def test_tasks_ready_never_appears_aborts_and_kills_children(self):
         os.environ["FAKE_CAMPAD_MODE"] = "never_ready"
         rc, out, err = self._run("TASKS", ready_timeout=0.4)

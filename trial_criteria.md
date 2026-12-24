@@ -1544,3 +1544,53 @@ and 3927 ms. n is small.
   intended counts, so only validity, default vs new press counts, removed and
   latency are reported.
 - Nothing is adopted automatically.
+
+## Session D, repeat of session C (pre-registered 2026-12-24 17:24 IST; before the run)
+
+Written before session D exists and before `--libinput-log` is added to
+run_trial.py. Session D is a repeat of session C, built only; nothing is
+adopted.
+
+- Launcher and cues: no new scripts. `run_trial.py --script TASKS
+  --libinput-log ~/libinput_sessionD.txt --note "SESSION-D: task-structured
+  repeat"`. Safe mode `--max-contacts 2`, same loggers as FREE, mark key
+  active, empty workspace, other hand out of frame. Cue file script_version 3;
+  blocks T1 CLICK 120 s, T2 NO-CLICK 120 s, T3 NATURAL 180 s, T4 REST 45 s; N
+  prompt at the end of T1 (typed number saved with a timestamp, or "no
+  answer").
+- `--libinput-log PATH` is optional (default off). run_trial.py never runs
+  sudo: it prints the exact command `sudo libinput debug-events > PATH 2>&1`
+  for the user to run in another terminal before the session, and checks at
+  the end that the file exists and grew (size at end > size at start, or the
+  file did not exist before). If not, the launcher reports MISSING or did not
+  grow and exits non-zero.
+- Primary question: does session C's pattern repeat? Descriptive only, same
+  definitions and block windows as session C: T1 presses vs N; T2 and T4
+  presses per minute; T4 contacts and touch-downs; detection / rejected / lost
+  % per block; T3 marks. "Pattern repeats" is reported as: T1 presses - N > 0,
+  T2 presses > 0, and at least one T4 contact or press. No pass/fail test
+  beyond this descriptive statement.
+- Rule check: replay `PINCH_MIN_HOLD_S` on session D with `replay_min_hold.py`
+  and the same three values (0.12, 0.20, 0.30 s), no sweep, validity first
+  (default replay must reproduce logged count capped at 2, click and flags on
+  every frame). The same support rule as the press-duration study applies: (a)
+  removed = default T2+T4 presses - new T2+T4 presses >= 50% of default T2+T4
+  presses, and (b) new T1 presses >= 0.90 * N - 1 (one press tolerance), and
+  the added click latency is reported. Report for each value whether it passes
+  on D and whether it also passed on C; the phrase "supported on two
+  sessions" is used only if the same value passes the rule on both C and D.
+  No value or rule changes. Nothing is adopted automatically.
+- Analysis commands for session D (replace <epoch> with the epoch from
+  run_trial output):
+
+```bash
+.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json \
+  --marks ~/.local/share/campad/recordings/marks_<epoch>.txt \
+  --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log \
+  --cursor ~/.local/share/campad/recordings/cursor_<epoch>.csv
+.venv/bin/python replay_armed.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json --seconds 1.0
+.venv/bin/python replay_min_hold.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json
+```

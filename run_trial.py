@@ -19,6 +19,11 @@ For scripted trials it prints the active Hyprland gesture lines (and warns for
 A2 if lines 108-112 are active; it never edits the config), runs trial_cues.py,
 stops campad first and checks the live log, cue JSON, cursor CSV and Hyprland
 log. It runs no analysis.
+
+`--libinput-log PATH` is optional (off by default). It never runs sudo: it
+prints the exact command `sudo libinput debug-events > PATH 2>&1` for the user
+to run in another terminal, and checks at the end that the file exists and
+grew.
 """
 import argparse
 import glob
@@ -58,6 +63,13 @@ def _snapshot(folder):
 
 def _newest(cands):
     return max(cands, key=os.path.getmtime) if cands else None
+
+
+def _libinput_size(path):
+    try:
+        return os.path.getsize(os.path.expanduser(path))
+    except OSError:
+        return None
 
 
 def _new_files(folder, before):
@@ -264,9 +276,16 @@ def _term_handler(*_):
 def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
               ready_timeout=READY_TIMEOUT_S, sticky_hand=False, no_cursor=False,
               hypr_config=None, minutes=10.0, detect_conf=0.6, presence_conf=0.5,
-              tracking_conf=0.5, note=""):
+              tracking_conf=0.5, note="", libinput_log=None):
     folder = rec_dir()
     before = _snapshot(folder)
+    lib_before = _libinput_size(libinput_log) if libinput_log else None
+    if libinput_log:
+        print("run_trial: optional libinput logger. Run this exact command in "
+              "another terminal (it needs sudo; run_trial never runs it):", flush=True)
+        print("  sudo libinput debug-events > %s 2>&1" % libinput_log, flush=True)
+        print("run_trial: start it before the session; stop it with Ctrl+C after "
+              "the session.", flush=True)
     ready_dir = tempfile.mkdtemp(prefix="campad_trial_")
     ready_file = os.path.join(ready_dir, "ready")
     hypr = cursor = campad = cues = None
@@ -365,6 +384,17 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
                              need_cursor=not no_cursor, need_cues=(script != "FREE"))
     for line in lines:
         print("  " + line, flush=True)
+    if libinput_log:
+        size = _libinput_size(libinput_log)
+        if size is not None and (lib_before is None or size > lib_before):
+            print("  libinput log: %s (%d bytes%s)"
+                  % (libinput_log, size,
+                     "" if lib_before is None else ", grew by %d" % (size - lib_before)),
+                  flush=True)
+        else:
+            ok = False
+            print("  libinput log: %s MISSING or did not grow (start the printed "
+                  "command before the session)" % libinput_log, flush=True)
     if note:
         print("run_trial: note: %s" % note, flush=True)
     if abort_reason is not None:
@@ -409,6 +439,10 @@ def main(argv=None):
     ap.add_argument("--note", default="",
                     help="FREE/TASKS setup note (saved in the live log metadata and "
                          "printed at the end), e.g. 'baseline' or 'screen tilted forward'")
+    ap.add_argument("--libinput-log", default=None,
+                    help="optional path of the libinput debug-events log; run_trial "
+                         "prints the sudo command for you to run in another "
+                         "terminal and checks that the file grows (it never runs sudo)")
     args = ap.parse_args(argv)
     for name in ("detect_conf", "presence_conf", "tracking_conf"):
         val = getattr(args, name)
@@ -429,7 +463,8 @@ def main(argv=None):
                      hypr_config=args.hypr_config, minutes=args.minutes,
                      detect_conf=args.detect_conf,
                      presence_conf=args.presence_conf,
-                     tracking_conf=args.tracking_conf, note=args.note)
+                     tracking_conf=args.tracking_conf, note=args.note,
+                     libinput_log=args.libinput_log)
 
 
 if __name__ == "__main__":
