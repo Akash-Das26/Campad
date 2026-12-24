@@ -1594,3 +1594,33 @@ adopted.
 .venv/bin/python replay_min_hold.py ~/.local/share/campad/recordings/live_<epoch>.npz \
   --cues ~/.local/share/campad/recordings/cues_<epoch>.json
 ```
+
+## Pinch ratio at the trigger frames (pre-registered 2026-12-24 17:33 IST;
+offline, descriptive)
+
+Written before the pinch-ratio values are computed. No tuning; nothing is a test.
+
+- Press = click false -> true frame of the default replay (replayed `click` must
+  equal logged `click`, count capped at 2, flags equal; otherwise no claim).
+  Press block = session C block window that contains the press time.
+- Trigger pinch for a press = the last frame L <= the press frame where the
+  replayed pinch went False -> True. The two trigger frames are L-1 and L: the
+  two consecutive analysed frames where the pinch start condition held, with L
+  the frame where `pinch_frames` reaches 2 and `pinched` turns True. If L-1 is
+  not a frame (L = 0) or not an analysed frame, the value is n/a.
+- Pinch ratio = the logged `pinch` array value (2D thumb-tip to index-tip / palm
+  length) at that frame. Per press report: ratio at L-1, ratio at L, the minimum
+  of the two (min trigger ratio), and the minimum pinch ratio during the press
+  (minimum of logged `pinch` over frames from the press frame up to and
+  including the last frame with `click` True, that is the frame before the
+  first frame where click is False).
+- Report by block for session C: T1 (n=47), T2 (n=6), T3 (n=15), T4 (n=0);
+  median, p5 and p95 of the min trigger ratio and of the minimum pinch ratio
+  during the press (for n < 2, report values only). Table per press for T2 and
+  for the T1 shortest seven presses (the seven from the 17:18 press-duration
+  study, shortest click duration: t = 49.566, 49.398, 39.570, 49.730, 49.198,
+  19.784, 74.012 s).
+- Descriptive extras, same definitions: every press in the Dec 22 partial log
+  (live_1797962866_partial.npz, cap 2) and in session A (live_1798023753.npz,
+  cap 2), all presses pooled (no blocks): median, p5, p95 of both values.
+- T2 has 6 presses and nothing here is a test.
