@@ -1873,6 +1873,105 @@ nothing is adopted automatically. Commands:
   --cues ~/.local/share/campad/recordings/cues_<epoch>.json --seconds 1.0
 ```
 
+**Session C run (2026-12-24 16:59–17:07 IST; one session, descriptive only;
+pre-registered analysis; offline report).** Files (epoch 1798111760):
+`live_1798111760.npz` 4,010,648 B complete (`partial=False`, 14525 frames,
+483.80 s, 30.0 fps); `live_1798111760_partial.npz` 4,010,038 B is the leftover
+partial; `cues_1798111760.json` 2310 B complete (script_version 3, 4 blocks,
+answer `n=40`, status answered); `hypr_1798111759.log` 3713 B complete (84
+events, `# stopped 1798112245.565`); `cursor_1798111759.csv` 245,915 B, 9718
+samples; `marks_1798111760.txt` 30 B (2 marks); no `marks_errors.log`.
+`marks_fallback.txt` has 3 lines: two old (Dec 23) and one at 16:58:24 IST,
+56 s before the session start, so that press found no running session. The
+marks epoch equals the live epoch. Cues span 1798111760.42–1798112244.34; log
+span 1798111760.37–1798112244.17; cursor 1798111759.57–1798112245.41; hypr
+1798111760.43–1798112245.57; all cues are inside the log. Clock accuracy: one
+frame gap (p50 32.4 ms, p95 36.8 ms) plus logger-init to first-frame delay
+(not stored). The user notes stayed placeholders ("don't remember"); N = 40 is
+taken from the cue JSON, and the notification text, mark count, sensitivity
+feel and real-touchpad use were not recalled. Libinput logger was run
+(`~/libinput_sessionC.txt`). `analyse_live.py` replay validity: 0 count
+mismatches (cap 2), 0 click, 0 flag — VALID.
+
+- T1 CLICK (122.0 s, 3664 frames; 50 runs, 50 touch-downs, 50 lifts): 47
+  presses vs N = 40 (+7). Durations min 62.8 / p50 268.1 / max 2899.2 ms; index
+  flag ON at 5/47; pinch latched at a count-0 touch-down in 29/47; all 47 at
+  n_hands 1, hand_i 0, count 1 (flags 1000 for the 5 index presses, 0000 for
+  the other 42). Detection 61.3%, rejected 4.3%, lost 34.4%. wrist v
+  p5/p50/p95 = 0.750/0.786/0.834; fingertip v 0.655/0.698/0.760 (n=2247
+  accepted frames). Cursor steps >100 px: 11 -> v2 contact 0, Hyprland event 2,
+  unexplained 9. fps 30.0; gaps p50 32.5, p95 36.9, max 39.6 ms, none >100 ms.
+- T2 NO-CLICK (120.0 s, 3604 frames; 29 runs): 6 presses (3.00/min);
+  durations 64.3 / 364.6 / 2364.4 ms; index ON 1/6; latch at count-0
+  touch-down 5/6; all n_hands 1, hand_i 0, count 1 (flags 1000 once, 0000 five
+  times). Contact lifts 28 (13.99/min). Detection 84.2%, rejected 2.4%, lost
+  13.4%. wrist v 0.472/0.761/0.863; fingertip v 0.339/0.640/0.820 (n=3034).
+  Steps >100 px: 10 -> 0 / 0 / 10. fps 30.0; gaps p50 32.5, p95 36.8, max
+  38.8 ms, none >100 ms.
+- T3 NATURAL (180.1 s, 5405 frames; 34 runs): 2 marks, both in T3 (log t
+  336.15 and 337.62 s). Events before each mark (3.0 s window): mark 1 -
+  lift, press, release, touch-down (3 occurrences each), count-change 1; mark
+  2 - lift, release, touch-down, press (1 each). Ranks: lift/press/release/
+  touch-down 2/2 marks (3 occurrences), count-change 1/2 (1), hand-switch,
+  outlier-cursor-step and rejected-frames 0. Presses 15 (5.00/min); durations
+  30.6 / 399.7 / 3927.1 ms; index ON 2/15; latch 10/15. Detection 53.5%,
+  rejected 0.5%, lost 46.0%. wrist v 0.556/0.778/0.866; fingertip v
+  0.408/0.676/0.804 (n=2889). Steps >100 px: 24 -> 0 / 0 / 24. fps 30.0; max
+  gap 45.3 ms, none >100 ms.
+- T4 REST (47.0 s, 1347 frames): 1 contact run at 440.70 s (0.43 s, count 2,
+  14 contact frames), 1 touch-down, 0 presses; hand state at the frame:
+  n_hands 1, hand_i 0, Left, count 2, flags 1100. Phantom by definition.
+  Detection 1.6%, rejected 0.0%, lost 98.4%. wrist v 0.758/0.776/0.810;
+  fingertip v 0.583/0.601/0.696 (n=21). Steps >100 px: 1 -> 0 / 1 / 0. fps
+  30.0; max gap 41.2 ms.
+
+**Session C candidate rule (replay only; pre-registered).** `replay_armed.py`:
+validity at `PINCH_ARMED_S = 0` VALID (0 count mismatches cap 2, 0 click, 0
+flag). At `PINCH_ARMED_S = 1.0`: T1 47 -> 27 (lost 20; N 40; allowed loss 4.0
+-> fails), T2 6 -> 5, T3 15 -> 10, T4 0 -> 0. T2+T4 pooled 6 -> 5, removed 1
+(16.7%; needs >= 80% -> fails). Verdict as written: **NOT SUPPORTED**. Nothing
+adopted. Limits: N is the user's typed count, not ground truth (the default
+replay already has 47 T1 presses vs N 40); T2 has only 6 presses; the rule
+changes only pinch starts from count 0, so it cannot remove a press made while
+count > 0; T3 presses are outside the support rule; one session is thin; the
+latch comes from replay. The numbers cannot show which of the 47 T1 presses
+beyond N were unintended.
+
+**Session C sensitivity and jitter (report only).** T2 cursor steps (n=2401):
+p50 0.00, p95 7.28, p99 45.10, max 277.95 px. Session A whole log (n=12048):
+0.00 / 3.16 / 26.21 / 387.74 px. Trial v2 HOLD STILL (n=1275): p95 1.00, max
+33.14 px (p50/p99 not printed). T2 rest jitter (n=1, hand speed <0.05 ROI/s):
+186 frames, contact jitter p50 0.023 / p95 0.264 / max 0.752 mm; in the 8
+HOLD-like stretches of >=5 frames (146 frames): contact jitter n=138 p50 0.017
+/ p95 0.132 / max 0.482 mm; cursor steps in those time spans n=93 p50 0.00 /
+p95 5.21 / max 12.08 px. Scaling estimate at sensitivity 0.3 = 1.8x (Trial v2
+HOLD STILL p95 1.00 -> 1.80 px, max 33.14 -> 59.65 px); observed T2 rest
+cursor p95 5.21 px is above that estimate. Limits: T2 was not a HOLD STILL
+block and includes pointer moves and real-touchpad input; only one rest stretch
+is >=2 s (181.28–183.81 s); T2 vs session A differs in activity and device
+mix. No adoption.
+
+**Session C cursor jumps and libinput (report only).** `~/libinput_sessionC.txt`
+1,028,096 B, 12,507 lines, ends mid-line at +874.860 s; covers the whole
+session; 83 unparsed/partial lines. Device table: 13 devices including event9
+ELAN07D5 Touchpad, event8 ELAN07D5 Mouse and event20 CamPad Virtual Touchpad
+(added at log t 2.4 s). Alignment: campad press wall = 1798111425.244 +
+libinput relative time; 68/68 presses matched within 0.15 s, residual p50 0.0 /
+p95 5.5 / max 13.8 ms. event20 produced 4235 events (2753 scroll-finger, 1346
+motion, 136 button), log time 2.4–441.2 s. Real touchpad event9 produced 4287
+events inside the session (2589 motion, 1656 scroll-finger, 42 button); event8
+none. Of the 49 cursor steps >100 px: 43 have event9 events within ±0.2 s, 4
+have event20 events only (t = 46.747, 172.396, 405.048, 405.398 s), 2 have no
+event (124.646, 416.797 s). Three of the 49 are outside block windows
+(122.296, 124.596, 124.646 s); the 46 in-block steps are 3 Hyprland (also
+with event9), 0 contact and 43 unexplained. Of those 43 unexplained in-block
+steps, 38 had real-touchpad event9 events, 4 had event20 only and 1 had none:
+the v2 rule uses only campad frames and Hyprland events, so it calls
+real-touchpad moves unexplained. The cursor file alone cannot separate which
+device moved the pointer; libinput can, but only with a ±0.2 s window and
+overlapping devices. Session A has no libinput file, so its 27 unexplained
+steps cannot be split between the real touchpad and other causes.
+
 **Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
 exploratory, partial log, not session A, not blind).** The log started
 2026-12-22 23:37:46 IST (epoch 1797962866), 16249 frames, 541.2 s (9.02 min),
