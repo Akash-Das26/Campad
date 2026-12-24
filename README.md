@@ -16,8 +16,9 @@ replacement for a touchpad. Use it in safe mode.
 - The mark key writes unwanted-event timestamps
   (`scripts/campad-mark.sh`).
 - Offline tools: `analyse_live.py` scores FREE/TASKS logs and marks;
-  `replay_armed.py`, `replay_min_hold.py` and `replay_r5_rp3.py` replay the
-  engine on a saved log; `gain_probe.py` measures pointer gain.
+  `replay_armed.py`, `replay_min_hold.py`, `replay_r5_rp3.py` (R5 only),
+  `replay_click_follows.py` and `replay_t5.py` replay the engine on a saved
+  log; `gain_probe.py` measures pointer gain.
 - Sensitivity 0.3 is applied in `~/.config/hypr/UserConfigs/UserSettings.conf`
   lines 19-20; measured gain is about 1.6-1.8x the default (17-19 px/mm vs
   9-10).
@@ -48,6 +49,12 @@ replacement for a touchpad. Use it in safe mode.
   and the user says OK. RP3 (`PINCH_RELEASE_FRAMES = 3`) is NOT SUPPORTED:
   re-presses 30 -> 28 (6.7%, need 70%), T1 46 outside 38-43, one long T1
   press cut. RP3 is dropped from further testing. Nothing is adopted.
+- CLICK_FOLLOWS_PINCH (default False) is not supported on session C: 100% of
+  tracked-hand presses had click outlive pinch by <= 1 frame and no press was
+  removed; T2/T4 were unchanged; but it split the 2,899 ms press at 64.354 s
+  (100 ms pinch gap) and T1 went 47 -> 48 (outside N-2..N+3 = 38..43). It is
+  also not supported on the Dec 22 partial and session A (descriptive only:
+  9 and 1 splits). Its T5 rule is registered for session D.
 - Candidate pinch fixes stay off except `INDEX_REQUIRED_TOUCHDOWN`.
 
 **What is unmeasured.**
@@ -390,7 +397,8 @@ Offline tests (run with `-W error::ResourceWarning`):
     test_analyse_live test_smoke test_hypr_events test_trial_cues \
     test_trial_score test_run_trial test_cursor_log test_replay_roi \
     test_calib_placement test_gain_probe test_compile_all test_campad_mark \
-    test_replay_armed test_replay_min_hold test_replay_r5_rp3
+    test_replay_armed test_replay_min_hold test_replay_r5_rp3 \
+    test_replay_click_follows test_replay_t5
 ```
 
 ## Hyprland configuration
@@ -2184,22 +2192,70 @@ after the latch still has pinch 0.221 / 0.273 / 0.219 / 0.203 (below 0.35), so
 release waits one more frame: all four are 2 frames (the latch frame plus one
 hysteresis frame), not an absolute minimum.
 
+**CLICK_FOLLOWS_PINCH (pre-registered 2026-12-24 22:12 IST; replay only;
+one session, nothing adopted).** From the code, the paths that return the
+held last output and carry the last click value (True if the last output was
+a click) are: hand a brief dropout (`lm is None`, `lost < LOST_FRAMES`); hand
+lost and too young (`lm is None`, `lost >= LOST_FRAMES`, `active` and
+`t - last_add_t < MIN_CONTACT_S`); `PREFIX_ONLY` reject (default off); count
+debounce while undecided; `MIN_CONTACT_S` deferral; and the touchdown gate
+returns when `active == 0` (normally click False there). The candidate adds
+`CLICK_FOLLOWS_PINCH` (default False) in `campad.py`: with a tracked hand
+(`lm is not None`) and pinch False, click is False at once even if contacts
+are held. The hand-loss hold is unchanged; contact positions and counts are
+unchanged; the masked False is stored in `last_out` so a stale True cannot
+come back later.
+- Session C (VALID; 0 count cap 2, 0 click, 0 flag): default 68 -> candidate
+  69 presses; tracked-hand presses 67/67 (100.0%) outlive pinch by <= 1 frame
+  (all 0 frames); 1 press with a hand-loss frame also had 0 frames; no press
+  removed (missing press starts 0); T2 6 -> 6 and T4 0 -> 0 unchanged. One
+  split: t = 64.354 s default 2899.2 ms, 2 runs, gap 100 ms at 64.489 s. T1
+  47 -> 48, outside N-2..N+3 = 38..43. Presses > 500 ms: 17 checked, 1 split
+  (64.354 s) -> condition (iv) fails. SUPPORTED: no (no long split + T1 range
+  fail; the outlive and no-removal checks pass).
+- Dec 22 partial (VALID, no TASKS cues, descriptive): 96 -> 106 presses
+  (+10); tracked-hand 96/96 (100.0%) outlive 0 frames; 0 removed; 9 splits
+  (t = 69.417, 184.305, 186.936, 190.169, 202.061 [3 runs], 426.044, 426.875,
+  428.808, 460.286 s); presses > 500 ms: 43 checked, 6 split. Descriptive
+  only, no support verdict.
+- Session A (VALID, descriptive): 28 -> 30 presses (+2); tracked-hand 26/26
+  (100.0%) outlive 0 frames; 2 presses with a hand-loss frame had 0 frames;
+  0 removed; 1 split at t = 181.639 s (default 467.9 ms, 3 runs, gaps 64 and
+  63 ms); presses > 500 ms: 11 checked, 0 split. Descriptive only.
+- Unit tests (pinch end during count debounce -> click False same frame; hand
+  lost unchanged; pinch end during MIN_CONTACT_S -> click False and contact
+  held; long drag not split) pass, with 8 replay tests. Adopted by nobody.
+
 **Session D (repeat of session C; pre-registered 2026-12-24 17:24 IST; amended
-17:37 IST with R5 and RP3; built, not run).** No new scripts: `run_trial.py --script TASKS --note "SESSION-D:
-task-structured repeat" --libinput-log ~/libinput_sessionD.txt`. The new
-optional `--libinput-log PATH` (default off) never runs sudo: it prints the
-exact command `sudo libinput debug-events > PATH 2>&1` for the user to run in
-another terminal, and checks that the file exists and grew (size at end > size
-at start, or it did not exist before); if not, the launcher reports MISSING or
-did not grow and exits non-zero. Primary question: does session C's pattern
-repeat (T1 presses - N > 0, T2 presses > 0, at least one T4 contact or press),
-descriptive only. Three candidate checks run on D with the same values and the
-same support rules, no changes: `replay_min_hold.py` (0.12, 0.20, 0.30 s) and
-`replay_r5_rp3.py` (R5 `PINCH_ON = 0.20`; RP3 `PINCH_RELEASE_FRAMES = 3`).
-"Supported on two sessions" is used only if the same candidate passes on both
-C and D. Commands:
+17:37 IST with R5/RP3 and 22:20 IST final with T5, RP3 dropped; built, not
+run).** TASKS script version 4 keeps T1-T4 in the registered order and
+appends T5 DOUBLE-CLICK: a 10 s GET READY phase ("Double-click 10 times: two
+quick clicks each, about 3 s between doubles. Count your doubles.") then a
+60 s DOUBLE-CLICK phase, then the typed prompt "How many double-clicks did
+you make?" with 60 s to answer (same typed-N mechanism as T1). Intended T5
+presses = 2 x N5; N5 is typed, not truth. The T5 press window is the 60 s
+task phase plus the 2 s reaction; the GET READY phase is excluded. Session
+plan length: 535 s of cue time (8 min 55 s) plus up to 60 s for each typed
+prompt = maximum 655 s (10 min 55 s). The optional `--libinput-log PATH`
+(default off) never runs sudo: it prints the exact command `sudo libinput
+debug-events > PATH 2>&1`, and checks that the file exists and grew; if not,
+it reports MISSING or did not grow and exits non-zero. Primary question: does
+session C's pattern repeat (T1 presses - N > 0, T2 presses > 0, at least one
+T4 contact or press), descriptive only. Candidates on D: R5 (`PINCH_ON =
+0.20`; base rule unchanged AND T5 presses >= 0.90*(2*N5) - 1);
+`PINCH_MIN_HOLD_S` 0.12/0.20/0.30 (base rule + the same T5 rule);
+CLICK_FOLLOWS_PINCH (Step 2 rules + no T5 press lost and pair count not
+lower); RP3 is dropped. T5 metrics: presses vs 2 x N5, pairs (gap < 0.6 s)
+vs N5, extra and missing presses, press durations, per-press pinch trigger
+ratio. R5 has no T5 data for C, so it can be at most "supported on D, passed
+C"; "supported on two sessions" needs the same candidate to pass on C and D
+with nothing changed. `PINCH_ON` stays 0.24 unless R5 passes on C and D and
+the user says OK. Nothing is adopted automatically. Commands:
 
 ```bash
+# in another terminal first (needs sudo; run_trial never runs it):
+sudo libinput debug-events > ~/libinput_sessionD.txt 2>&1
+# launch session D:
 .venv/bin/python run_trial.py --script TASKS --note "SESSION-D: task-structured repeat" \
   --libinput-log ~/libinput_sessionD.txt
 # after the run, replace <epoch> with the epoch from run_trial output:
@@ -2213,6 +2269,10 @@ C and D. Commands:
 .venv/bin/python replay_min_hold.py ~/.local/share/campad/recordings/live_<epoch>.npz \
   --cues ~/.local/share/campad/recordings/cues_<epoch>.json
 .venv/bin/python replay_r5_rp3.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json
+.venv/bin/python replay_click_follows.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json
+.venv/bin/python replay_t5.py ~/.local/share/campad/recordings/live_<epoch>.npz \
   --cues ~/.local/share/campad/recordings/cues_<epoch>.json
 ```
 
