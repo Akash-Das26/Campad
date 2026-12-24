@@ -2,6 +2,79 @@
 
 Use your webcam as a multitouch touchpad on Linux (Wayland / Hyprland friendly).
 
+## State of the project (2026-12-24)
+
+This tool turns a webcam hand into a virtual touchpad. It is a prototype, not a
+replacement for a touchpad. Use it in safe mode.
+
+**What works.**
+- Pointer move with one index finger, two-finger scroll, pinch click and drag,
+  and 3/4-finger swipes through Hyprland binds.
+- Safe daily mode starts campad with `--max-contacts 2` (pointer, click,
+  scroll; the 3/4-finger binds cannot fire): `campad-toggle.sh` or
+  `run_trial.py --script FREE --minutes 10`.
+- The mark key writes unwanted-event timestamps
+  (`scripts/campad-mark.sh`).
+- Offline tools: `analyse_live.py` scores FREE/TASKS logs and marks;
+  `replay_armed.py` and `replay_min_hold.py` replay the engine on a saved
+  log; `gain_probe.py` measures pointer gain.
+- Sensitivity 0.3 is applied in `~/.config/hypr/UserConfigs/UserSettings.conf`
+  lines 19-20; measured gain is about 1.6-1.8x the default (17-19 px/mm vs
+  9-10).
+- Two logs with the current logger exist: session A (free use) and session C
+  (task-structured). Their replay checks are valid.
+
+**What does not work (evidence so far).**
+- "Hand sits too low" is not supported for free use (session A gate 17.51% <
+  25%).
+- Clicks are noisy. In session C T1 had 47 presses for N = 40 typed clicks;
+  T2 had 6 presses in 120 s when no click was asked; T3 had 15 presses. The
+  armed rule `PINCH_ARMED_S` is not supported (it removed 1 of 6 T2+T4
+  presses and would cost 20 T1 presses) and stays 0. The index flag is not a
+  usable discriminator for intended clicks (only 5 of 47 T1 presses had it
+  ON).
+- `PINCH_MIN_HOLD_S` is not supported on session C. Values 0.12, 0.20 and
+  0.30 s kept only 30, 20 and 15 of the 47 T1 presses (threshold 35) and
+  removed 1, 2 and 3 of 6 T2+T4 presses (17%, 33%, 50%). It stays 0 (off).
+- Tracking is lossy: session C detection 61.3% (T1), 84.2% (T2), 53.5% (T3),
+  1.6% (T4, expected hands off).
+- Most big cursor steps are not campad: in session C 43 of 46 in-block steps
+  over 100 px coincided with the real touchpad (event9).
+- Candidate pinch fixes stay off except `INDEX_REQUIRED_TOUCHDOWN`.
+
+**What is unmeasured.**
+- True intent per press; N is a typed count and the sessions are single runs.
+- Other lighting, camera positions, a second hand or a second person.
+- Long free use, drag accuracy, and swipe reliability in daily use.
+- Whether the sensitivity 0.3 jitter cost is acceptable: T2 rest cursor p95
+  5.21 px against a 1.80 px scaled estimate; one short session, no HOLD
+  STILL block.
+- The lost earlier recording set; some old numbers cannot be re-checked.
+
+**Safe-mode recommendation.** Run with `--max-contacts 2` (the toggle script
+default) so a stray 3/4-finger pose cannot switch workspaces. Keep
+`PINCH_ARMED_S = 0` and `PINCH_MIN_HOLD_S = 0`. Keep the mark key nearby.
+
+**How to run.**
+```bash
+.venv/bin/python campad.py --dry-run --preview     # tracking only, no uinput
+.venv/bin/python campad.py --max-contacts 2        # safe daily mode
+.venv/bin/python run_trial.py --script FREE --minutes 10
+.venv/bin/python run_trial.py --script TASKS --note "SESSION-D: task-structured repeat" \
+  --libinput-log ~/libinput_sessionD.txt           # prints the sudo command for you
+```
+See "Usage", "Session C" and "Session D" below for cues and analysis commands.
+
+**How to revert the sensitivity line.** In
+`~/.config/hypr/UserConfigs/UserSettings.conf`, remove or comment line 20
+(`device[campad-virtual-touchpad]:sensitivity = 0.3`; keep the
+`tap-to-click = false` line above it), then run `hyprctl reload` and restart
+campad. A backup is `UserSettings.conf.bak-20261224` in the same folder.
+
+**This tool is not a replacement for a touchpad.** It is a camera-based
+prototype with lossy tracking and noisy clicks. Keep the real touchpad for
+normal work.
+
 ## How it works
 
 OpenCV grabs webcam frames and MediaPipe's Tasks API `HandLandmarker` finds the 21
@@ -309,7 +382,7 @@ Offline tests (run with `-W error::ResourceWarning`):
     test_analyse_live test_smoke test_hypr_events test_trial_cues \
     test_trial_score test_run_trial test_cursor_log test_replay_roi \
     test_calib_placement test_gain_probe test_compile_all test_campad_mark \
-    test_replay_armed
+    test_replay_armed test_replay_min_hold
 ```
 
 ## Hyprland configuration
@@ -1982,6 +2055,63 @@ device moved the pointer; libinput can, but only with a ±0.2 s window and
 overlapping devices. The class name in the v2 table is therefore "not campad
 (device not identified)". Session A and the Dec 22 partial log have no libinput
 file, so their steps in that class cannot be split by device.
+
+**Session C press duration and PINCH_MIN_HOLD_S (pre-registered 2026-12-24
+17:18 IST; offline, replay only; one session, descriptive only).** Default
+replay VALID (0 count mismatches cap 2, 0 click, 0 flag). Presses and durations:
+T1 47 (p50 268 ms; shorter than 0.12 / 0.20 / 0.30 s: 7 / 11 / 29), T2 6 (365
+ms; 1 / 1 / 3), T3 15 (400 ms; 6 / 6 / 7), T4 0. Release causes: T1 contact
+lifted 36, pinch released 11; T2 5 / 1; T3 5 / 10. Likely candidates for the 7
+T1 excess presses (shortest 7 T1 presses; inferred, N is a typed count): t =
+49.566, 49.398, 39.570, 49.730, 49.198, 19.784, 74.012 s; durations 62.8, 67.1,
+67.8, 68.2, 68.8, 98.7, 100.9 ms; all inside a run, no count-0 latch, cause
+pinch released; 3 had the index flag ON. Support rule: remove at least 50% of
+T2+T4 presses AND keep T1 presses >= 0.90 * N - 1 = 35, validity first.
+
+- `PINCH_MIN_HOLD_S = 0.12 s`: T1 47 -> 30 (fails), T2 5, T4 0; T2+T4 6 -> 5,
+  removed 1 (16.7%, fails); added latency p50 68.1 / p95 135.8 / max 366.2 ms ->
+  NOT SUPPORTED.
+- `0.20 s`: T1 47 -> 20 (fails), T2 4, T4 0; T2+T4 6 -> 4, removed 2 (33.3%,
+  fails); latency 164.3 / 231.5 / 434.2 ms -> NOT SUPPORTED.
+- `0.30 s`: T1 47 -> 15 (fails), T2 3, T4 0; T2+T4 6 -> 3, removed 3 (50.0%,
+  passes the removal part); latency 264.2 / 332.7 / 567.1 ms -> NOT SUPPORTED.
+
+Nothing adopted; `PINCH_MIN_HOLD_S` stays 0. The delay applies to every
+intended click, and a drag start is delayed by the same amount. From the code:
+a pinch that ends before the hold sets `pinched = False`; `click` is computed
+per frame and never latched, and the pad writes BTN_LEFT 0, so it produces no
+press at all, not a stuck press. Descriptive replays (no intended counts): Dec
+22 partial VALID, 96 presses -> 81 / 66 / 53 at 0.12 / 0.20 / 0.30 s, removed
+15 / 30 / 43, latency p50 68.1 / 164.0 / 267.1 ms; session A VALID, 28 presses
+-> 19 / 15 / 12, removed 9 / 13 / 16, latency p50 67.9 / 167.6 / 264.2 ms.
+
+**Session D (repeat of session C; pre-registered 2026-12-24 17:24 IST; built,
+not run).** No new scripts: `run_trial.py --script TASKS --note "SESSION-D:
+task-structured repeat" --libinput-log ~/libinput_sessionD.txt`. The new
+optional `--libinput-log PATH` (default off) never runs sudo: it prints the
+exact command `sudo libinput debug-events > PATH 2>&1` for the user to run in
+another terminal, and checks that the file exists and grew (size at end > size
+at start, or it did not exist before); if not, the launcher reports MISSING or
+did not grow and exits non-zero. Primary question: does session C's pattern
+repeat (T1 presses - N > 0, T2 presses > 0, at least one T4 contact or press),
+descriptive only. `replay_min_hold.py` is run on D with the same values 0.12,
+0.20, 0.30 s and the same support rule, no changes; "supported on two
+sessions" is used only if the same value passes on both C and D. Commands:
+
+```bash
+.venv/bin/python run_trial.py --script TASKS --note "SESSION-D: task-structured repeat" \
+  --libinput-log ~/libinput_sessionD.txt
+# after the run, replace <epoch> with the epoch from run_trial output:
+.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json \
+  --marks ~/.local/share/campad/recordings/marks_<epoch>.txt \
+  --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log \
+  --cursor ~/.local/share/campad/recordings/cursor_<epoch>.csv
+.venv/bin/python replay_armed.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json --seconds 1.0
+.venv/bin/python replay_min_hold.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json
+```
 
 **Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
 exploratory, partial log, not session A, not blind).** The log started
