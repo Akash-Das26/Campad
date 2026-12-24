@@ -21,7 +21,7 @@ class Base(unittest.TestCase):
     KEYS = ("TOUCHDOWN_GATE", "PINCH_RELEASE_FRAMES", "PINCH_OTHERS_MIN",
             "SWIPE_LATCH", "INDEX_REQUIRED_TOUCHDOWN", "PREFIX_ONLY",
             "TOUCHDOWN_SETTLE", "TOUCHDOWN_SETTLE_SPEED", "TOUCHDOWN_SETTLE_S",
-            "SETTLE_MIN_CONTACTS", "PINCH_ARMED_S")
+            "SETTLE_MIN_CONTACTS", "PINCH_ARMED_S", "PINCH_MIN_HOLD_S")
 
     def setUp(self):
         self._saved = {k: getattr(campad, k) for k in self.KEYS}
@@ -55,6 +55,7 @@ class TestDefaults(Base):
         self.assertEqual(campad.TOUCHDOWN_SETTLE_S, 0.15)
         self.assertEqual(campad.SETTLE_MIN_CONTACTS, 1)
         self.assertEqual(campad.PINCH_ARMED_S, 0.0)
+        self.assertEqual(campad.PINCH_MIN_HOLD_S, 0.0)
 
 
 class TestTouchdownGate(Base):
@@ -257,6 +258,71 @@ class TestPinchArmed(Base):
         for k in range(3):
             eng.update(frame(LM), 2.00 + 0.033 * k)
         self.assertFalse(eng.pinched)
+
+
+class TestPinchMinHold(Base):
+    def _run(self, eng, st, n, pinch=0.10, flags=(False,) * 4, start=0.1):
+        out = []
+        for k in range(n):
+            st["flags"] = list(flags)
+            st["pinch"] = pinch
+            t = start + 0.033 * k
+            c, click, _info = eng.update(frame(LM), t)
+            out.append((t, len(c), bool(click), eng.pinched))
+        return out
+
+    def test_off_by_default_click_starts_with_pinch(self):
+        eng, st = self.engine([False] * 4, pinch=0.10)
+        rows = self._run(eng, st, 6)
+        self.assertTrue(rows[-1][2])
+        first_click = next(r[0] for r in rows if r[2])
+        first_pinch = next(r[0] for r in rows if r[3])
+        self.assertLess(first_click - first_pinch, 0.15)
+
+    def test_min_hold_delays_the_click(self):
+        campad.PINCH_MIN_HOLD_S = 0.20
+        eng, st = self.engine([False] * 4, pinch=0.10)
+        rows = self._run(eng, st, 12)
+        first_pinch = next(r[0] for r in rows if r[3])
+        clicks = [r for r in rows if r[2]]
+        self.assertTrue(clicks)
+        self.assertGreaterEqual(clicks[0][0] - first_pinch, 0.20 - 1e-9)
+        early = [r for r in rows if r[2] and r[0] - first_pinch < 0.20 - 1e-9]
+        self.assertEqual(early, [])
+
+    def test_short_pinch_makes_no_click_and_no_stuck_press(self):
+        campad.PINCH_MIN_HOLD_S = 0.30
+        eng, st = self.engine([False] * 4, pinch=0.10)
+        self._run(eng, st, 3)                 # pinch starts, then released early
+        st["pinch"] = 0.40
+        t = 0.1 + 0.033 * 3
+        c, click, _info = eng.update(frame(LM), t)
+        self.assertFalse(eng.pinched)
+        self.assertFalse(click)
+        rows = self._run(eng, st, 10, pinch=0.40, start=0.1 + 0.033 * 4)
+        self.assertTrue(all(not r[2] for r in rows))
+        self.assertFalse(eng.pinched)
+
+    def test_long_pinch_clicks_then_releases(self):
+        campad.PINCH_MIN_HOLD_S = 0.20
+        eng, st = self.engine([False] * 4, pinch=0.10)
+        rows = self._run(eng, st, 12)
+        self.assertTrue(any(r[2] for r in rows))
+        rows = self._run(eng, st, 5, pinch=0.40, start=0.1 + 0.033 * 12)
+        self.assertTrue(all(not r[2] for r in rows[-2:]))
+
+    def test_second_pinch_starts_a_new_hold(self):
+        campad.PINCH_MIN_HOLD_S = 0.20
+        eng, st = self.engine([False] * 4, pinch=0.10)
+        self._run(eng, st, 3)
+        st["pinch"] = 0.40
+        eng.update(frame(LM), 0.199)
+        self.assertFalse(eng.pinched)
+        rows = self._run(eng, st, 12, pinch=0.10, start=0.1 + 0.033 * 4)
+        first_pinch = next(r[0] for r in rows if r[3])
+        clicks = [r[0] for r in rows if r[2]]
+        self.assertTrue(clicks)
+        self.assertGreaterEqual(clicks[0] - first_pinch, 0.20 - 1e-9)
 
 
 class TestSwipeLatch(Base):

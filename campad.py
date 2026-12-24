@@ -227,6 +227,10 @@ PINCH_QUIET_S = 0.30       # a pinch may only START after this long at <= 1 cont
 # index finger flag (flags[0]) was ON at some frame in the previous
 # PINCH_ARMED_S seconds. A pinch start while count > 0 is unchanged.
 PINCH_ARMED_S = 0.0
+# PINCH_MIN_HOLD_S: candidate rule, default 0 = off. When > 0, the click is
+# emitted (BTN_LEFT down) only after the pinch has been true for at least
+# PINCH_MIN_HOLD_S seconds. A pinch released earlier produces no click.
+PINCH_MIN_HOLD_S = 0.0
 # Foreshortening gate for the pinch. Measured as 2D palm length (wrist 0 -> index MCP
 # 9) / palm width (index MCP 5 -> pinky MCP 17): on the guided session it reads
 # 0.77-0.90 for fingers pointing at the lens and >= 1.42 for every real pinch frame.
@@ -717,6 +721,7 @@ class GestureEngine:
         self.cur_flags = [False] * 4              # ON flags of the last analysed frame
         self.slow_since = None                    # t when the hand became slow (settle)
         self.index_on_hist = deque()              # frame times with flags[0] ON (PINCH_ARMED_S)
+        self.pinch_since = None                   # t when the pinch went True (PINCH_MIN_HOLD_S)
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
@@ -746,6 +751,7 @@ class GestureEngine:
         if state == self.pinched:
             return
         self.pinched = state
+        self.pinch_since = t if state else None
         # Fingers drift while the thumb closes/opens: rewind to where the pointer was
         # just before, and hold it there for a moment.
         old = [p for ts, p in self.hist if ts <= t - PINCH_HOLD_S]
@@ -899,7 +905,10 @@ class GestureEngine:
         else:
             self.hist.clear()
 
-        click = self.pinched and n == 1
+        click = (self.pinched and n == 1
+                 and (PINCH_MIN_HOLD_S <= 0
+                      or (self.pinch_since is not None
+                          and t - self.pinch_since >= PINCH_MIN_HOLD_S)))
         self.last_out = (contacts, click)
         self._remember(t, contacts)
         return contacts, click, info
