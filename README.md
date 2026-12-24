@@ -1791,10 +1791,17 @@ step; else a Hyprland event within +/-0.5 s; else unexplained. Engine replay
 validity: session A count/click mismatches 0; Dec 22 partial 0 (both VALID,
 count cap 2). Steps over 100 px:
 
-- Session A: 29 -> v2 contact-driven 0, Hyprland event 2, unexplained 27 (with
-  g = 10.4 px/mm also 0 / 2 / 27); the old rule gave 4 / 2 / 23.
-- Dec 22 partial: 119 -> v2 contact-driven 11, Hyprland event 2, unexplained
-  106 (with g = 10.4 px/mm: 4 / 2 / 113); the old rule gave 79 / 2 / 38.
+- Session A: 29 -> v2 contact-driven 0, Hyprland event 2, not campad (device
+  not identified) 27 (with g = 10.4 px/mm also 0 / 2 / 27); the old rule gave
+  4 / 2 / 23.
+- Dec 22 partial: 119 -> v2 contact-driven 11, Hyprland event 2, not campad
+  (device not identified) 106 (with g = 10.4 px/mm: 4 / 2 / 113); the old rule
+  gave 79 / 2 / 38.
+- Renamed class: with session C's libinput file, 43 of 46 in-block steps over
+  100 px coincided with the real touchpad (event9). The old label
+  "unexplained" meant "not explained by campad frames", not "no device caused
+  it". Session A and the Dec 22 partial log have no libinput file, so their
+  steps in this class cannot be split by device.
 - Dec 22 trace frames 1220-1235 and +/-0.2 s of 40.905 s: count 1, click 1,
   flags 0000, pinch ratio 0.09-0.33 (replayed pinch True), n_hands 2 until
   frame 1223 then 1, hand_i 0 from frame 1221. Contact at (1383.5, 1196.1)
@@ -1918,10 +1925,10 @@ mismatches (cap 2), 0 click, 0 flag — VALID.
   rejected 0.5%, lost 46.0%. wrist v 0.556/0.778/0.866; fingertip v
   0.408/0.676/0.804 (n=2889). Steps >100 px: 24 -> 0 / 0 / 24. fps 30.0; max
   gap 45.3 ms, none >100 ms.
-- T4 REST (47.0 s, 1347 frames): 1 contact run at 440.70 s (0.43 s, count 2,
-  14 contact frames), 1 touch-down, 0 presses; hand state at the frame:
-  n_hands 1, hand_i 0, Left, count 2, flags 1100. Phantom by definition.
-  Detection 1.6%, rejected 0.0%, lost 98.4%. wrist v 0.758/0.776/0.810;
+- T4 REST (47.0 s, 1347 frames): one 0.43 s phantom contact run at 440.70 s
+  with count 2 (flags 1100, n_hands 1, hand_i 0, Left, 14 contact frames),
+  1 touch-down, 0 presses, in a window where detection was 1.6% (rejected
+  0.0%, lost 98.4%). Phantom by definition. wrist v 0.758/0.776/0.810;
   fingertip v 0.583/0.601/0.696 (n=21). Steps >100 px: 1 -> 0 / 1 / 0. fps
   30.0; max gap 41.2 ms.
 
@@ -1930,12 +1937,15 @@ validity at `PINCH_ARMED_S = 0` VALID (0 count mismatches cap 2, 0 click, 0
 flag). At `PINCH_ARMED_S = 1.0`: T1 47 -> 27 (lost 20; N 40; allowed loss 4.0
 -> fails), T2 6 -> 5, T3 15 -> 10, T4 0 -> 0. T2+T4 pooled 6 -> 5, removed 1
 (16.7%; needs >= 80% -> fails). Verdict as written: **NOT SUPPORTED**. Nothing
-adopted. Limits: N is the user's typed count, not ground truth (the default
-replay already has 47 T1 presses vs N 40); T2 has only 6 presses; the rule
-changes only pinch starts from count 0, so it cannot remove a press made while
-count > 0; T3 presses are outside the support rule; one session is thin; the
-latch comes from replay. The numbers cannot show which of the 47 T1 presses
-beyond N were unintended.
+adopted; `PINCH_ARMED_S` stays 0 (off). Decision: the index flag is not a
+usable discriminator for the user's clicks, because many intended presses
+start with it off (in T1 only 5 of 47 presses had the flag ON), and the rule
+would have removed 20 of the 47 T1 presses against a typed N of 40. Limits: N
+is the user's typed count, not ground truth (the default replay already has 47
+T1 presses vs N 40); T2 has only 6 presses; the rule changes only pinch starts
+from count 0, so it cannot remove a press made while count > 0; T3 presses are
+outside the support rule; one session is thin; the latch comes from replay.
+The numbers cannot show which of the 47 T1 presses beyond N were unintended.
 
 **Session C sensitivity and jitter (report only).** T2 cursor steps (n=2401):
 p50 0.00, p95 7.28, p99 45.10, max 277.95 px. Session A whole log (n=12048):
@@ -1969,8 +1979,9 @@ steps, 38 had real-touchpad event9 events, 4 had event20 only and 1 had none:
 the v2 rule uses only campad frames and Hyprland events, so it calls
 real-touchpad moves unexplained. The cursor file alone cannot separate which
 device moved the pointer; libinput can, but only with a ±0.2 s window and
-overlapping devices. Session A has no libinput file, so its 27 unexplained
-steps cannot be split between the real touchpad and other causes.
+overlapping devices. The class name in the v2 table is therefore "not campad
+(device not identified)". Session A and the Dec 22 partial log have no libinput
+file, so their steps in that class cannot be split by device.
 
 **Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
 exploratory, partial log, not session A, not blind).** The log started
