@@ -75,3 +75,13 @@ ran with no clamps; only the 40 mm strokes clamped. At +0.5, 15 mm is about
 394 px and ends about 205 px inside the screen edge. The clamp and cross-axis
 flags decide which strokes enter the medians. The earlier text above is left
 unchanged.
+
+## Live config sensitivity 0.3 (2026-12-24)
+
+While `device[campad-virtual-touchpad]:sensitivity = 0.3` is in
+`~/.config/hypr/UserConfigs/UserSettings.conf`, `gain_probe.py`'s default block
+runs `hyprctl reload` only, so the setting stays, and its pre-registered default
+validity check (each 5 and 20 mm/s cell must be 8.0-13.0 px/mm) will fail by
+design: the measured 0.3 gains on Dec 22 are 17.13 and 18.73 px/mm, so all
+four cells print INVALID and the probe prints PROBE INVALID. Read that as
+evidence that the sensitivity setting applied, not as a probe fault.
