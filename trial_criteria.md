@@ -1714,3 +1714,71 @@ mode, N prompt). No value, metric or rule is changed between C and D.
 .venv/bin/python replay_r5_rp3.py ~/.local/share/campad/recordings/live_<epoch>.npz \
   --cues ~/.local/share/campad/recordings/cues_<epoch>.json
 ```
+
+## CLICK_FOLLOWS_PINCH pre-registration (2026-12-24 22:12 IST; before building)
+
+Written before any code change or replay for this candidate.
+
+Evidence from session C step 1: 36 of 47 T1 releases happened after the pinch
+had ended; clicks outlived their pinch by up to 236 ms (T1) and 300 ms (T2);
+one 2,899 ms press (t = 64.354 s) spans two pinches.
+
+a) Every path in `GestureEngine.update` that returns the held last output
+(`self.last_out`), and whether it carries click = True (it carries the last
+click value, so if the last output had click True, the path keeps click True):
+- hand not tracked (`lm is None`), `self.lost < LOST_FRAMES` and `self.active`:
+  brief dropout hold; carries the held click value (True if last output was a
+  click).
+- hand lost (`lm is None`), `self.lost >= LOST_FRAMES`, `self.active` and
+  `t - self.last_add_t < MIN_CONTACT_S`: too-young hold; carries the held
+  click value.
+- `PREFIX_ONLY` reject path: carries the held click value (default off).
+- count debounce while undecided (`self.cand != self.active` and
+  `self.cand_frames < need`, not `TRACK_WHILE_UNDECIDED` or no active): carries
+  the held click value.
+- `MIN_CONTACT_S` deferral (`self.cand < self.active` and
+  `t - self.last_add_t < MIN_CONTACT_S`): carries the held click value.
+- `TOUCHDOWN_GATE` / `INDEX_REQUIRED_TOUCHDOWN` / `TOUCHDOWN_SETTLE`
+  deferrals when active == 0: carry the held click value (normally False when
+  active == 0).
+All these held paths can keep click True after the pinch state is False.
+
+b) Candidate CLICK_FOLLOWS_PINCH: a module constant in `campad.py`, default
+False. When True, in the current frame with a tracked hand (`lm is not None`)
+and `self.pinched` False, click is False at once, even if contacts are being
+held. The hand-loss hold (`lm is None`, hand not detected) is unchanged, so a
+drag is not dropped by a tracking gap. Contact positions and counts are
+unchanged. The held click must not come back later from a stale
+`self.last_out`: when the candidate masks click to False on a tracked-hand
+frame, it stores that False as the last output.
+
+c) Registered evaluation, replay only. Validity first at default: the replay
+must reproduce the logged count (capped at --cap 2), click and flags exactly
+on every frame. Metrics and conditions:
+- (i) click outlives pinch by at most 1 frame in at least 95% of presses with
+  a tracked hand. Definitions: a default press is a click-True run
+  [press frame, release frame R) where R is the first click-False frame after
+  the run (or the last frame + 1); E is the first frame after the last
+  pinch-True frame of that press (pinch state from replay); outlive frames =
+  max(0, R_new - E) using the candidate's first click-False frame after the
+  press start; a press is "with a tracked hand" when every frame from the
+  press frame through the default release frame R inclusive has `lm is not
+  None` (hand detected). Presses with a hand-loss frame are reported
+  separately and are not in the 95% denominator.
+- (ii) no press is removed: candidate press count is at least the default
+  press count in the whole log (a drop is a bug); per-block counts reported.
+- (iii) report presses split in two (previously merged): a default press run
+  that becomes two or more candidate click runs (click False for at least one
+  frame, then click True again before the default release), with time and gap
+  (example: the 64.354 s press); and whether T1 presses stay within
+  N-2 .. N+3, with the count.
+- (iv) no default press longer than 500 ms (press frame to release frame) is
+  split by a brief pinch gap.
+- (v) T2 + T4 presses unchanged (per-block counts equal default). This is a
+  release-timing fix, not a stray-press cure.
+Run on session C (with TASKS cues, cap 2), the Dec 22 partial log (cap 2) and
+session A (cap 2).
+
+d) Unit tests: pinch ends while the count debounce is pending (click False
+same frame); hand lost (unchanged); pinch ends during MIN_CONTACT_S (click
+False, contact held); a long drag (no split). Nothing is adopted.
