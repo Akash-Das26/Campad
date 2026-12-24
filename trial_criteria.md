@@ -1498,3 +1498,49 @@ Commands for the session and its analysis:
 .venv/bin/python replay_armed.py ~/.local/share/campad/recordings/live_<epoch>.npz \
   --cues ~/.local/share/campad/recordings/cues_<epoch>.json --seconds 1.0
 ```
+
+## Press duration rule (pre-registered 2026-12-24 17:18 IST; offline, replay only)
+
+Written before any per-press table, candidate replay or code change is computed.
+Hypothesis (built after seeing session C, so it is a hypothesis only): unintended
+presses are short. Session C: T1 47 presses vs typed N 40, p50 268 ms; T2 stray
+presses 64, 365 and 2364 ms (the 2364 ms one is not short); T3 presses 31, 400
+and 3927 ms. n is small.
+
+- Press = click false -> true frame (the first frame counts as after false).
+  Press duration = time from the press frame to the first frame where click is
+  false (ms). Blocks and windows as in session C (block window = [cue start,
+  min(cue end + 2.0 s, next cue start)]).
+- Per press in session C, all blocks: duration, block, started from lifted
+  (count at the previous frame == 0; else "inside run"), index flag flags[0] at
+  the press frame, latch state (replayed pinch False -> True frame at or before
+  the press; latched at count-0 touch-down if logged count there is 0), release
+  cause at the first frame where click is false, fixed priority: hand lost
+  (n_hands == 0), contact lifted (count == 0), count changed, other finger flag
+  ON, pinch ratio > PINCH_OFF, other.
+- Likely candidates for the 7 T1 excess presses (N is a typed count, so this is
+  inferred): the 7 T1 presses with the shortest duration (ties: earlier time).
+- Candidate rule PINCH_MIN_HOLD_S (default 0 = off), only values 0.12, 0.20 and
+  0.30 s, no sweep: the click is emitted (BTN_LEFT down) only after the pinch
+  has been true for at least PINCH_MIN_HOLD_S seconds; a pinch released earlier
+  produces no click. Added click latency = new press frame time minus the
+  default press frame time for the same press (ms), matched to the nearest
+  default press at or before the new press within 0.6 s; unmatched default
+  presses are removed. The delay applies to every intended click; a drag start
+  is delayed by the same amount. The click-release behaviour (no press at all,
+  or a stuck press) is stated from the code and tested.
+- Validity first: at PINCH_MIN_HOLD_S = 0 the replay must reproduce the logged
+  count (capped at 2), click and flags on every frame (0 mismatches), the same
+  check as replay_armed.py. If not valid, no claim for that log.
+- Pre-registered support rule (session C TASKS cues): a value counts as
+  supported only if (a) removed = default T2+T4 presses - new T2+T4 presses is
+  at least 50% of default T2+T4 presses, AND (b) new T1 presses >= 0.90 * N - 1
+  (one press of tolerance; N = 40 typed, threshold 35), AND the added click
+  latency is reported. If N is missing or 0, (b) fails.
+- Also report from session C: T1, T2 and T3 presses shorter than each of 0.12,
+  0.20 and 0.30 s.
+- Same replay on the Dec 22 partial log (live_1797962866_partial.npz, cap 2) and
+  session A (live_1798023753.npz, cap 2), descriptive only: they have no
+  intended counts, so only validity, default vs new press counts, removed and
+  latency are reported.
+- Nothing is adopted automatically.
