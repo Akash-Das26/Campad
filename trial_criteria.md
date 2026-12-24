@@ -1782,3 +1782,75 @@ session A (cap 2).
 d) Unit tests: pinch ends while the count debounce is pending (click False
 same frame); hand lost (unchanged); pinch ends during MIN_CONTACT_S (click
 False, contact held); a long drag (no split). Nothing is adopted.
+
+## Session D amendment: T5 DOUBLE-CLICK added; RP3 dropped (pre-registered 2026-12-24 22:20 IST; before T5 code is built and before session D is run)
+
+Written after session C and after the CLICK_FOLLOWS_PINCH replay was computed,
+before T5 code exists and before session D is run. Final for session D.
+
+a) Session D script: T1-T4 stay exactly as registered and in the same order.
+T5 is appended after T4:
+- Cue type `T5 DOUBLE-CLICK`; plan length 70 s = a 10 s GET READY phase
+  followed by a 60 s DOUBLE-CLICK phase. Text: "Double-click 10 times: two
+  quick clicks each, about 3 s between doubles. Count your doubles." At the
+  end `trial_cues.py` prompts "How many double-clicks did you make?" with the
+  same typed-N mechanism as T1, 60 s to answer.
+- The T5 task window for press counts is the 60 s DOUBLE-CLICK phase, plus the
+  usual 2 s reaction at the end; the 10 s GET READY phase is not in the T5
+  press window.
+- TASKS script version 4.
+- Intended presses in T5 = 2 x N5, where N5 is the typed number from the
+  prompt. N5 is typed, not truth. If the prompt has no valid answer, 2 x N5,
+  extra and missing presses cannot be computed.
+- Session plan length: T1 120 + T2 120 + T3 180 + T4 45 + T5 70 = 535 s of
+  cue time; plus up to 60 s for the T1 prompt and up to 60 s for the T5
+  prompt (maximum 655 s).
+
+b) T5 metrics (stated now): presses versus 2 x N5; pairs versus N5; extra and
+missing presses; press durations; per-press pinch trigger ratio. Definitions:
+- pair: two consecutive T5 presses whose press times (click ON frame) are
+  less than 0.6 s apart; greedy pairing from the earliest unpaired press (a
+  press is in at most one pair). Pairs compared with N5.
+- extra = max(0, pressed - 2*N5); missing = max(0, 2*N5 - pressed).
+- press duration = press frame to the first click-False frame after the run
+  (ms).
+- pinch trigger ratio: per press, trigger frames L-1 and L where L is the last
+  pinch latch frame (replayed pinch False -> True) at or before the press
+  frame; min trigger ratio = min of the logged `pinch` at L-1 and L (same
+  definition as session C step 2). Report per press and as summary
+  (p50/p95/min/max).
+- Evaluation by replay on T5: default, R5 (`PINCH_ON = 0.20`, `PINCH_OFF =
+  0.35`), `PINCH_MIN_HOLD_S` (0.12, 0.20, 0.30), CLICK_FOLLOWS_PINCH (True).
+  Validity first at default: the replay must reproduce the logged count
+  (capped at 2), click and flags exactly.
+
+c) Support rules added BEFORE D (written after session C; labelled so):
+- R5 on session D: base rule unchanged (removes >= 50% of default T2+T4
+  presses; T1 >= 0.90*N - 1) AND new T5 rule: keeps at least 90% of intended
+  T5 presses with one press of tolerance: T5 new presses >= 0.90*(2*N5) - 1.
+  If N5 is missing, the T5 condition fails.
+- PINCH_MIN_HOLD_S values 0.12, 0.20, 0.30 on session D: base rule unchanged
+  AND the same T5 rule (T5 new presses >= 0.90*(2*N5) - 1; missing N5 fails).
+- CLICK_FOLLOWS_PINCH on session D: the Step 2 rules (valid; click outlives
+  pinch by <= 1 frame in >= 95% of tracked-hand presses; no press removed; no
+  press > 500 ms split; T2+T4 unchanged; splits and T1 range reported) AND T5
+  rule: must not lose any T5 press (T5 new presses >= default T5 presses) and
+  must not lower the pair count (T5 new pairs >= default T5 pairs). If there
+  is no T5 cue, the T5 rule is not applicable.
+- RP3 is dropped from further testing; it is not evaluated on session D.
+
+d) All earlier rules and values stay as registered (R5 0.20; min-hold 0.12,
+0.20, 0.30; support rules for T1, T2, T4; T1-T4 windows and order; safe mode;
+the typed-N prompt). "Supported on two sessions" only if the same candidate
+(same value, same metric, same rule, nothing changed between C and D) passes
+on C and on D. R5 has no T5 data for C, so R5 can be at most "supported on D,
+passed C". One session can show no more than "worth testing again"; nothing
+is adopted automatically.
+
+e) Code to update: `trial_cues.py` (TASKS script version 4, T5 cue and
+prompt), `run_trial.py` (verify TASKS still passes the right flags; total
+session length printed), `analyse_live.py` scoring for T5, and the replay
+tools (`replay_armed.py`, `replay_min_hold.py`, `replay_r5_rp3.py` with R5
+only, `replay_click_follows.py`, and a new `replay_t5.py` for the T5 metrics).
+Fake-clock tests for T5 and the typed-N prompt (typed, empty, timeout).
+The typed N is not truth. Commands are printed for the user.
