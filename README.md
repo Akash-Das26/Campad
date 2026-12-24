@@ -170,6 +170,7 @@ and are complete. It runs no analysis.
 .venv/bin/python run_trial.py --script B
 .venv/bin/python run_trial.py --script B2
 .venv/bin/python run_trial.py --script FREE --minutes 10 --note "baseline"
+.venv/bin/python run_trial.py --script TASKS --note "SESSION-C: task-structured"
 # optional: --no-hypr, --no-cursor, --sticky-hand, --hypr-config PATH
 # script B/B2: --with-4finger --with-vertical
 ```
@@ -307,7 +308,8 @@ Offline tests (run with `-W error::ResourceWarning`):
     test_foreshorten test_no_overwrite test_candidates test_live_log \
     test_analyse_live test_smoke test_hypr_events test_trial_cues \
     test_trial_score test_run_trial test_cursor_log test_replay_roi \
-    test_calib_placement test_gain_probe test_compile_all test_campad_mark
+    test_calib_placement test_gain_probe test_compile_all test_campad_mark \
+    test_replay_armed
 ```
 
 ## Hyprland configuration
@@ -1759,7 +1761,8 @@ marks_3000.txt`; the no-session test wrote `marks_fallback.txt` and notified
 wrote `2026-12-23T16:58:02Z mark FAILED: cannot write ...` to
 `marks_errors.log` and notified `mark FAILED: cannot write ...`; an unwritable
 data dir exited 1 and notified `mark FAILED: cannot create ...`; the 9 existing
-`test_campad_mark.py` tests pass against the proposed copy.
+`test_campad_mark.py` tests passed against the proposed copy. Applied and
+installed on 2026-12-24; see "Mark script v2 applied" below.
 
 **Sensitivity proposal (Step 6, 2026-12-23; no config edit).** Existing line in
 `~/.config/hypr/UserConfigs/UserSettings.conf` line 18:
@@ -1778,7 +1781,97 @@ cursor steps (five logs, 8 cues, n=1275 steps) p95 1.00 px, max 33.14 px; scaled
 by 1.8 (sensitivity 0.3): p95 1.80 px, max 59.65 px; scaled by 2.15
 (sensitivity 0.4): p95 2.15 px, max 71.25 px. This is an estimate: libinput
 acceleration is not linear and the cursor samples are integer pixels at 20 Hz.
-Wait for the user's OK before changing config.
+Applied on 2026-12-24; see "Sensitivity 0.3 applied" below.
+
+**Cursor-step classification v2 (offline; pre-registered 2026-12-24 16:40 IST;
+report only).** Rule in `trial_criteria.md`: contact-driven only if the contact
+displacement in the +/-0.10 s around the step, times 20.8 px/mm (default gain
+10.4 px/mm with up to 2.0x for acceleration), is at least 50% of the cursor
+step; else a Hyprland event within +/-0.5 s; else unexplained. Engine replay
+validity: session A count/click mismatches 0; Dec 22 partial 0 (both VALID,
+count cap 2). Steps over 100 px:
+
+- Session A: 29 -> v2 contact-driven 0, Hyprland event 2, unexplained 27 (with
+  g = 10.4 px/mm also 0 / 2 / 27); the old rule gave 4 / 2 / 23.
+- Dec 22 partial: 119 -> v2 contact-driven 11, Hyprland event 2, unexplained
+  106 (with g = 10.4 px/mm: 4 / 2 / 113); the old rule gave 79 / 2 / 38.
+- Dec 22 trace frames 1220-1235 and +/-0.2 s of 40.905 s: count 1, click 1,
+  flags 0000, pinch ratio 0.09-0.33 (replayed pinch True), n_hands 2 until
+  frame 1223 then 1, hand_i 0 from frame 1221. Contact at (1383.5, 1196.1)
+  pad units = (69.18, 59.81) mm at frame 1220, then near (440, 916) pad units
+  = (22.0, 45.8) mm from frame 1224; per-frame displacement 0.03-1.90 mm
+  (0.07-1.16 mm over frames 1224-1235). Around each of the five steps the
+  contact displacement in +/-0.10 s is 1.898 mm at 40.805 s (implied 19.7 px
+  at 10.4, 39.5 px at 20.8), 0.649 mm at 40.855 s (6.8 / 13.5 px), 0.125 mm at
+  40.905 s (1.3 / 2.6 px), 0.065 mm at 40.955 s (0.7 / 1.3 px) and 0.127 mm
+  at 41.009 s (1.3 / 2.6 px). Cursor rows: 40.805 s (254,243) step 120.1 px;
+  40.855 s (1,205) 255.8 px; 40.905 s (1918,815) 2011.7 px; 40.955 s (1,290)
+  1987.6 px; 41.009 s (1,229) 61.0 px. No Hyprland events in 40.0-41.5 s. So
+  contact movement cannot explain the 2011.7 px step (0.13% of it at 20.8
+  px/mm). Candidates and the data that would separate them: cursor sampler
+  artifact (`hyprctl cursorpos` transient; needs a faster sampler or raw
+  input events); Hyprland drag of a window (needs Hyprland debug log or window
+  geometry); edge-clamp alternation at x = 1 and x = 1918 (needs Hyprland
+  cursor warp/clamp log); another pointing device (needs libinput
+  debug-events); other. Report only.
+
+**Mark script v2 applied (2026-12-24).** Repo copy `scripts/campad-mark.sh`
+(commit `4e01019`): failures write a UTC line to `marks_errors.log`, exit 1
+and notify `mark FAILED: ...`; time formatting pins `LC_ALL=C`; success
+notifies `mark -> <file>`. `test_campad_mark.py` has 13 tests, all pass. Old
+installed copy backed up to
+`~/.config/hypr/scripts/campad-mark.sh.bak-20261224` (1211 bytes); new
+installed copy 1627 bytes, mode 755, `cmp` identical to the repo copy. One
+test of the installed copy with a temp `CAMPAD_DATA_DIR` wrote
+`marks_fallback.txt` (one timestamp) and showed the notification text
+`-a campad mark -> marks_fallback.txt`; the temp folder was removed. The
+Hyprland bind was not triggered.
+
+**Sensitivity 0.3 applied (2026-12-24).** Backup:
+`~/.config/hypr/UserConfigs/UserSettings.conf.bak-20261224`. Lines 18-20 of
+`UserSettings.conf` are now:
+`device[campad-virtual-touchpad]:tap-to-click = false`,
+`# campad: pointer gain, measured 1.8x at 0.3 (probes.md); remove to revert`,
+`device[campad-virtual-touchpad]:sensitivity = 0.3`. `hyprctl reload` replied
+`ok`; `hyprctl configerrors` printed nothing. Revert: delete or comment the
+comment and the sensitivity line (or copy the backup back), run
+`hyprctl reload`, then start campad again. While the line exists,
+`gain_probe.py`'s default block fails its 8.0-13.0 px/mm validity check by
+design (see `probes.md`). Campad was not started.
+
+**Session C design (pre-registered 2026-12-24 16:44 IST; built, not run).**
+Task-structured session in `trial_criteria.md`: safe mode (`--max-contacts
+2`), same loggers as FREE, mark key active, empty workspace. Blocks: `T1
+CLICK` 120 s (click about 20 times; then the terminal prompt "How many clicks
+did you make on purpose?" saves the typed number or "no answer" with a
+timestamp in the cue JSON, 60 s to answer), `T2 NO-CLICK` 120 s, `T3 NATURAL`
+180 s (press the mark key on unwanted events), `T4 REST` 45 s. `trial_cues.py
+--script TASKS` (script_version 3), `run_trial.py --script TASKS --note TEXT`
+(accepts `--note` for FREE and TASKS). Metrics are pre-registered: presses in
+T1 vs N; presses/min in T2 and T4 with per-press duration, index flag, pinch
+latch at count-0 touch-down, hand state; touch-downs in T4; contact lifts/min
+in T2; detection/rejected/lost % per block; T3 marks with ranked events before
+each. `analyse_live.py --cues` scores TASKS blocks and filters `--marks` to
+the T3 window when a T3 cue is present. Candidate rule `PINCH_ARMED_S`
+(default 0 = off; tests in `test_candidates.py`) lets a pinch start from
+count 0 only if the index flag was ON in the previous 1.0 s. `replay_armed.py`
+replays the engine, checks validity first (default replay must match logged
+click, flags and count capped at 2 on every frame), then compares
+`PINCH_ARMED_S = 1.0` against default: supported only if T2+T4 presses fall
+by at least 80% and T1 loses at most 10% of N (at least 1 press tolerance).
+One session of about 8 minutes is thin; the result is descriptive only and
+nothing is adopted automatically. Commands:
+
+```bash
+.venv/bin/python run_trial.py --script TASKS --note "SESSION-C: task-structured"
+.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json \
+  --marks ~/.local/share/campad/recordings/marks_<epoch>.txt \
+  --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log \
+  --cursor ~/.local/share/campad/recordings/cursor_<epoch>.csv
+.venv/bin/python replay_armed.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json --seconds 1.0
+```
 
 **Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
 exploratory, partial log, not session A, not blind).** The log started
