@@ -1378,3 +1378,40 @@ is named. Offline only; no code, config or engine change; report numbers only
 - For session A's steps over 100 px: same classification (contact-driven /
   Hyprland event within +/-0.5 s / unexplained) and presses within +/-0.5 s
   (as in Step 3).
+
+## Cursor-step classification v2 (pre-registered 2026-12-24 16:40 IST; offline; report only)
+
+Written before any v2 number is computed. Logs: Dec 22 partial
+`live_1797962866_partial.npz` with `cursor_1797962866.csv` and
+`hypr_1797962866.log`; session A `live_1798023753.npz` with
+`cursor_1798023752.csv` and `hypr_1798023752.log`. The old rule (contact-driven
+when a frame within 0.10 s had count > 0) is replaced; no tuning.
+
+- Cursor step: two consecutive cursor samples (wall time, x, y); step time t =
+  wall time of the later sample; log time tl = t - `started`; step size in px
+  (Euclidean).
+- Window: log frames with ts in [tl - 0.10, tl + 0.10] s.
+- Contact displacement d: use the `contacts` array of frames with `count > 0`
+  in the window (pad units; `PAD_RES` = 20 units per mm). For each contact
+  slot j (0..MAX_CONTACTS-1) with finite x,y on at least two frames in the
+  window, d_j in mm = Euclidean distance between its first and its last finite
+  position in the window divided by 20. d = max over slots; d = 0 when no slot
+  has two finite frames.
+- Measured default gain g = 10.4 px/mm; allow up to 2.0x for acceleration, so
+  g_max = 20.8 px/mm.
+- Contact-driven: d * 20.8 >= 0.50 * step size. Report the same test with
+  g = 10.4 as well.
+- Else Hyprland-event-driven: a non-comment line in `hypr_<epoch>.log` has
+  event log time (event epoch - `started`) within +/-0.5 s of tl.
+- Else unexplained. Priority fixed: contact-driven, then Hyprland event, then
+  unexplained.
+- Apply to both logs; count steps over 100 px per class and compare with the
+  old rule for information only.
+- Dec 22 trace, frames 1220-1235: per frame contact x,y in pad units and mm,
+  displacement from the previous frame in mm, implied px at 10.4 and 20.8
+  px/mm, click, logged and replayed pinch state, pinch ratio, count, flags,
+  hand centre; and every cursor sample within +/-0.2 s of 40.905 s. Engine
+  replay as in the session A analysis: `GestureEngine(640/480)` on accepted
+  `lm`, `None` on frames with `hand_i < 0`, `t = ts`, count capped at 2;
+  validity first (must match logged count and click on every frame). Report
+  candidates for the 2,011 px step and what data would separate them.
