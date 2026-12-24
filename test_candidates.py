@@ -21,7 +21,7 @@ class Base(unittest.TestCase):
     KEYS = ("TOUCHDOWN_GATE", "PINCH_RELEASE_FRAMES", "PINCH_OTHERS_MIN",
             "SWIPE_LATCH", "INDEX_REQUIRED_TOUCHDOWN", "PREFIX_ONLY",
             "TOUCHDOWN_SETTLE", "TOUCHDOWN_SETTLE_SPEED", "TOUCHDOWN_SETTLE_S",
-            "SETTLE_MIN_CONTACTS")
+            "SETTLE_MIN_CONTACTS", "PINCH_ARMED_S")
 
     def setUp(self):
         self._saved = {k: getattr(campad, k) for k in self.KEYS}
@@ -54,6 +54,7 @@ class TestDefaults(Base):
         self.assertEqual(campad.TOUCHDOWN_SETTLE_SPEED, 0.20)
         self.assertEqual(campad.TOUCHDOWN_SETTLE_S, 0.15)
         self.assertEqual(campad.SETTLE_MIN_CONTACTS, 1)
+        self.assertEqual(campad.PINCH_ARMED_S, 0.0)
 
 
 class TestTouchdownGate(Base):
@@ -198,6 +199,64 @@ class TestIndexPatterns(Base):
             eng.update(frame(LM), 0.1 + 0.033 * k)
         self.assertTrue(eng.pinched)
         self.assertEqual(eng.active, 1)
+
+
+class TestPinchArmed(Base):
+    def test_off_by_default_allows_pinch_without_index(self):
+        campad.PINCH_ARMED_S = 0.0
+        eng, st = self.engine([False] * 4, pinch=0.10)
+        for k in range(3):
+            eng.update(frame(LM), 0.1 + 0.033 * k)
+        self.assertTrue(eng.pinched)
+
+    def test_blocks_pinch_from_count_0_without_recent_index(self):
+        campad.PINCH_ARMED_S = 1.0
+        eng, st = self.engine([True, False, False, False], pinch=0.50)
+        eng.update(frame(LM), 0.10)                    # index ON at 0.10 s only
+        st["flags"] = [False] * 4
+        st["pinch"] = 0.10
+        for k in range(3):                             # t >= 1.3 s: index ON too old
+            eng.update(frame(LM), 1.30 + 0.033 * k)
+        self.assertFalse(eng.pinched)
+        self.assertEqual(eng.active, 0)
+
+    def test_allows_pinch_when_index_was_on_within_window(self):
+        campad.PINCH_ARMED_S = 1.0
+        eng, st = self.engine([True, False, False, False], pinch=0.50)
+        eng.update(frame(LM), 0.50)                    # index ON at 0.50 s
+        st["flags"] = [False] * 4
+        st["pinch"] = 0.10
+        for k in range(3):                             # t = 1.0..1.066 s: within 1.0 s
+            eng.update(frame(LM), 1.00 + 0.033 * k)
+        self.assertTrue(eng.pinched)
+
+    def test_pinch_start_while_count_positive_is_unchanged(self):
+        campad.PINCH_ARMED_S = 1.0
+        eng, st = self.engine([True, False, False, False], pinch=0.50)
+        for k in range(4):                             # 1 contact active, index ON
+            c, _cl, _i = eng.update(frame(LM), 0.10 + 0.033 * k)
+        self.assertEqual(len(c), 1)
+        st["flags"] = [False] * 4                      # index OFF, pad still at 1
+        st["pinch"] = 0.10
+        for k in range(3):                             # > 1.0 s later: index ON too old
+            eng.update(frame(LM), 2.00 + 0.033 * k)
+        self.assertTrue(eng.pinched, "active count > 0: existing pinch rules apply")
+
+    def test_arm_window_starts_at_count_0(self):
+        campad.PINCH_ARMED_S = 1.0
+        eng, st = self.engine([True, False, False, False], pinch=0.50)
+        for k in range(4):
+            eng.update(frame(LM), 0.10 + 0.033 * k)
+        self.assertEqual(eng.active, 1)
+        # lift to 0, then wait > 1 s with index OFF, then try a pinch
+        st["flags"] = [False] * 4
+        for k in range(8):
+            eng.update(frame(LM), 0.50 + 0.033 * k)
+        self.assertEqual(eng.active, 0)
+        st["pinch"] = 0.10
+        for k in range(3):
+            eng.update(frame(LM), 2.00 + 0.033 * k)
+        self.assertFalse(eng.pinched)
 
 
 class TestSwipeLatch(Base):

@@ -61,10 +61,31 @@ def ready_reason(ready_file=None, force=False):
             "start campad first (with --ready-file) or pass --force" % path)
 
 
-def cue(cid, ctype, text, duration, expect=None, phases=None):
-    return dict(cue_id=cid, type=ctype, text=text, duration=float(duration),
-                expect=dict(expect or {}),
-                phases=[dict(text=t, duration=float(d)) for t, d in (phases or [(text, duration)])])
+def cue(cid, ctype, text, duration, expect=None, phases=None, ask=None):
+    out = dict(cue_id=cid, type=ctype, text=text, duration=float(duration),
+               expect=dict(expect or {}),
+               phases=[dict(text=t, duration=float(d)) for t, d in (phases or [(text, duration)])])
+    if ask is not None:
+        out["ask"] = dict(ask)
+    return out
+
+
+def script_tasks():
+    """Session C, task-structured (pre-registered in trial_criteria.md)."""
+    out = []
+
+    def add(ctype, text, duration, ask=None):
+        out.append(cue(len(out) + 1, ctype, text, duration, ask=ask))
+    add("T1 CLICK",
+        "Click on purpose, about 20 times, anywhere on an empty workspace. Count your clicks.",
+        120, ask=dict(text="How many clicks did you make on purpose?", timeout=60.0))
+    add("T2 NO-CLICK",
+        "Move the pointer and scroll with two fingers. Do NOT click.", 120)
+    add("T3 NATURAL",
+        "Use the computer as usual with the camera pointer. Press the mark key when something unwanted happens.",
+        180)
+    add("T4 REST", "Hands off, in your lap, out of the frame.", 45)
+    return out
 
 
 def script_a():
@@ -210,8 +231,37 @@ def write_json(path, obj):
             os.unlink(tmp)
 
 
+def terminal_asker(question, timeout):
+    """Read one line from stdin within timeout seconds. None on timeout or EOF."""
+    import select
+    sys.stdout.write("    >>> %s (answer within %d s, then Enter) <<<\n"
+                     % (question, int(timeout)))
+    sys.stdout.flush()
+    deadline = time.monotonic() + float(timeout)
+    try:
+        fd = sys.stdin.fileno()
+    except (OSError, ValueError, AttributeError):
+        return None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            sys.stdout.write("    (no answer: time is up)\n")
+            sys.stdout.flush()
+            return None
+        try:
+            ready, _, _ = select.select([fd], [], [], min(remaining, 0.5))
+        except (OSError, ValueError):
+            return None
+        if not ready:
+            continue
+        line = sys.stdin.readline()
+        if line == "":
+            return None
+        return line.rstrip("\n")
+
+
 def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
-             notify=None, printer=print, script_version=1):
+             notify=None, printer=print, script_version=1, asker=None):
     """Play a cue plan. Clock and sleep can be fakes for tests.
 
     The cue JSON is written at start, after every cue, and in the finally block
@@ -249,6 +299,34 @@ def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
             c1 = float(clock())
             item = dict(cue_id=c["cue_id"], type=c["type"], text=c["text"],
                         start=c0, end=c1, expect=dict(c["expect"]), phases=phases)
+            ask = c.get("ask")
+            if ask:
+                q = ask["text"]
+                tout = float(ask.get("timeout", 60.0))
+                asked_at = float(clock())
+                printer(banner(q))
+                notify(q)
+                if asker is None:
+                    raw, status = None, "timeout"
+                else:
+                    raw = asker(q, tout)
+                    status = "timeout"
+                if raw is not None:
+                    stripped = raw.strip()
+                    if stripped == "":
+                        status = "empty"
+                    elif stripped.isdigit():
+                        status = "answered"
+                    else:
+                        status = "invalid"
+                answered_at = float(clock())
+                n_ans = int(raw.strip()) if status == "answered" else None
+                shown = (raw.strip() if status in ("answered", "invalid")
+                         else "no answer")
+                item["answer"] = dict(question=q, asked_at=asked_at,
+                                      answered_at=answered_at, timeout=tout,
+                                      text=shown, n=n_ans, status=status)
+                printer("    answer: %s" % shown)
             recorded.append(item)
             write_json(out_path, snapshot())
             printer("  cue %d (%s) done: %.2f s" % (c["cue_id"], c["type"], c1 - c0))
@@ -263,7 +341,7 @@ def run_plan(cues, out_path=None, clock=time.time, sleep=time.sleep,
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Scripted live-trial cue tool")
-    ap.add_argument("--script", choices=("A", "A2", "B", "B2"), default="A")
+    ap.add_argument("--script", choices=("A", "A2", "B", "B2", "TASKS"), default="A")
     ap.add_argument("--with-4finger", action="store_true",
                     help="script B: add 4-finger left/right swipe cues")
     ap.add_argument("--with-vertical", action="store_true",
@@ -290,9 +368,13 @@ def main(argv=None):
         cues = script_a2()
     elif args.script == "B":
         cues = script_b(args.with_4finger, args.with_vertical)
+    elif args.script == "TASKS":
+        if args.with_4finger or args.with_vertical:
+            ap.error("--with-4finger/--with-vertical are only for script B/B2")
+        cues = script_tasks()
     else:
         cues = script_b2(args.with_4finger, args.with_vertical)
-    version = 2 if args.script in ("A2", "B2") else 1
+    version = 2 if args.script in ("A2", "B2") else (3 if args.script == "TASKS" else 1)
     total = sum(c["duration"] for c in cues)
     print("script %s: %d cues, %.1f s total" % (args.script, len(cues), total))
     notify = make_notifier(not args.no_notify and not args.fake_clock)
@@ -306,11 +388,13 @@ def main(argv=None):
             state["t"] += float(dt)
         data, path = run_plan(cues, out_path=args.out, clock=fake_clock,
                               sleep=fake_sleep, notify=lambda _t: False,
-                              printer=lambda _t: None, script_version=version)
+                              printer=lambda _t: None, script_version=version,
+                              asker=None)
         print("fake-clock run saved: %s (%d cues)" % (path, len(data["cues"])))
         return 0
     try:
-        run_plan(cues, out_path=args.out, notify=notify, script_version=version)
+        run_plan(cues, out_path=args.out, notify=notify, script_version=version,
+                 asker=terminal_asker if args.script == "TASKS" else None)
     except KeyboardInterrupt:
         print("\nstopped by user; partial cue file saved")
         return 130

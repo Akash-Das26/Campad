@@ -1081,6 +1081,48 @@ def press_release_pairs(data):
     return pairs
 
 
+TASKS_TYPES = ("T1 CLICK", "T2 NO-CLICK", "T3 NATURAL", "T4 REST")
+
+
+def replay_latch_frames(data):
+    """Replay GestureEngine on logged accepted lm for TASKS pinch-latch detail."""
+    if "lm" not in data or "hand_i" not in data:
+        return None
+    ts = data["ts"].astype(float)
+    lm = data["lm"].astype(float)
+    hi = data["hand_i"].astype(int)
+    n = len(ts)
+    eng = campad.GestureEngine(640.0 / 480.0)
+    r_cnt = np.zeros(n, dtype=int)
+    r_clk = np.zeros(n, dtype=bool)
+    r_flg = np.zeros((n, 4), dtype=bool)
+    latch = np.full(n, -1, dtype=int)
+    cur = -1
+    prev = False
+    for k in range(n):
+        lmk = ([(float(x), float(y)) for x, y in lm[k]]
+               if hi[k] >= 0 and np.isfinite(lm[k]).all() else None)
+        contacts, click, info = eng.update(lmk, float(ts[k]))
+        r_cnt[k] = len(contacts)
+        r_clk[k] = bool(click)
+        fl = info.get("flags") if lmk is not None else None
+        r_flg[k] = np.array(fl, bool) if fl else np.zeros(4, bool)
+        if eng.pinched and not prev:
+            cur = k
+        if not eng.pinched:
+            cur = -1
+        latch[k] = cur
+        prev = eng.pinched
+    cnt = data["count"].astype(int)
+    cap = int(cnt.max()) if n else 0
+    m_clk = int(np.sum(r_clk != data["click"].astype(bool)))
+    m_flg = int(np.sum(np.any(r_flg != data["flags"].astype(bool), axis=1)))
+    m_cnt = int(np.sum(np.minimum(r_cnt, cap) != cnt))
+    return dict(valid=(m_clk == 0 and m_flg == 0 and m_cnt == 0),
+                m_clk=m_clk, m_flg=m_flg, m_cnt=m_cnt, cap=cap,
+                latch=latch, r_cnt=r_cnt, r_clk=r_clk)
+
+
 def _in(t, a, b):
     return a <= t <= b
 
@@ -1135,6 +1177,9 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
     out = []
     next_starts = [float(cues[i + 1]["start"]) if i + 1 < len(cues) else None
                    for i in range(len(cues))]
+    tasks_cues = any(c.get("type") in TASKS_TYPES for c in cues)
+    replay = replay_latch_frames(data) if tasks_cues else None
+    tasks_used_presses = set()
     for ci, c in enumerate(cues):
         w0 = float(c["start"]) - started
         w1 = float(c["end"]) + REACTION_S - started
@@ -1179,7 +1224,62 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
         else:
             row["extra_finger_frames"] = None
         row["hand_counts"] = window_hand(data, w0, w1)
-        if ctype == "OUT":
+        if ctype in TASKS_TYPES:
+            row["success"] = None
+            wp = [t for t in wp if float(t) not in tasks_used_presses]
+            tasks_used_presses.update(float(t) for t in wp)
+            row["presses"] = wp
+            dur_s = max(float(w1 - w0), 1e-9)
+            row["block_s"] = dur_s
+            row["presses_per_min"] = len(wp) / (dur_s / 60.0)
+            row["touchdowns"] = len(wruns)
+            lifts = row["contact_lifts"]
+            row["lifts_per_min"] = ((lifts / (dur_s / 60.0))
+                                    if lifts is not None else None)
+            fw = row["frames_window"]
+            nd = row.get("frames_no_detection")
+            rj = row.get("frames_rejected_hand")
+            row["pct_detected"] = row["pct_rejected"] = row["pct_lost"] = None
+            if fw > 0 and nd is not None and rj is not None:
+                row["pct_detected"] = 100.0 * (fw - nd - rj) / fw
+                row["pct_rejected"] = 100.0 * rj / fw
+                row["pct_lost"] = 100.0 * nd / fw
+            click_arr = data["click"].astype(bool)
+            pidx = np.flatnonzero(click_arr & ~np.r_[False, click_arr[:-1]])
+            nh_arr = data["n_hands"].astype(int) if "n_hands" in data else None
+            hi_arr = data["hand_i"].astype(int) if "hand_i" in data else None
+            fl_arr = data["flags"].astype(bool) if "flags" in data else None
+            details = []
+            for p in pidx:
+                tp = float(ts[p])
+                if not _in(tp, w0, w1):
+                    continue
+                j = int(p) + 1
+                while j < len(ts) and click_arr[j]:
+                    j += 1
+                dms = (float(ts[j]) - tp) * 1000.0 if j < len(ts) else None
+                latched = None
+                if replay is not None and replay["valid"]:
+                    lf = int(replay["latch"][p])
+                    latched = bool(lf >= 0 and count[lf] == 0)
+                details.append(dict(
+                    t=round(tp, 3),
+                    dur_ms=None if dms is None else round(dms, 1),
+                    index_flag=(bool(fl_arr[p, 0]) if fl_arr is not None else None),
+                    latched_zero=latched,
+                    n_hands=None if nh_arr is None else int(nh_arr[p]),
+                    hand_i=None if hi_arr is None else int(hi_arr[p]),
+                    count=int(count[p]),
+                    flags=("".join("1" if v else "0" for v in fl_arr[p])
+                           if fl_arr is not None else None)))
+            row["press_details"] = details
+            ans = c.get("answer") or {}
+            row["n_answer"] = ans.get("n") if isinstance(ans, dict) else None
+            row["n_answer_text"] = ans.get("text") if isinstance(ans, dict) else None
+            row["presses_minus_n"] = ((len(wp) - row["n_answer"])
+                                      if (ctype == "T1 CLICK"
+                                          and row["n_answer"] is not None) else None)
+        elif ctype == "OUT":
             row["success"] = len(wruns) == 0
         elif ctype == "ENTER":
             want = int(exp.get("contacts", 0))
@@ -1391,7 +1491,7 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
                 whole_script_n3_per_min=whole_per_min,
                 pooled_jitter=pooled_stats, fragmentation=fragmentation,
                 frame_gap_p50=res["fps"]["gap_p50"],
-                frame_gap_p95=res["fps"]["gap_p95"])
+                frame_gap_p95=res["fps"]["gap_p95"], replay=replay)
 
 
 def report_cues(data, res, sc, cues_path, hypr_path=None, cursor_path=None,
@@ -1409,6 +1509,12 @@ def report_cues(data, res, sc, cues_path, hypr_path=None, cursor_path=None,
     ok = sum(1 for r in sc["rows"] if r.get("success") is True)
     fail = sum(1 for r in sc["rows"] if r.get("success") is False)
     lines.append("    cues: %d  pass: %d  fail: %d" % (len(sc["rows"]), ok, fail))
+    rep = sc.get("replay")
+    if rep is not None:
+        lines.append("    engine replay (TASKS press latch): count mismatches %d (cap %d), "
+                     "click mismatches %d, flag mismatches %d -> %s"
+                     % (rep["m_cnt"], rep["cap"], rep["m_clk"], rep["m_flg"],
+                        "VALID" if rep["valid"] else "INVALID"))
     lines.append("    stray presses outside CLICK/DOUBLE-CLICK/DRAG windows: %d" % len(sc["stray"]))
     for t in sc["stray"]:
         lines.append("        at log t=%.2f s" % t)
@@ -1447,6 +1553,32 @@ def report_cues(data, res, sc, cues_path, hypr_path=None, cursor_path=None,
         lines.append("    cue %-2s %-12s %s  t=%.2f-%.2f  runs=%d presses=%d releases=%d"
                      % (r["cue_id"], r["type"], tag, r["start"], r["end"],
                         len(r["runs"]), len(r["presses"]), len(r["releases"])))
+        if r["type"] in TASKS_TYPES:
+            lines.append("        block duration=%.1f s presses=%d (%.2f/min) touchdowns=%d "
+                         "lifts=%s (%.2f/min)"
+                         % (r["block_s"], len(r["presses"]), r["presses_per_min"],
+                            r["touchdowns"],
+                            "n/a" if r["contact_lifts"] is None else r["contact_lifts"],
+                            r["lifts_per_min"] or 0.0))
+            if r.get("pct_detected") is not None:
+                lines.append("        frames=%d detected=%.1f%% rejected=%.1f%% lost=%.1f%%"
+                             % (r["frames_window"], r["pct_detected"],
+                                r["pct_rejected"], r["pct_lost"]))
+            if r["type"] == "T1 CLICK":
+                if r.get("n_answer") is not None:
+                    lines.append("        N (typed)=%d presses-N=%+d"
+                                 % (r["n_answer"], r["presses_minus_n"]))
+                else:
+                    lines.append("        N (typed)=no answer (%s); presses-N not computable"
+                                 % r.get("n_answer_text"))
+            for pd in r.get("press_details", []):
+                lines.append("        press t=%.3fs dur=%s ms index=%s latch_count0=%s "
+                             "n_hands=%s hand_i=%s count=%d flags=%s"
+                             % (pd["t"],
+                                "none" if pd["dur_ms"] is None else "%.1f" % pd["dur_ms"],
+                                pd["index_flag"], pd["latched_zero"],
+                                pd["n_hands"], pd["hand_i"], pd["count"],
+                                pd["flags"]))
         extra = r.get("extra_finger_frames")
         if extra is not None:
             lines.append("        intended_max=%d extra_finger_frames=%d"
@@ -1678,6 +1810,23 @@ def main(argv):
                   "time span (%.3f .. %.3f). Wrong marks file for this log? "
                   "marks_<epoch>.txt belongs to live_<epoch>.npz."
                   % (len(marks_vals), marks_path, started, end), file=sys.stderr)
+        tasks_cd = None
+        if cues_path is not None and os.path.exists(cues_path):
+            cd = load_cues(cues_path)
+            if any(c.get("type") == "T3 NATURAL" for c in cd["cues"]):
+                tasks_cd = cd
+        if tasks_cd is not None and started is not None:
+            cl = tasks_cd["cues"]
+            i3 = next(i for i, c in enumerate(cl) if c.get("type") == "T3 NATURAL")
+            w0 = float(cl[i3]["start"]) - started
+            w1 = float(cl[i3]["end"]) + REACTION_S - started
+            if i3 + 1 < len(cl):
+                w1 = min(w1, float(cl[i3 + 1]["start"]) - started)
+            a3, b3 = started + w0, started + w1
+            in_t3 = [m for m in marks_vals if a3 <= m <= b3]
+            print("(m) T3 NATURAL window %.1f..%.1f s: %d of %d marks are in T3"
+                  % (w0, w1, len(in_t3), len(marks_vals)))
+            marks_vals = in_t3
         print(report_marks(data, res, marks_vals,
                            cursor=cursor, path=marks_path))
     if cues_path is not None:

@@ -397,6 +397,60 @@ class TestAnalyseLive(unittest.TestCase):
                                               [started + end_t + 100.0])
             self.assertIn("OUTSIDE LOG WINDOW", text3)
 
+    def test_tasks_cues_scoring_and_t3_marks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_tasks.npz")
+            s = Synth()
+            contact_k = {1, 2, 3, 6, 7, 16, 17}
+            click_k = {1, 3, 6, 16}
+            for k in range(20):
+                t = 0.1 * k
+                n_c = 1 if k in contact_k else 0
+                s.add(t, n_c, click=(k in click_k),
+                      contacts=([(400.0, 400.0)] if n_c else []))
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            started = float(data["started"])
+            cues = [
+                dict(cue_id=1, type="T1 CLICK", text="t1", start=started + 0.0,
+                     end=started + 0.4, expect={}, phases=[],
+                     answer=dict(question="q", asked_at=started + 0.4,
+                                 answered_at=started + 0.5, timeout=60.0,
+                                 text="5", n=5, status="answered")),
+                dict(cue_id=2, type="T2 NO-CLICK", text="t2", start=started + 0.5,
+                     end=started + 0.9, expect={}, phases=[]),
+                dict(cue_id=3, type="T3 NATURAL", text="t3", start=started + 1.0,
+                     end=started + 1.4, expect={}, phases=[]),
+                dict(cue_id=4, type="T4 REST", text="t4", start=started + 1.5,
+                     end=started + 1.9, expect={}, phases=[]),
+            ]
+            cues_data = dict(script_version=3, started=started, partial=False, cues=cues)
+            sc = analyse_live.score_cues(data, res, cues_data)
+            rows = {r["type"]: r for r in sc["rows"]}
+            self.assertEqual(len(rows["T1 CLICK"]["presses"]), 2)
+            self.assertEqual(rows["T1 CLICK"]["n_answer"], 5)
+            self.assertEqual(rows["T1 CLICK"]["presses_minus_n"], -3)
+            self.assertEqual(len(rows["T2 NO-CLICK"]["presses"]), 1)
+            self.assertEqual(rows["T4 REST"]["touchdowns"], 1)
+            self.assertIsNotNone(rows["T4 REST"]["pct_detected"])
+            cp = os.path.join(tmp, "cues_tasks.json")
+            with open(cp, "w", encoding="utf-8") as fh:
+                json.dump(cues_data, fh)
+            mp = os.path.join(tmp, "marks_x.txt")
+            with open(mp, "w", encoding="utf-8") as fh:
+                fh.write("%.3f\n%.3f\n" % (started + 0.3, started + 1.2))
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
+                os.path.abspath(__file__)), "analyse_live.py"), path,
+                "--cues", cp, "--marks", mp], capture_output=True, text=True,
+                timeout=180)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("N (typed)=5 presses-N=-3", out.stdout)
+            self.assertIn("T2 NO-CLICK", out.stdout)
+            self.assertIn("block duration=", out.stdout)
+            self.assertIn("1 of 2 marks are in T3", out.stdout)
+            self.assertIn("(m) marks from", out.stdout)
+
     def test_marks_empty_file_and_load_marks(self):
         with tempfile.TemporaryDirectory() as tmp:
             mp = os.path.join(tmp, "marks_x.txt")

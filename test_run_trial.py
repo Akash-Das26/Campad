@@ -409,7 +409,70 @@ class TestRunTrial(unittest.TestCase):
         with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
             run_trial.main(["--script", "A", "--note", "x"])
         self.assertEqual(cm.exception.code, 2)
-        self.assertIn("--note is only for script FREE", err.getvalue())
+        self.assertIn("--note is only for script FREE or TASKS", err.getvalue())
+
+    def test_tasks_mode_safe_mode_note_and_cues(self):
+        rc, out, err = self._run("TASKS", ready_timeout=5.0,
+                                 note="SESSION-C: task-structured")
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertIn("--max-contacts", argv)
+        self.assertEqual(argv[argv.index("--max-contacts") + 1], "2")
+        self.assertIn("--note", argv)
+        self.assertEqual(argv[argv.index("--note") + 1],
+                         "SESSION-C: task-structured")
+        self.assertIn("--log", argv)
+        self.assertIn("--log-events", argv)
+        self.assertIn("--ready-file", argv)
+        with open(self.cues_argv_log) as fh:
+            cargv = fh.read().splitlines()
+        self.assertEqual(cargv[cargv.index("--script") + 1], "TASKS")
+        self.assertIn("live log:", out)
+        self.assertIn("cues:", out)
+        self.assertIn("hypr log:", out)
+        self.assertIn("cursor log:", out)
+        self.assertIn("complete", out)
+        self.assertIn("run_trial: note: SESSION-C: task-structured", out)
+        self._assert_no_children()
+
+    def test_tasks_ready_never_appears_aborts_and_kills_children(self):
+        os.environ["FAKE_CAMPAD_MODE"] = "never_ready"
+        rc, out, err = self._run("TASKS", ready_timeout=0.4)
+        self.assertEqual(rc, 1)
+        self.assertIn("ABORT", err)
+        self._assert_no_children()
+        self.assertFalse(any(f.startswith("cues_") for f in os.listdir(self.rec)))
+
+    def test_tasks_campad_crash_mid_run(self):
+        os.environ["FAKE_CAMPAD_MODE"] = "crash_mid"
+        os.environ["FAKE_CUES_SLEEP"] = "5"
+        rc, out, err = self._run("TASKS", ready_timeout=5.0)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("campad exited mid-trial", err)
+        self._assert_no_children()
+
+    def test_tasks_ctrl_c_during_cues(self):
+        os.environ["FAKE_CUES_SLEEP"] = "5"
+        old = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+
+        def send_int():
+            time.sleep(0.8)
+            os.kill(os.getpid(), signal.SIGINT)
+        th = threading.Thread(target=send_int, daemon=True)
+        th.start()
+        rc, out, err = self._run("TASKS", ready_timeout=5.0)
+        th.join(timeout=2.0)
+        self.assertEqual(rc, 130, err)
+        self.assertIn("interrupted", err)
+        self._assert_no_children()
+        cues = [f for f in os.listdir(self.rec) if f.startswith("cues_")]
+        self.assertEqual(len(cues), 1)
+        with open(os.path.join(self.rec, cues[0]), encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertTrue(data["partial"])
 
     def test_free_mode_waits_for_minutes(self):
         t0 = time.monotonic()

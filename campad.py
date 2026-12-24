@@ -222,6 +222,11 @@ PINCH_ON, PINCH_OFF = 0.24, 0.35
 PINCH_HOLD_S = 0.12        # freeze the pointer briefly when pinch toggles (hand drifts)
 PINCH_QUIET_S = 0.30       # a pinch may only START after this long at <= 1 contact
                            # (a 4-finger swipe records 1 false press without it)
+# PINCH_ARMED_S: candidate rule for session C, default 0 = off. When > 0, a
+# pinch may start while the engine active contact count is 0 only if the
+# index finger flag (flags[0]) was ON at some frame in the previous
+# PINCH_ARMED_S seconds. A pinch start while count > 0 is unchanged.
+PINCH_ARMED_S = 0.0
 # Foreshortening gate for the pinch. Measured as 2D palm length (wrist 0 -> index MCP
 # 9) / palm width (index MCP 5 -> pinky MCP 17): on the guided session it reads
 # 0.77-0.90 for fingers pointing at the lens and >= 1.42 for every real pinch frame.
@@ -711,6 +716,7 @@ class GestureEngine:
         self._hand_prev = None                    # (t, u, v) of the hand centre
         self.cur_flags = [False] * 4              # ON flags of the last analysed frame
         self.slow_since = None                    # t when the hand became slow (settle)
+        self.index_on_hist = deque()              # frame times with flags[0] ON (PINCH_ARMED_S)
 
     # -- hand analysis -------------------------------------------------------
     def _analyse(self, lm):
@@ -790,6 +796,8 @@ class GestureEngine:
             self.pinch_rel_frames = 0
             ok = (others == 0 and sum(flags) < 2 and ratios[0] > IDX_MIN
                   and pinch < PINCH_ON and self._quiet(t) and self._foreshort_ok())
+            if ok and PINCH_ARMED_S > 0 and self.active == 0:
+                ok = any(ts >= t - PINCH_ARMED_S for ts in self.index_on_hist)
             if ok and TOUCHDOWN_GATE and self.palm_ratio < TOUCHDOWN_RATIO_MIN:
                 ok = False
             self.pinch_frames = self.pinch_frames + 1 if ok else 0
@@ -830,6 +838,11 @@ class GestureEngine:
             self.slow_since = None
         self.dbg = (ratios, flags, pinch)
         self.cur_flags = list(flags)
+        if flags[0]:
+            self.index_on_hist.append(t)
+        while (self.index_on_hist
+               and self.index_on_hist[0] < t - max(PINCH_ARMED_S, 1.0)):
+            self.index_on_hist.popleft()
         self._update_pinch(ratios, flags, pinch, t)
         fingers = [0] if self.pinched else [i for i, f in enumerate(flags) if f]
         tips_uv = [to_uv(lm[TIPS[i]]) for i in fingers]

@@ -212,6 +212,113 @@ class TestTrialCues(unittest.TestCase):
             self.assertEqual(len(data["cues"]), len(trial_cues.script_b()))
             self.assertEqual(data["script_version"], 1)
 
+    def test_script_tasks_plan(self):
+        cues = trial_cues.script_tasks()
+        self.assertEqual([c["type"] for c in cues],
+                         ["T1 CLICK", "T2 NO-CLICK", "T3 NATURAL", "T4 REST"])
+        self.assertEqual([c["duration"] for c in cues], [120, 120, 180, 45])
+        self.assertEqual(cues[0]["text"],
+                         "Click on purpose, about 20 times, anywhere on an empty "
+                         "workspace. Count your clicks.")
+        self.assertEqual(cues[1]["text"],
+                         "Move the pointer and scroll with two fingers. Do NOT click.")
+        self.assertEqual(cues[2]["text"],
+                         "Use the computer as usual with the camera pointer. Press the "
+                         "mark key when something unwanted happens.")
+        self.assertEqual(cues[3]["text"], "Hands off, in your lap, out of the frame.")
+        self.assertEqual(cues[0]["ask"]["text"],
+                         "How many clicks did you make on purpose?")
+        self.assertEqual(cues[0]["ask"]["timeout"], 60.0)
+        self.assertTrue(all("ask" not in c for c in cues[1:]))
+        self.assertEqual(sum(c["duration"] for c in cues), 465)
+
+    def _run_tasks_prompt(self, response, advance=0.0):
+        state = {"t": 1000.0}
+
+        def clock():
+            return state["t"]
+
+        def sleep(dt):
+            state["t"] += dt
+
+        def asker(question, timeout):
+            self.assertEqual(question, "How many clicks did you make on purpose?")
+            self.assertEqual(timeout, 60.0)
+            state["t"] += advance
+            return response
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cues_tasks.json")
+            data, _ = trial_cues.run_plan(trial_cues.script_tasks(), out_path=path,
+                                          clock=clock, sleep=sleep,
+                                          notify=lambda _t: False,
+                                          printer=lambda _t: None, script_version=3,
+                                          asker=asker)
+            with open(path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+        item = data["cues"][0]
+        return data, loaded, item, path
+
+    def test_prompt_typed_number_saved_with_timestamp(self):
+        data, loaded, item, path = self._run_tasks_prompt("18", advance=2.5)
+        ans = item["answer"]
+        self.assertEqual(ans["n"], 18)
+        self.assertEqual(ans["text"], "18")
+        self.assertEqual(ans["status"], "answered")
+        self.assertEqual(ans["question"], "How many clicks did you make on purpose?")
+        self.assertGreater(ans["asked_at"], 1000.0)
+        self.assertAlmostEqual(ans["answered_at"] - ans["asked_at"], 2.5)
+        self.assertEqual(loaded["cues"][0]["answer"]["n"], 18)
+        self.assertEqual(loaded["script_version"], 3)
+        self.assertEqual(len(loaded["cues"]), 4)
+
+    def test_prompt_empty_is_no_answer(self):
+        _data, _loaded, item, _path = self._run_tasks_prompt("")
+        ans = item["answer"]
+        self.assertIsNone(ans["n"])
+        self.assertEqual(ans["text"], "no answer")
+        self.assertEqual(ans["status"], "empty")
+
+    def test_prompt_timeout_is_no_answer(self):
+        _data, _loaded, item, _path = self._run_tasks_prompt(None, advance=60.0)
+        ans = item["answer"]
+        self.assertIsNone(ans["n"])
+        self.assertEqual(ans["text"], "no answer")
+        self.assertEqual(ans["status"], "timeout")
+        self.assertAlmostEqual(ans["answered_at"] - ans["asked_at"], 60.0)
+
+    def test_prompt_without_asker_is_no_answer(self):
+        state = {"t": 1000.0}
+
+        def clock():
+            return state["t"]
+
+        def sleep(dt):
+            state["t"] += dt
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cues_tasks.json")
+            data, _ = trial_cues.run_plan(trial_cues.script_tasks(), out_path=path,
+                                          clock=clock, sleep=sleep,
+                                          notify=lambda _t: False,
+                                          printer=lambda _t: None, script_version=3)
+        ans = data["cues"][0]["answer"]
+        self.assertIsNone(ans["n"])
+        self.assertEqual(ans["text"], "no answer")
+
+    def test_cli_tasks_fake_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cues_TASKS.json")
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
+                os.path.abspath(__file__)), "trial_cues.py"), "--script", "TASKS",
+                "--fake-clock", "--out", path], capture_output=True, text=True,
+                timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("fake-clock run saved", out.stdout)
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            self.assertEqual(data["script_version"], 3)
+            self.assertEqual(len(data["cues"]), 4)
+            self.assertEqual(data["cues"][0]["answer"]["text"], "no answer")
+
     def test_cli_fake_clock_a2_and_b2_version_2(self):
         with tempfile.TemporaryDirectory() as tmp:
             for script, fn in (("A2", trial_cues.script_a2),

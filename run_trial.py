@@ -274,7 +274,7 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
     abort_reason = None
     campad_crashed = False
     cues_rc = None
-    if script != "FREE":
+    if script not in ("FREE", "TASKS"):
         print_gesture_lines(script, hypr_config)
     try:
         if not no_hypr:
@@ -282,7 +282,7 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
         if not no_cursor:
             cursor = subprocess.Popen([sys.executable, CURSOR], start_new_session=True)
         cmd = [sys.executable, CAMPAD]
-        if script in ("A", "FREE"):
+        if script in ("A", "FREE", "TASKS"):
             cmd += ["--max-contacts", "2"]
         if sticky_hand:
             cmd.append("--sticky-hand")
@@ -381,7 +381,7 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
 def main(argv=None):
     signal.signal(signal.SIGTERM, _term_handler)
     ap = argparse.ArgumentParser(description="One-command scripted trial or free-use launcher")
-    ap.add_argument("--script", choices=("A", "A2", "B", "B2", "FREE"), default="A")
+    ap.add_argument("--script", choices=("A", "A2", "B", "B2", "FREE", "TASKS"), default="A")
     ap.add_argument("--minutes", type=float, default=10.0,
                     help="FREE mode duration in minutes (default 10)")
     ap.add_argument("--with-4finger", action="store_true",
@@ -407,7 +407,7 @@ def main(argv=None):
     ap.add_argument("--tracking-conf", type=float, default=0.5,
                     help="HandLandmarker min_tracking_confidence (default 0.5)")
     ap.add_argument("--note", default="",
-                    help="FREE mode setup note (saved in the live log metadata and "
+                    help="FREE/TASKS setup note (saved in the live log metadata and "
                          "printed at the end), e.g. 'baseline' or 'screen tilted forward'")
     args = ap.parse_args(argv)
     for name in ("detect_conf", "presence_conf", "tracking_conf"):
@@ -420,8 +420,8 @@ def main(argv=None):
         ap.error("--minutes is only for script FREE")
     if args.script == "FREE" and args.minutes <= 0:
         ap.error("--minutes must be > 0")
-    if args.note and args.script != "FREE":
-        ap.error("--note is only for script FREE")
+    if args.note and args.script not in ("FREE", "TASKS"):
+        ap.error("--note is only for script FREE or TASKS")
     return run_trial(args.script, with_4finger=args.with_4finger,
                      with_vertical=args.with_vertical, no_hypr=args.no_hypr,
                      ready_timeout=args.ready_timeout,
