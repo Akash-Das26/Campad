@@ -1415,3 +1415,86 @@ when a frame within 0.10 s had count > 0) is replaced; no tuning.
   `lm`, `None` on frames with `hand_i < 0`, `t = ts`, count capped at 2;
   validity first (must match logged count and click on every frame). Report
   candidates for the 2,011 px step and what data would separate them.
+
+## Session C, task-structured (pre-registered 2026-12-24 16:44 IST; before building)
+
+Purpose: an intent signal that does not depend on tracking and does not rely on
+the user's memory. One session, about 8 minutes (4 blocks, 465 s of cue time).
+Safe mode `--max-contacts 2`; the same loggers as FREE (`hypr_events.py`,
+`cursor_log.py`, `campad.py --log --log-events --ready-file`); the mark key is
+active; empty workspace; other hand out of frame. Cue files have
+`script_version` 3. Each cue text is shown on screen as a large banner and
+sent with `notify-send`.
+
+Blocks in order:
+
+- `T1 CLICK`, 120 s: "Click on purpose, about 20 times, anywhere on an empty
+  workspace. Count your clicks." At the end of the block, `trial_cues.py`
+  prompts in the terminal: "How many clicks did you make on purpose?" and
+  saves the typed number with a timestamp in the cue JSON (60 s to answer;
+  "no answer" otherwise).
+- `T2 NO-CLICK`, 120 s: "Move the pointer and scroll with two fingers. Do NOT
+  click." Any press in T2 is unintended by definition.
+- `T3 NATURAL`, 180 s: "Use the computer as usual with the camera pointer.
+  Press the mark key when something unwanted happens."
+- `T4 REST`, 45 s: "Hands off, in your lap, out of the frame." Any contact or
+  press in T4 is phantom by definition.
+
+Block window = [cue start, min(cue end + 2.0 s, next cue start)] as for cues.
+Press = a `click` false->true frame (the first frame counts as after false).
+
+Metrics, fixed now:
+
+- presses in T1 versus N (the typed number; if "no answer", N is not known and
+  presses - N is not computable);
+- presses per minute in T2 and T4 with the block window in minutes; per press:
+  duration (press frame to the frame where `click` falls, ms), index flag
+  (`flags[0]`) at the press frame, whether the pinch latched at a touch-down
+  from count 0 (engine replay as below), and hand state (`n_hands`, `hand_i`,
+  `count`, `flags`);
+- touch-downs in T4 (`count > 0` after `count == 0`);
+- contact lifts per minute in T2 (`count > 0` to `count == 0`);
+- detection / rejected / lost % per block (detected = `n_hands > 0` and
+  `hand_i >= 0`; rejected = `n_hands > 0` and `hand_i == -1`; lost = `n_hands ==
+  0`; over frames in the block window);
+- marks in T3: marks in `marks_<epoch>.txt` with wall time in the T3 block
+  window; ranked event types before each mark (existing marks timeline, 3.0 s
+  window) with n; and the mark notification target file (`marks_<epoch>.txt`
+  or `marks_fallback.txt`) as printed by the mark script.
+
+Press details and pinch latch: replay `campad.GestureEngine(640/480)` on the
+logged accepted hand (`lm`, `None` where `hand_i < 0`, `t = ts`). Validity
+first: the replay must reproduce the logged `click` and `flags` on every frame
+and the logged `count` with count capped at 2 on every frame; otherwise
+INVALID and the latch value is not shown. Latch frame = last frame where the
+replayed pinch went False -> True at or before the press frame; latched at a
+touch-down from count 0 = latch frame exists and logged `count` at that frame
+is 0.
+
+Candidate rule, evaluated ONLY by offline replay on session C and adopted by
+nobody automatically: `PINCH_ARMED_S` (default 0 = off). When
+`PINCH_ARMED_S > 0`, a pinch may start while the engine active contact count
+is 0 only if the index finger flag `flags[0]` was ON at some analysed frame
+with timestamp in [t - PINCH_ARMED_S, t]. A pinch start while count > 0 keeps
+the existing rules. Evaluate `PINCH_ARMED_S = 1.0` against the default 0 with
+`replay_armed.py` on the session C log and cue JSON. Presses for the rule =
+`click` false->true frames in the replay inside the block windows. The rule
+counts as supported only if (a) it removes at least 80% of the default-replay
+presses in T2 + T4 pooled (removed = default count - armed count), and (b) it
+loses at most 10% of N in T1, with at least 1 press of tolerance (lost =
+default T1 presses - armed T1 presses; allowed loss = max(1, 0.10 * N)); N
+must be known (not "no answer") and N > 0. One session of about 8 minutes is
+thin; the result is descriptive, not proof.
+
+Commands for the session and its analysis:
+
+```bash
+.venv/bin/python run_trial.py --script TASKS --note "SESSION-C: task-structured"
+.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json \
+  --marks ~/.local/share/campad/recordings/marks_<epoch>.txt \
+  --hypr-events ~/.local/share/campad/recordings/hypr_<epoch>.log \
+  --cursor ~/.local/share/campad/recordings/cursor_<epoch>.csv
+.venv/bin/python replay_armed.py ~/.local/share/campad/recordings/live_<epoch>.npz \
+  --cues ~/.local/share/campad/recordings/cues_<epoch>.json --seconds 1.0
+```
