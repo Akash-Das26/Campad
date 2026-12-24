@@ -71,11 +71,16 @@ def cue(cid, ctype, text, duration, expect=None, phases=None, ask=None):
 
 
 def script_tasks():
-    """Session C, task-structured (pre-registered in trial_criteria.md)."""
+    """Session C/D, task-structured (pre-registered in trial_criteria.md).
+
+    T1-T4 stay in the registered order. T5 (added for session D) is a 10 s
+    GET READY phase followed by a 60 s DOUBLE-CLICK phase, then a typed-N
+    prompt. Script version 4.
+    """
     out = []
 
-    def add(ctype, text, duration, ask=None):
-        out.append(cue(len(out) + 1, ctype, text, duration, ask=ask))
+    def add(ctype, text, duration, ask=None, phases=None):
+        out.append(cue(len(out) + 1, ctype, text, duration, ask=ask, phases=phases))
     add("T1 CLICK",
         "Click on purpose, about 20 times, anywhere on an empty workspace. Count your clicks.",
         120, ask=dict(text="How many clicks did you make on purpose?", timeout=60.0))
@@ -85,6 +90,13 @@ def script_tasks():
         "Use the computer as usual with the camera pointer. Press the mark key when something unwanted happens.",
         180)
     add("T4 REST", "Hands off, in your lap, out of the frame.", 45)
+    t5 = ("Double-click 10 times: two quick clicks each, about 3 s "
+          "between doubles. Count your doubles.")
+    out.append(cue(len(out) + 1, "T5 DOUBLE-CLICK", t5, 70.0,
+                   phases=[("GET READY: " + t5, 10.0),
+                           ("DOUBLE-CLICK: " + t5, 60.0)],
+                   ask=dict(text="How many double-clicks did you make?",
+                            timeout=60.0)))
     return out
 
 
@@ -374,9 +386,14 @@ def main(argv=None):
         cues = script_tasks()
     else:
         cues = script_b2(args.with_4finger, args.with_vertical)
-    version = 2 if args.script in ("A2", "B2") else (3 if args.script == "TASKS" else 1)
+    version = 2 if args.script in ("A2", "B2") else (4 if args.script == "TASKS" else 1)
     total = sum(c["duration"] for c in cues)
+    ask_total = sum(float((c.get("ask") or {}).get("timeout", 60.0))
+                    for c in cues if c.get("ask"))
     print("script %s: %d cues, %.1f s total" % (args.script, len(cues), total))
+    if ask_total:
+        print("  typed-answer prompts: up to %.1f s more; max total %.1f s"
+              % (ask_total, total + ask_total))
     notify = make_notifier(not args.no_notify and not args.fake_clock)
     if args.fake_clock:
         state = {"t": 1700000000.0}

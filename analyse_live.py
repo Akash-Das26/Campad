@@ -1081,7 +1081,8 @@ def press_release_pairs(data):
     return pairs
 
 
-TASKS_TYPES = ("T1 CLICK", "T2 NO-CLICK", "T3 NATURAL", "T4 REST")
+TASKS_TYPES = ("T1 CLICK", "T2 NO-CLICK", "T3 NATURAL", "T4 REST",
+               "T5 DOUBLE-CLICK")
 
 
 def replay_latch_frames(data):
@@ -1125,6 +1126,33 @@ def replay_latch_frames(data):
 
 def _in(t, a, b):
     return a <= t <= b
+
+
+def _pair_times(times, gap_s=0.6):
+    """Greedy pairs of consecutive press times less than gap_s apart."""
+    t = sorted(float(x) for x in times)
+    pairs = []
+    i = 0
+    while i + 1 < len(t):
+        if t[i + 1] - t[i] < gap_s:
+            pairs.append((t[i], t[i + 1]))
+            i += 2
+        else:
+            i += 1
+    return pairs
+
+
+def _tasks_window(cue, next_start, started):
+    """Cue window [w0, w1] in log time. T5 starts at its 60 s task phase."""
+    w0 = float(cue["start"]) - started
+    if cue.get("type") == "T5 DOUBLE-CLICK":
+        phases = cue.get("phases") or []
+        if phases:
+            w0 = float(phases[-1]["start"]) - started
+    w1 = float(cue["end"]) + REACTION_S - started
+    if next_start is not None:
+        w1 = min(w1, next_start - started)
+    return w0, w1
 
 
 def _jitter(data, a, b):
@@ -1181,10 +1209,7 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
     replay = replay_latch_frames(data) if tasks_cues else None
     tasks_used_presses = set()
     for ci, c in enumerate(cues):
-        w0 = float(c["start"]) - started
-        w1 = float(c["end"]) + REACTION_S - started
-        if next_starts[ci] is not None:
-            w1 = min(w1, next_starts[ci] - started)
+        w0, w1 = _tasks_window(c, next_starts[ci], started)
         wruns = [r for r in runs if _in(r["start"], w0, w1)]
         wp = [t for t in presses if _in(t, w0, w1)]
         wrel = [t for t in releases if _in(t, w0, w1)]
@@ -1264,6 +1289,7 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
                     latched = bool(lf >= 0 and count[lf] == 0)
                 details.append(dict(
                     t=round(tp, 3),
+                    frame=int(p),
                     dur_ms=None if dms is None else round(dms, 1),
                     index_flag=(bool(fl_arr[p, 0]) if fl_arr is not None else None),
                     latched_zero=latched,
@@ -1279,6 +1305,39 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
             row["presses_minus_n"] = ((len(wp) - row["n_answer"])
                                       if (ctype == "T1 CLICK"
                                           and row["n_answer"] is not None) else None)
+            if ctype == "T5 DOUBLE-CLICK":
+                pairs = _pair_times(wp)
+                row["pairs"] = pairs
+                intended = (2 * row["n_answer"]
+                            if row["n_answer"] is not None else None)
+                row["intended_presses"] = intended
+                row["extra_presses"] = (max(0, len(wp) - intended)
+                                         if intended is not None else None)
+                row["missing_presses"] = (max(0, intended - len(wp))
+                                           if intended is not None else None)
+                trigs = []
+                if replay is not None and replay["valid"] and "pinch" in data:
+                    pinch_log = data["pinch"].astype(float)
+                    for pdd in details:
+                        p = int(pdd["frame"])
+                        L = (int(replay["latch"][p])
+                             if replay["latch"][p] >= 0 else -1)
+                        if L < 0:
+                            for j in range(p, -1, -1):
+                                if replay["latch"][j] >= 0:
+                                    L = int(replay["latch"][j])
+                                    break
+                        vals = []
+                        if L >= 0:
+                            if L >= 1:
+                                vals.append(float(pinch_log[L - 1]))
+                            vals.append(float(pinch_log[L]))
+                        vals = [v for v in vals if np.isfinite(v)]
+                        mt = float(min(vals)) if vals else None
+                        pdd["min_trigger_ratio"] = mt
+                        if mt is not None:
+                            trigs.append(mt)
+                row["trigger_ratios"] = trigs
         elif ctype == "OUT":
             row["success"] = len(wruns) == 0
         elif ctype == "ENTER":
@@ -1403,11 +1462,7 @@ def score_cues(data, res, cues_data, hypr_events=None, cursor=None, monitor=None
         out.append(row)
     # global counts
     def _win(i):
-        a = float(cues[i]["start"]) - started
-        b = float(cues[i]["end"]) + REACTION_S - started
-        if next_starts[i] is not None:
-            b = min(b, next_starts[i] - started)
-        return a, b
+        return _tasks_window(cues[i], next_starts[i], started)
     swipe_windows = [_win(i) for i, c in enumerate(cues)
                      if c.get("type") in ("SWIPE3", "SWIPE4")]
     nonswipe = [_win(i) for i, c in enumerate(cues)
@@ -1570,15 +1625,49 @@ def report_cues(data, res, sc, cues_path, hypr_path=None, cursor_path=None,
                                  % (r["n_answer"], r["presses_minus_n"]))
                 else:
                     lines.append("        N (typed)=no answer (%s); presses-N not computable"
+                                 % (r["n_answer_text"]))
+            if r["type"] == "T5 DOUBLE-CLICK":
+                if r.get("n_answer") is not None:
+                    lines.append("        N5 (typed, not truth)=%d intended presses=2 x N5=%d "
+                                 "presses=%d extra=%d missing=%d"
+                                 % (r["n_answer"], r["intended_presses"],
+                                    len(r["presses"]), r["extra_presses"],
+                                    r["missing_presses"]))
+                else:
+                    lines.append("        N5 (typed, not truth)=no answer (%s); intended "
+                                 "presses, extra and missing not computable"
                                  % r.get("n_answer_text"))
+                lines.append("        pairs (press gap < 0.6 s)=%d vs N5=%s"
+                             % (len(r.get("pairs") or []),
+                                "n/a" if r.get("n_answer") is None else r["n_answer"]))
+                durs = [pd.get("dur_ms") for pd in r.get("press_details", [])
+                        if pd.get("dur_ms") is not None]
+                if durs:
+                    lines.append("        press durations ms: n=%d min=%.1f p50=%.1f "
+                                 "p95=%.1f max=%.1f"
+                                 % (len(durs), min(durs),
+                                    float(np.percentile(durs, 50)),
+                                    float(np.percentile(durs, 95)), max(durs)))
+                trigs = r.get("trigger_ratios") or []
+                if trigs:
+                    lines.append("        min pinch trigger ratio: n=%d min=%.4f "
+                                 "p50=%.4f p95=%.4f max=%.4f"
+                                 % (len(trigs), min(trigs),
+                                    float(np.percentile(trigs, 50)),
+                                    float(np.percentile(trigs, 95)), max(trigs)))
+                else:
+                    lines.append("        min pinch trigger ratio: n=0 (no pinch "
+                                 "column or replay invalid)")
             for pd in r.get("press_details", []):
+                trigtxt = (" min_trig=%.4f" % pd["min_trigger_ratio"]
+                           if pd.get("min_trigger_ratio") is not None else "")
                 lines.append("        press t=%.3fs dur=%s ms index=%s latch_count0=%s "
-                             "n_hands=%s hand_i=%s count=%d flags=%s"
+                             "n_hands=%s hand_i=%s count=%d flags=%s%s"
                              % (pd["t"],
                                 "none" if pd["dur_ms"] is None else "%.1f" % pd["dur_ms"],
                                 pd["index_flag"], pd["latched_zero"],
                                 pd["n_hands"], pd["hand_i"], pd["count"],
-                                pd["flags"]))
+                                pd["flags"], trigtxt))
         extra = r.get("extra_finger_frames")
         if extra is not None:
             lines.append("        intended_max=%d extra_finger_frames=%d"

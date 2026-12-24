@@ -18,7 +18,8 @@ checks that the live log, cursor CSV and Hyprland log exist and are complete
 For scripted trials it prints the active Hyprland gesture lines (and warns for
 A2 if lines 108-112 are active; it never edits the config), runs trial_cues.py,
 stops campad first and checks the live log, cue JSON, cursor CSV and Hyprland
-log. It runs no analysis.
+log. TASKS (script version 4) includes T1-T5 and two typed questions (T1
+clicks, T5 double-clicks); the typed N is not truth. It runs no analysis.
 
 `--libinput-log PATH` is optional (off by default). It never runs sudo: it
 prints the exact command `sudo libinput debug-events > PATH 2>&1` for the user
@@ -335,6 +336,10 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
         else:
             print("run_trial: campad is ready; starting script %s cues" % script,
                   flush=True)
+            if script == "TASKS":
+                print("run_trial: TASKS asks two typed questions in this terminal "
+                      "(T1 clicks, T5 double-clicks); the typed N is not truth.",
+                      flush=True)
             ccmd = [sys.executable, CUES, "--script", script,
                     "--ready-file", ready_file]
             if script in ("B", "B2"):

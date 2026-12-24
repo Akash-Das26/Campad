@@ -215,8 +215,9 @@ class TestTrialCues(unittest.TestCase):
     def test_script_tasks_plan(self):
         cues = trial_cues.script_tasks()
         self.assertEqual([c["type"] for c in cues],
-                         ["T1 CLICK", "T2 NO-CLICK", "T3 NATURAL", "T4 REST"])
-        self.assertEqual([c["duration"] for c in cues], [120, 120, 180, 45])
+                         ["T1 CLICK", "T2 NO-CLICK", "T3 NATURAL", "T4 REST",
+                          "T5 DOUBLE-CLICK"])
+        self.assertEqual([c["duration"] for c in cues], [120, 120, 180, 45, 70])
         self.assertEqual(cues[0]["text"],
                          "Click on purpose, about 20 times, anywhere on an empty "
                          "workspace. Count your clicks.")
@@ -229,10 +230,45 @@ class TestTrialCues(unittest.TestCase):
         self.assertEqual(cues[0]["ask"]["text"],
                          "How many clicks did you make on purpose?")
         self.assertEqual(cues[0]["ask"]["timeout"], 60.0)
-        self.assertTrue(all("ask" not in c for c in cues[1:]))
-        self.assertEqual(sum(c["duration"] for c in cues), 465)
+        self.assertTrue(all("ask" not in c for c in cues[1:4]))
+        t5 = cues[4]
+        self.assertEqual(t5["text"],
+                         "Double-click 10 times: two quick clicks each, about 3 s "
+                         "between doubles. Count your doubles.")
+        self.assertEqual(t5["ask"]["text"],
+                         "How many double-clicks did you make?")
+        self.assertEqual(t5["ask"]["timeout"], 60.0)
+        self.assertEqual([p["duration"] for p in t5["phases"]], [10.0, 60.0])
+        self.assertIn("GET READY", t5["phases"][0]["text"])
+        self.assertIn("DOUBLE-CLICK", t5["phases"][1]["text"])
+        self.assertEqual(sum(c["duration"] for c in cues), 535)
 
-    def _run_tasks_prompt(self, response, advance=0.0):
+    def test_script_tasks_t5_fake_clock_timeline(self):
+        cues = trial_cues.script_tasks()
+        state = {"t": 1000.0}
+
+        def clock():
+            return state["t"]
+
+        def sleep(dt):
+            state["t"] += dt
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cues_t5.json")
+            data, _ = trial_cues.run_plan(cues, out_path=path, clock=clock,
+                                          sleep=sleep, notify=lambda _t: False,
+                                          printer=lambda _t: None,
+                                          script_version=4)
+        t5 = data["cues"][4]
+        self.assertEqual(t5["type"], "T5 DOUBLE-CLICK")
+        self.assertAlmostEqual(t5["start"], 1000.0 + 465.0)
+        self.assertEqual(len(t5["phases"]), 2)
+        self.assertAlmostEqual(t5["phases"][0]["start"], 1000.0 + 465.0)
+        self.assertAlmostEqual(t5["phases"][0]["end"], 1000.0 + 475.0)
+        self.assertAlmostEqual(t5["phases"][1]["start"], 1000.0 + 475.0)
+        self.assertAlmostEqual(t5["phases"][1]["end"], 1000.0 + 535.0)
+        self.assertAlmostEqual(t5["end"], 1000.0 + 535.0)
+
+    def _run_tasks_prompt(self, response, advance=0.0, response2="", advance2=0.0):
         state = {"t": 1000.0}
 
         def clock():
@@ -242,16 +278,19 @@ class TestTrialCues(unittest.TestCase):
             state["t"] += dt
 
         def asker(question, timeout):
-            self.assertEqual(question, "How many clicks did you make on purpose?")
             self.assertEqual(timeout, 60.0)
-            state["t"] += advance
-            return response
+            if question == "How many clicks did you make on purpose?":
+                state["t"] += advance
+                return response
+            self.assertEqual(question, "How many double-clicks did you make?")
+            state["t"] += advance2
+            return response2
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "cues_tasks.json")
             data, _ = trial_cues.run_plan(trial_cues.script_tasks(), out_path=path,
                                           clock=clock, sleep=sleep,
                                           notify=lambda _t: False,
-                                          printer=lambda _t: None, script_version=3,
+                                          printer=lambda _t: None, script_version=4,
                                           asker=asker)
             with open(path, encoding="utf-8") as fh:
                 loaded = json.load(fh)
@@ -268,8 +307,8 @@ class TestTrialCues(unittest.TestCase):
         self.assertGreater(ans["asked_at"], 1000.0)
         self.assertAlmostEqual(ans["answered_at"] - ans["asked_at"], 2.5)
         self.assertEqual(loaded["cues"][0]["answer"]["n"], 18)
-        self.assertEqual(loaded["script_version"], 3)
-        self.assertEqual(len(loaded["cues"]), 4)
+        self.assertEqual(loaded["script_version"], 4)
+        self.assertEqual(len(loaded["cues"]), 5)
 
     def test_prompt_empty_is_no_answer(self):
         _data, _loaded, item, _path = self._run_tasks_prompt("")
@@ -281,6 +320,35 @@ class TestTrialCues(unittest.TestCase):
     def test_prompt_timeout_is_no_answer(self):
         _data, _loaded, item, _path = self._run_tasks_prompt(None, advance=60.0)
         ans = item["answer"]
+        self.assertIsNone(ans["n"])
+        self.assertEqual(ans["text"], "no answer")
+        self.assertEqual(ans["status"], "timeout")
+        self.assertAlmostEqual(ans["answered_at"] - ans["asked_at"], 60.0)
+
+    def test_t5_prompt_typed_number_saved_with_timestamp(self):
+        data, loaded, _item, _path = self._run_tasks_prompt(
+            "18", advance=2.5, response2="7", advance2=3.0)
+        ans = data["cues"][4]["answer"]
+        self.assertEqual(ans["question"],
+                         "How many double-clicks did you make?")
+        self.assertEqual(ans["n"], 7)
+        self.assertEqual(ans["text"], "7")
+        self.assertEqual(ans["status"], "answered")
+        self.assertAlmostEqual(ans["answered_at"] - ans["asked_at"], 3.0)
+        self.assertEqual(loaded["cues"][4]["answer"]["n"], 7)
+
+    def test_t5_prompt_empty_is_no_answer(self):
+        data, _loaded, _item, _path = self._run_tasks_prompt(
+            "18", response2="")
+        ans = data["cues"][4]["answer"]
+        self.assertIsNone(ans["n"])
+        self.assertEqual(ans["text"], "no answer")
+        self.assertEqual(ans["status"], "empty")
+
+    def test_t5_prompt_timeout_is_no_answer(self):
+        data, _loaded, _item, _path = self._run_tasks_prompt(
+            "18", response2=None, advance2=60.0)
+        ans = data["cues"][4]["answer"]
         self.assertIsNone(ans["n"])
         self.assertEqual(ans["text"], "no answer")
         self.assertEqual(ans["status"], "timeout")
@@ -313,11 +381,14 @@ class TestTrialCues(unittest.TestCase):
                 timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertIn("fake-clock run saved", out.stdout)
+            self.assertIn("535.0 s total", out.stdout)
+            self.assertIn("max total 655.0 s", out.stdout)
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
-            self.assertEqual(data["script_version"], 3)
-            self.assertEqual(len(data["cues"]), 4)
+            self.assertEqual(data["script_version"], 4)
+            self.assertEqual(len(data["cues"]), 5)
             self.assertEqual(data["cues"][0]["answer"]["text"], "no answer")
+            self.assertEqual(data["cues"][4]["answer"]["text"], "no answer")
 
     def test_cli_fake_clock_a2_and_b2_version_2(self):
         with tempfile.TemporaryDirectory() as tmp:

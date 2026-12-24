@@ -122,6 +122,9 @@ def evaluate(data, cues_data, cap=2, engine_factory=None):
     n_replay = _replay(data, True, cap, engine_factory)
     d_press, d_rel = _runs(d["click"])
     n_press, n_rel = _runs(n_replay["click"])
+    d_t5 = replay_armed.t5_summary(data, cues_data, d["click"], d["pinched"])
+    n_t5 = replay_armed.t5_summary(data, cues_data, n_replay["click"],
+                                   n_replay["pinched"])
     cues = (cues_data or {}).get("cues", [])
     is_tasks = any(c.get("type") in TASKS_TYPES for c in cues)
     bm_d = _block_map(data, cues_data, d_press, ts) if is_tasks else {}
@@ -193,8 +196,13 @@ def evaluate(data, cues_data, cap=2, engine_factory=None):
     cond_t1_range = (bool(n_val is not None and n_val > 0
                           and (n_val - 2) <= len(t1_n) <= (n_val + 3))
                      if is_tasks else None)
+    cond_t5 = None
+    if n_t5 is not None:
+        cond_t5 = bool(n_t5["n_presses"] >= d_t5["n_presses"]
+                       and n_t5["n_pairs"] >= d_t5["n_pairs"])
     supported = bool(val["valid"] and is_tasks and cond_outlive
-                     and cond_no_removed and cond_no_long_split and cond_t24)
+                     and cond_no_removed and cond_no_long_split and cond_t24
+                     and (cond_t5 is not False))
     return dict(valid=val, is_tasks=is_tasks, default_total=len(d_press),
                 new_total=len(n_press), removed=len(d_press) - len(n_press),
                 missing_starts=missing_starts,
@@ -205,6 +213,7 @@ def evaluate(data, cues_data, cap=2, engine_factory=None):
                 cond_no_long_split=cond_no_long_split,
                 t1_default=len(t1_d), t1_new=len(t1_n), n=n_val,
                 cond_t1_range=cond_t1_range,
+                t5_default=d_t5, t5=n_t5, cond_t5=cond_t5,
                 t2_default=len(t2_d), t2_new=len(t2_n),
                 t4_default=len(t4_d), t4_new=len(t4_n), cond_t24=cond_t24,
                 detail=detail, supported=supported)
@@ -221,6 +230,9 @@ def report(path, ev):
     out.append("  default presses %d -> candidate presses %d (removed %d, added %d)"
                % (ev["default_total"], ev["new_total"], ev["removed"],
                   ev["new_total"] - ev["default_total"]))
+    if ev.get("t5_default") is not None:
+        out.append("  T5 default:")
+        out.extend(replay_armed.t5_lines(ev["t5_default"], "    "))
     if not v["valid"]:
         out.append("  result: INVALID replay; no claim")
         return "\n".join(out)
@@ -274,6 +286,11 @@ def report(path, ev):
                       ev["t4_new"], "yes" if ev["cond_t24"] else "no"))
     else:
         out.append("  (v) no TASKS cues: T2/T4 blocks not applicable")
+    if ev.get("t5") is not None:
+        out.append("  T5 result for CLICK_FOLLOWS_PINCH:")
+        out.extend(replay_armed.t5_lines(ev["t5"], "    "))
+        out.append("      T5 rule (no T5 press lost, pair count not lower): %s"
+                   % ("yes" if ev["cond_t5"] else "no"))
     if ev["is_tasks"]:
         out.append("  SUPPORTED (pre-registered rule): %s"
                    % ("YES" if ev["supported"] else "no"))

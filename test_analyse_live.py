@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -450,6 +451,72 @@ class TestAnalyseLive(unittest.TestCase):
             self.assertIn("block duration=", out.stdout)
             self.assertIn("1 of 2 marks are in T3", out.stdout)
             self.assertIn("(m) marks from", out.stdout)
+
+    def test_tasks_t5_double_click_scoring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "live_t5.npz")
+            s = Synth()
+            press_frames = {60, 65, 90, 95}
+            for k in range(120):
+                t = 0.1 * k
+                s.add(t, 1 if k in press_frames else 0,
+                      click=(k in press_frames),
+                      contacts=([(400.0, 400.0)] if k in press_frames else []),
+                      pinch=(0.20 if k in press_frames else 0.5),
+                      flags=(False, False, False, False))
+            s.build(path)
+            data = analyse_live.load(path)
+            res = analyse_live.analyse(data)
+            started = float(data["started"])
+            cues = [
+                dict(cue_id=1, type="T1 CLICK", text="t1", start=started + 0.0,
+                     end=started + 1.0, expect={}, phases=[],
+                     answer=dict(question="q", asked_at=started + 1.0,
+                                 answered_at=started + 1.1, timeout=60.0,
+                                 text="2", n=2, status="answered")),
+                dict(cue_id=2, type="T2 NO-CLICK", text="t2", start=started + 1.0,
+                     end=started + 2.0, expect={}, phases=[]),
+                dict(cue_id=3, type="T3 NATURAL", text="t3", start=started + 2.0,
+                     end=started + 3.0, expect={}, phases=[]),
+                dict(cue_id=4, type="T4 REST", text="t4", start=started + 3.0,
+                     end=started + 4.0, expect={}, phases=[]),
+                dict(cue_id=5, type="T5 DOUBLE-CLICK", text="t5",
+                     start=started + 4.0, end=started + 14.0, expect={},
+                     phases=[dict(text="GET READY", duration=1.0,
+                                  start=started + 4.0, end=started + 5.0),
+                             dict(text="DOUBLE-CLICK", duration=60.0,
+                                  start=started + 5.0, end=started + 14.0)],
+                     answer=dict(question="How many double-clicks did you make?",
+                                 asked_at=started + 14.0,
+                                 answered_at=started + 15.0, timeout=60.0,
+                                 text="2", n=2, status="answered")),
+            ]
+            cues_data = dict(script_version=4, started=started, partial=False,
+                             cues=cues)
+            n = len(data["ts"])
+            latch = np.full(n, -1, dtype=int)
+            for p in press_frames:
+                latch[p] = p
+            fake_rep = dict(valid=True, latch=latch, m_clk=0, m_flg=0,
+                            m_cnt=0, cap=2)
+            with mock.patch.object(analyse_live, "replay_latch_frames",
+                                   return_value=fake_rep):
+                sc = analyse_live.score_cues(data, res, cues_data)
+            rows = {r["type"]: r for r in sc["rows"]}
+            t5 = rows["T5 DOUBLE-CLICK"]
+            self.assertEqual(len(t5["presses"]), 4)
+            self.assertEqual(t5["n_answer"], 2)
+            self.assertEqual(t5["intended_presses"], 4)
+            self.assertEqual(t5["extra_presses"], 0)
+            self.assertEqual(t5["missing_presses"], 0)
+            self.assertEqual(len(t5["pairs"]), 2)
+            self.assertEqual(len(t5["trigger_ratios"]), 4)
+            self.assertTrue(all(abs(x - 0.20) < 1e-4
+                                for x in t5["trigger_ratios"]))
+            text = analyse_live.report_cues(data, res, sc, "cues.json")
+            self.assertIn("N5 (typed, not truth)=2 intended presses=2 x N5=4", text)
+            self.assertIn("pairs (press gap < 0.6 s)=2 vs N5=2", text)
+            self.assertIn("min pinch trigger ratio: n=4", text)
 
     def test_marks_empty_file_and_load_marks(self):
         with tempfile.TemporaryDirectory() as tmp:

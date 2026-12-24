@@ -4,10 +4,12 @@
     .venv/bin/python replay_r5_rp3.py <live.npz> [--cues <cues.json>] [--cap 2]
 
 R5: PINCH_ON = 0.20 (PINCH_OFF stays 0.35).
-RP3: PINCH_RELEASE_FRAMES = 3 (PINCH_OTHERS_MIN stays as it is).
-Pre-registered in trial_criteria.md 2026-12-24 17:35 IST. No sweeps. Validity
-first: the default replay must reproduce the logged count (capped at --cap),
-click and flags on every frame. Adopted by nobody automatically.
+RP3 was NOT SUPPORTED on session C and is dropped from further testing
+(2026-12-24 22:20 IST amendment); this tool now evaluates R5 only.
+R5 pre-registered in trial_criteria.md 2026-12-24 17:35 IST; the T5 support
+rule was added before session D (22:20 IST). No sweeps. Validity first: the
+default replay must reproduce the logged count (capped at --cap), click and
+flags on every frame. Adopted by nobody automatically.
 """
 import argparse
 import os
@@ -22,7 +24,7 @@ import replay_armed  # noqa: E402
 
 R5_PINCH_ON = 0.20
 RP3_RELEASE_FRAMES = 3
-CANDIDATES = ("R5", "RP3")
+CANDIDATES = ("R5",)
 TASKS_TYPES = analyse_live.TASKS_TYPES
 MATCH_S = 0.6
 REPRESS_GAP_S = 0.5
@@ -30,18 +32,22 @@ BURST_W0, BURST_W1 = 49.15, 49.75
 
 
 def _replay(data, cand=None, cap=2, engine_factory=None):
-    old_on, old_rf, old_hold = (campad.PINCH_ON, campad.PINCH_RELEASE_FRAMES,
-                                campad.PINCH_MIN_HOLD_S)
+    old_on, old_rf, old_hold, old_cfp = (campad.PINCH_ON,
+                                         campad.PINCH_RELEASE_FRAMES,
+                                         campad.PINCH_MIN_HOLD_S,
+                                         campad.CLICK_FOLLOWS_PINCH)
     campad.PINCH_MIN_HOLD_S = 0.0
+    campad.CLICK_FOLLOWS_PINCH = False
     if cand == "R5":
         campad.PINCH_ON = R5_PINCH_ON
     elif cand == "RP3":
         campad.PINCH_RELEASE_FRAMES = RP3_RELEASE_FRAMES
     try:
-        return replay_armed.replay_engine(data, 0.0, cap, engine_factory)
+        return replay_armed.replay_capture(data, 0.0, cap, engine_factory)
     finally:
         (campad.PINCH_ON, campad.PINCH_RELEASE_FRAMES,
-         campad.PINCH_MIN_HOLD_S) = old_on, old_rf, old_hold
+         campad.PINCH_MIN_HOLD_S, campad.CLICK_FOLLOWS_PINCH) = (old_on, old_rf,
+                                                                old_hold, old_cfp)
 
 
 def _runs(click, ts):
@@ -183,8 +189,10 @@ def _stats(vals):
 
 def evaluate(data, cues_data, candidates=CANDIDATES, cap=2, engine_factory=None):
     ts = data["ts"].astype(float)
-    d_cnt, d_clk, d_flg = _replay(data, None, cap, engine_factory)
-    val = replay_armed.validity(data, d_cnt, d_clk, d_flg, cap)
+    d = _replay(data, None, cap, engine_factory)
+    val = replay_armed.validity(data, d["count"], d["click"], d["flags"], cap)
+    d_clk = d["click"]
+    d_t5 = replay_armed.t5_summary(data, cues_data, d["click"], d["pinched"])
     d_press, d_rel = _runs(d_clk, ts)
     cues = (cues_data or {}).get("cues", [])
     is_tasks = any(c.get("type") in TASKS_TYPES for c in cues)
@@ -202,7 +210,9 @@ def evaluate(data, cues_data, candidates=CANDIDATES, cap=2, engine_factory=None)
     burst_def = [p for p in d_press if BURST_W0 <= ts[p] <= BURST_W1]
     out = []
     for cand in candidates:
-        n_cnt, n_clk, n_flg = _replay(data, cand, cap, engine_factory)
+        nr = _replay(data, cand, cap, engine_factory)
+        n_clk = nr["click"]
+        n_t5 = replay_armed.t5_summary(data, cues_data, nr["click"], nr["pinched"])
         n_press, n_rel = _runs(n_clk, ts)
         n_bm = _block_map(data, cues_data, n_press, ts) if is_tasks else {}
         t1_new = sum(1 for p in n_press if n_bm.get(p) == "T1 CLICK")
@@ -221,9 +231,15 @@ def evaluate(data, cues_data, candidates=CANDIDATES, cap=2, engine_factory=None)
             frac = (removed / float(t24_def)) if t24_def > 0 else None
             cond_a = bool(frac is not None and frac >= 0.50)
             cond_b = bool(threshold is not None and t1_new >= threshold)
+            cond_t5 = None
+            if n_t5 is not None:
+                cond_t5 = bool(n_t5["threshold"] is not None
+                               and n_t5["n_presses"] >= n_t5["threshold"])
             r.update(t24_default=t24_def, t24_new=t24_new, removed_t24=removed,
                      removed_frac=frac, cond_a=cond_a, cond_b=cond_b,
-                     supported=bool(val["valid"] and is_tasks and cond_a and cond_b))
+                     t5=n_t5, cond_t5=cond_t5,
+                     supported=bool(val["valid"] and is_tasks and cond_a
+                                    and cond_b and (cond_t5 is not False)))
         else:
             n_repress, n_gaps = _repress(n_clk, ts)
             fall = ((d_repress - n_repress) / float(d_repress)) if d_repress > 0 else None
@@ -262,7 +278,7 @@ def evaluate(data, cues_data, candidates=CANDIDATES, cap=2, engine_factory=None)
     return dict(valid=val, is_tasks=is_tasks, default_total=len(d_press),
                 t1_default=len(t1_all), t24_default=len(t2_all) + len(t4_all),
                 repress_default=d_repress, n=n_val, threshold=threshold,
-                values=out)
+                t5_default=d_t5, values=out)
 
 
 def report(path, ev):
@@ -274,6 +290,9 @@ def report(path, ev):
                % (v["m_cnt"], v["cap"], v["m_clk"], v["m_flg"],
                   "VALID" if v["valid"] else "INVALID"))
     out.append("  default presses %d" % ev["default_total"])
+    if ev.get("t5_default") is not None:
+        out.append("  T5 default:")
+        out.extend(replay_armed.t5_lines(ev["t5_default"], "    "))
     if not v["valid"]:
         out.append("  result: INVALID replay; no claim")
         return "\n".join(out)
@@ -302,6 +321,13 @@ def report(path, ev):
                               r["t2_default"], r["t2_new"], r["t4_default"], r["t4_new"],
                               r["t24_default"], r["t24_new"], r["removed_t24"], rf,
                               "yes" if r["cond_a"] else "no"))
+            if r.get("t5") is not None:
+                out.append("    T5 result for R5:")
+                out.extend(replay_armed.t5_lines(r["t5"], "    "))
+                out.append("    T5 support rule (>= 0.90*(2*N5) - 1, threshold %s): %s"
+                           % ("n/a" if r["t5"]["threshold"] is None
+                              else "%.1f" % r["t5"]["threshold"],
+                              "yes" if r["cond_t5"] else "no"))
             out.append("    SUPPORTED (pre-registered rule): %s"
                        % ("YES" if r["supported"] else "no"))
         else:
@@ -349,8 +375,9 @@ def report(path, ev):
         out.append("    burst after: %s"
                    % (", ".join("t=%.3f click=%.1f" % (b["t"], b["click_ms"])
                                 for b in r["burst_new_detail"]) or "none"))
-    out.append("  NOTE: one session can show no more than \"worth testing again\"; "
-               "nothing is adopted automatically.")
+    out.append("  NOTE: RP3 was NOT SUPPORTED on session C and is dropped from "
+               "further testing. One session can show no more than \"worth "
+               "testing again\"; nothing is adopted automatically.")
     return "\n".join(out)
 
 
@@ -362,7 +389,7 @@ def main(argv=None):
     ap.add_argument("--cap", type=int, default=2,
                     help="count cap used by the session (default 2 = safe mode)")
     ap.add_argument("--candidate", default=None, choices=CANDIDATES,
-                    help="run only R5 or only RP3 (default: both)")
+                    help="candidate to run (only R5; RP3 is dropped)")
     args = ap.parse_args(argv)
     if not os.path.exists(args.live):
         print("file not found: %s" % args.live, file=sys.stderr)

@@ -21,6 +21,8 @@ import campad  # noqa: E402
 
 REACTION_S = 2.0
 TASKS_TYPES = analyse_live.TASKS_TYPES
+T5_TYPE = "T5 DOUBLE-CLICK"
+PAIR_GAP_S = 0.6
 
 
 def load_log(path):
@@ -38,7 +40,8 @@ def press_frames(click):
     return np.flatnonzero(click & ~np.r_[False, click[:-1]])
 
 
-def replay_engine(data, seconds, cap=2, engine_factory=None):
+def replay_capture(data, seconds=0.0, cap=2, engine_factory=None):
+    """Replay and return count, click, flags and the replayed pinch state."""
     ts = data["ts"].astype(float)
     lm = data["lm"].astype(float) if "lm" in data else np.full((len(ts), 21, 2), np.nan)
     hi = data["hand_i"].astype(int) if "hand_i" in data else np.full(len(ts), -1)
@@ -51,6 +54,7 @@ def replay_engine(data, seconds, cap=2, engine_factory=None):
         r_cnt = np.zeros(n, dtype=int)
         r_clk = np.zeros(n, dtype=bool)
         r_flg = np.zeros((n, 4), dtype=bool)
+        r_pin = np.zeros(n, dtype=bool)
         for k in range(n):
             lmk = ([(float(x), float(y)) for x, y in lm[k]]
                    if hi[k] >= 0 and np.isfinite(lm[k]).all() else None)
@@ -59,9 +63,15 @@ def replay_engine(data, seconds, cap=2, engine_factory=None):
             r_clk[k] = bool(click)
             fl = info.get("flags") if lmk is not None else None
             r_flg[k] = np.array(fl, bool) if fl else np.zeros(4, bool)
+            r_pin[k] = bool(getattr(eng, "pinched", False))
     finally:
         campad.PINCH_ARMED_S = old
-    return r_cnt, r_clk, r_flg
+    return dict(count=r_cnt, click=r_clk, flags=r_flg, pinched=r_pin)
+
+
+def replay_engine(data, seconds, cap=2, engine_factory=None):
+    r = replay_capture(data, seconds, cap, engine_factory)
+    return r["count"], r["click"], r["flags"]
 
 
 def validity(data, r_cnt, r_clk, r_flg, cap):
@@ -80,10 +90,141 @@ def block_windows(cues_data, started):
     out = []
     for i, c in enumerate(cues):
         a = float(c["start"]) - started
+        if c.get("type") == T5_TYPE:
+            phases = c.get("phases") or []
+            if phases:
+                a = float(phases[-1]["start"]) - started
         b = float(c["end"]) + REACTION_S - started
         if i + 1 < len(cues):
             b = min(b, float(cues[i + 1]["start"]) - started)
         out.append(dict(cue=c, w0=a, w1=b))
+    return out
+
+
+def t5_block(cues_data, started):
+    if not cues_data:
+        return None
+    for bw in block_windows(cues_data, started):
+        if bw["cue"].get("type") == T5_TYPE:
+            return bw
+    return None
+
+
+def t5_answer(cues_data):
+    for c in (cues_data or {}).get("cues", []):
+        if c.get("type") == T5_TYPE:
+            ans = c.get("answer") or {}
+            if isinstance(ans, dict):
+                return ans.get("n"), ans.get("text")
+    return None, None
+
+
+def t5_pairs(ts, presses):
+    """Greedy pairs of consecutive presses less than PAIR_GAP_S apart."""
+    p = [int(x) for x in presses]
+    pairs = []
+    i = 0
+    while i + 1 < len(p):
+        gap = float(ts[p[i + 1]] - ts[p[i]])
+        if gap < PAIR_GAP_S:
+            pairs.append((p[i], p[i + 1], gap))
+            i += 2
+        else:
+            i += 1
+    return pairs
+
+
+def t5_details(data, ts, click, pinched, presses):
+    """Per-press duration (ms) and min pinch trigger ratio for T5 presses."""
+    n = len(ts)
+    pinch_log = data["pinch"].astype(float) if "pinch" in data else None
+    rows = []
+    for p in presses:
+        p = int(p)
+        R = p + 1
+        while R < n and click[R]:
+            R += 1
+        dur = float((ts[R] - ts[p]) * 1000.0) if R < n else None
+        L = None
+        for j in range(0, p + 1):
+            if pinched[j] and (j == 0 or not pinched[j - 1]):
+                L = j
+        trig = None
+        if pinch_log is not None and L is not None:
+            vals = []
+            if L >= 1 and np.isfinite(pinch_log[L - 1]):
+                vals.append(float(pinch_log[L - 1]))
+            if np.isfinite(pinch_log[L]):
+                vals.append(float(pinch_log[L]))
+            if vals:
+                trig = min(vals)
+        rows.append(dict(p=p, t=float(ts[p]), dur_ms=dur, L=L, min_trig=trig))
+    return rows
+
+
+def t5_summary(data, cues_data, click, pinched):
+    """T5 presses, pairs, extra/missing, durations and trigger ratios."""
+    started = float(data["started"])
+    ts = data["ts"].astype(float)
+    blk = t5_block(cues_data, started)
+    if blk is None:
+        return None
+    presses = [int(p) for p in press_frames(click)
+               if blk["w0"] <= float(ts[p]) <= blk["w1"]]
+    pairs = t5_pairs(ts, presses)
+    n5, n5_text = t5_answer(cues_data)
+    intended = (2 * n5) if n5 is not None else None
+    details = t5_details(data, ts, click, pinched, presses)
+    durs = [x["dur_ms"] for x in details if x["dur_ms"] is not None]
+    trigs = [x["min_trig"] for x in details if x["min_trig"] is not None]
+    extra = max(0, len(presses) - intended) if intended is not None else None
+    missing = max(0, intended - len(presses)) if intended is not None else None
+    threshold = (0.90 * intended - 1.0) if intended is not None else None
+    return dict(block=blk, presses=presses, n_presses=len(presses), pairs=pairs,
+                n_pairs=len(pairs), n5=n5, n5_text=n5_text, intended=intended,
+                extra=extra, missing=missing, details=details,
+                durations=durs, triggers=trigs, threshold=threshold)
+
+
+def _stat_text(vals, fmt="%.1f"):
+    if not vals:
+        return "n=0"
+    v = sorted(vals)
+    p50 = v[len(v) // 2] if len(v) % 2 else 0.5 * (v[len(v) // 2 - 1] + v[len(v) // 2])
+    p95 = v[min(len(v) - 1, int(round(0.95 * (len(v) - 1))))]
+    return (("n=%d p50=" + fmt + " p95=" + fmt + " min=" + fmt + " max=" + fmt)
+            % (len(v), p50, p95, v[0], v[-1]))
+
+
+def t5_lines(s, indent="    "):
+    """Report lines for a T5 summary or []. """
+    if s is None:
+        return []
+    out = []
+    if s["n5"] is None:
+        n5txt = "no answer (%s)" % s["n5_text"]
+    else:
+        n5txt = "%d (typed, not truth)" % s["n5"]
+    out.append("%sT5 DOUBLE-CLICK: presses %d; N5=%s; intended 2 x N5=%s; "
+               "extra=%s missing=%s"
+               % (indent, s["n_presses"], n5txt,
+                  "n/a" if s["intended"] is None else s["intended"],
+                  "n/a" if s["extra"] is None else s["extra"],
+                  "n/a" if s["missing"] is None else s["missing"]))
+    out.append("%spairs (press gap < 0.6 s)=%d vs N5=%s; press durations ms: %s; "
+               "min pinch trigger ratio: %s"
+               % (indent, s["n_pairs"],
+                  "n/a" if s["n5"] is None else s["n5"],
+                  _stat_text(s["durations"], "%.1f"),
+                  _stat_text(s["triggers"], "%.4f")))
+    per = []
+    for d in s["details"]:
+        per.append("t=%.3f dur=%s min_trig=%s"
+                   % (d["t"], "n/a" if d["dur_ms"] is None
+                      else "%.1f" % d["dur_ms"],
+                      "n/a" if d["min_trig"] is None
+                      else "%.4f" % d["min_trig"]))
+    out.append("%sper press: %s" % (indent, "; ".join(per) or "none"))
     return out
 
 

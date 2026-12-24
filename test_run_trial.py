@@ -434,6 +434,7 @@ class TestRunTrial(unittest.TestCase):
         self.assertIn("cursor log:", out)
         self.assertIn("complete", out)
         self.assertIn("run_trial: note: SESSION-C: task-structured", out)
+        self.assertIn("typed N is not truth", out)
         self._assert_no_children()
 
     def test_libinput_log_prints_command_and_checks_growth(self):
