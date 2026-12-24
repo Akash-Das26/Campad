@@ -1,6 +1,6 @@
 #!/bin/sh
 # Append one wall-clock timestamp to the running session's marks file.
-# Reads or sends nothing else (apart from the optional "mark" notification).
+# Reads or sends nothing else (apart from the notification).
 #
 # While campad runs, the session exists only as live_<epoch>_partial.npz
 # (written every 10 s). It counts as running if that file's mtime is at most
@@ -9,7 +9,17 @@
 
 data="${CAMPAD_DATA_DIR:-$HOME/.local/share/campad}"
 rec="$data/recordings"
-mkdir -p "$rec" 2>/dev/null
+log="$rec/marks_errors.log"
+
+fail() {
+    printf '%s mark FAILED: %s\n' "$(LC_ALL=C date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$log" 2>/dev/null || true
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a campad "mark FAILED: $1" >/dev/null 2>&1 || true
+    fi
+    exit 1
+}
+
+mkdir -p "$rec" 2>/dev/null || fail "cannot create $rec"
 
 out="$rec/marks_fallback.txt"
 latest=$(ls -1t "$rec"/live_*_partial.npz 2>/dev/null | head -n 1)
@@ -27,8 +37,9 @@ if [ -n "$latest" ]; then
     fi
 fi
 
-printf '%.3f\n' "$(date +%s.%N)" >> "$out"
+ts=$(LC_ALL=C date +%s.%N) || fail "date failed"
+LC_ALL=C printf '%.3f\n' "$ts" >> "$out" 2>/dev/null || fail "cannot write $out"
 
 if command -v notify-send >/dev/null 2>&1; then
-    notify-send -a campad "mark" >/dev/null 2>&1 || true
+    notify-send -a campad "mark -> $(basename "$out")" >/dev/null 2>&1 || true
 fi

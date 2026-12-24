@@ -24,7 +24,7 @@ class TestCampadMark(unittest.TestCase):
         os.makedirs(bindir)
         stub = os.path.join(bindir, "notify-send")
         with open(stub, "w", encoding="utf-8") as fh:
-            fh.write("#!/bin/sh\necho called >> \"$NOTIFY_LOG\"\n")
+            fh.write("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NOTIFY_LOG\"\n")
         os.chmod(stub, os.stat(stub).st_mode | stat.S_IEXEC)
         self.notify_log = os.path.join(self.tmp.name, "notify.txt")
         self.env = dict(os.environ)
@@ -40,11 +40,20 @@ class TestCampadMark(unittest.TestCase):
         os.utime(path, (t, t))
         return path
 
-    def _run(self):
-        out = subprocess.run(["sh", SCRIPT], env=self.env, capture_output=True,
+    def _run(self, expect_rc=0, **env_extra):
+        env = dict(self.env)
+        env.update(env_extra)
+        out = subprocess.run(["sh", SCRIPT], env=env, capture_output=True,
                              text=True, timeout=20)
-        self.assertEqual(out.returncode, 0, out.stderr)
+        if expect_rc is not None:
+            self.assertEqual(out.returncode, expect_rc, out.stderr)
         return out
+
+    def _notify(self):
+        if not os.path.exists(self.notify_log):
+            return ""
+        with open(self.notify_log, encoding="utf-8") as fh:
+            return fh.read()
 
     def _marks_files(self):
         return sorted(n for n in os.listdir(self.rec) if n.startswith("marks_"))
@@ -119,6 +128,31 @@ class TestCampadMark(unittest.TestCase):
         os.rmdir(self.rec)
         self._run()
         self.assertEqual(self._marks_files(), ["marks_fallback.txt"])
+
+    def test_success_notification_names_file(self):
+        self._touch("live_3000_partial.npz", 1)
+        self._run()
+        self.assertIn("-a campad mark -> marks_3000.txt", self._notify())
+
+    def test_no_session_notification_names_fallback(self):
+        self._run()
+        self.assertIn("-a campad mark -> marks_fallback.txt", self._notify())
+
+    def test_unwritable_data_dir_fails_with_notification(self):
+        out = self._run(expect_rc=1, CAMPAD_DATA_DIR="/dev/null/x")
+        self.assertEqual(out.stdout, "")
+        self.assertIn("mark FAILED: cannot create", self._notify())
+
+    def test_output_path_is_directory_fails_and_logs_error(self):
+        self._touch("live_3000_partial.npz", 1)
+        os.mkdir(os.path.join(self.rec, "marks_3000.txt"))
+        self._run(expect_rc=1)
+        with open(os.path.join(self.rec, "marks_errors.log"), encoding="utf-8") as fh:
+            err = fh.read()
+        self.assertRegex(err, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z mark FAILED: cannot write ")
+        self.assertIn("marks_3000.txt", err)
+        self.assertIn("mark FAILED: cannot write", self._notify())
+        self.assertNotIn("mark ->", self._notify())
 
 
 if __name__ == "__main__":
