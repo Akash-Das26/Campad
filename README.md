@@ -40,11 +40,14 @@ replacement for a touchpad. Use it in safe mode.
   1.6% (T4, expected hands off).
 - Most big cursor steps are not campad: in session C 43 of 46 in-block steps
   over 100 px coincided with the real touchpad (event9).
-- R5 (`PINCH_ON = 0.20`) met its pre-registered rule on session C only: T1
-  47 -> 38 (threshold 35), T2+T4 6 -> 3 (50.0%). RP3
-  (`PINCH_RELEASE_FRAMES = 3`) did not: re-presses 30 -> 28 (6.7%, need 70%),
-  T1 46 outside 38-43, one long T1 press cut. Both wait for session D;
-  nothing is adopted.
+- R5 (`PINCH_ON = 0.20`) met its pre-registered rule on session C only, and
+  only at the bar: T1 47 -> 38 (threshold 35), T2+T4 6 -> 3 (50.0%; one press
+  different would fail). T1 47 -> 38 against N = 40 removes 9 presses, so some
+  intended presses are probably lost. Status: "worth testing again" only.
+  `PINCH_ON` stays 0.24 unless R5 passes on C and D under the registered rule
+  and the user says OK. RP3 (`PINCH_RELEASE_FRAMES = 3`) is NOT SUPPORTED:
+  re-presses 30 -> 28 (6.7%, need 70%), T1 46 outside 38-43, one long T1
+  press cut. RP3 is dropped from further testing. Nothing is adopted.
 - Candidate pinch fixes stay off except `INDEX_REQUIRED_TOUCHDOWN`.
 
 **What is unmeasured.**
@@ -2158,10 +2161,28 @@ mismatches cap 2, 0 click, 0 flag), Dec 22 partial and session A. Session C
   96 -> 74 (removed 22); RP3 96 -> 83, re-presses 26 -> 17, release latency
   p50 68.1 / p95 3995.9 ms. Session A (VALID, 28 presses): R5 28 -> 24; RP3
   28 -> 27, re-presses 4 -> 1, latency p50 68.3 / p95 468.5 ms.
-One session can show no more than "worth testing again". R5 and RP3 are
-replayed unchanged on session D (amendment pre-registered 2026-12-24 17:37
-IST; "supported on two sessions" only if the same candidate passes on both C
-and D).
+One session can show no more than "worth testing again". R5 and RP3 were
+registered for replay on session D (amendment 2026-12-24 17:37 IST). After
+session C, RP3 is dropped from further testing. R5 stays "worth testing
+again" only: it is supported only at the bar (3 of 6 = 50.0%; one press
+different would fail), and T1 47 -> 38 against N = 40 (9 removed) means some
+intended presses are probably lost. `PINCH_ON` stays 0.24 unless R5 passes on
+C and D under the registered rule and the user says OK.
+
+**The 49.2-49.7 s burst (step 1 follow-up; descriptive).** Four presses of
+62.8-68.8 ms (2 frames at 30 fps), about 0.17 s apart, trigger ratios
+0.174-0.178. "Release flicker" is NOT established: deliberate rapid clicking
+is equally consistent with these four presses. Both explanations fit.
+Shortest click the engine can emit (from the code): 1 frame, about 30-36 ms
+at 30 fps; examples in session C: t = 343.631 s (35.8 ms) and t = 404.958 s
+(30.6 ms). Click ON needs `pinched and n == 1`; the pinch latches only after
+2 `ok` frames (`pinch_frames >= 2`) and releases at once when pinch > 0.35
+(`PINCH_OFF`) or another finger flag is ON (`PINCH_RELEASE_FRAMES = 1`). A
+1-frame click happens when the frame after the latch already releases. In the
+burst the contact count stays 1 (click = pinch state), and the first frame
+after the latch still has pinch 0.221 / 0.273 / 0.219 / 0.203 (below 0.35), so
+release waits one more frame: all four are 2 frames (the latch frame plus one
+hysteresis frame), not an absolute minimum.
 
 **Session D (repeat of session C; pre-registered 2026-12-24 17:24 IST; amended
 17:37 IST with R5 and RP3; built, not run).** No new scripts: `run_trial.py --script TASKS --note "SESSION-D:
