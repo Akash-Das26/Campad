@@ -1624,3 +1624,53 @@ Written before the pinch-ratio values are computed. No tuning; nothing is a test
   (live_1797962866_partial.npz, cap 2) and in session A (live_1798023753.npz,
   cap 2), all presses pooled (no blocks): median, p5, p95 of both values.
 - T2 has 6 presses and nothing here is a test.
+
+## Two candidates R5 and RP3 (pre-registered 2026-12-24 17:35 IST; offline, replay only)
+
+Written before any R5 or RP3 replay is computed. Values fixed now, no sweeps.
+One session can show no more than "worth testing again"; nothing is adopted.
+
+- R5: `PINCH_ON = 0.20`, `PINCH_OFF` unchanged at 0.35. (0.20 was written on
+  2026-12-18 from an older table; session C is new data.)
+- RP3: `PINCH_RELEASE_FRAMES = 3` (existing option, default 1);
+  `PINCH_OTHERS_MIN` as it is now (1).
+- Validity first for every replay: at the default settings the replay must
+  reproduce the logged count (capped at 2), click and flags on every frame
+  (0 mismatches), the same check as replay_armed.py. If not valid, no claim.
+- Press = click false -> true frame of the replay; release frame = first frame
+  after the press where click is false. Block windows as in session C.
+- R5 metrics and support rule (session C TASKS cues): default and R5 T1 presses,
+  T2 presses, T4 presses; removed = default T2+T4 presses - new T2+T4 presses.
+  R5 is supported only if it removes at least 50% of the default T2+T4 presses
+  (removed / default T2+T4 >= 0.50) AND keeps at least 90% of the N = 40 T1
+  presses: T1 presses >= 35 (0.90 * N - 1; one press of tolerance below that,
+  34, is NOT allowed beyond this threshold).
+- RP3 metrics and support rule (session C TASKS cues):
+  - Re-press: a press p whose previous press q has release frame Rq with
+    0 <= t[p] - t[Rq] < 0.5 s. Count over the whole log (all blocks pooled),
+    consecutive press pairs only. RP3 must make re-presses fall by at least
+    70%: default > 0 and (default - new) / default >= 0.70.
+  - T1 presses must stay in the range N - 2 .. N + 3 (for N = 40: 38..43
+    inclusive).
+  - Added release latency must be reported in ms (median, p95): match each new
+    press to the nearest default press at or before it within 0.6 s; for the
+    pair, latency = new release time - default release time. Report over all
+    matched pairs and over T1 pairs.
+  - No T1 press lasting over 500 ms (default replay click duration > 500 ms)
+    may be cut or split: for each such default press, take the new presses
+    whose press frame time lies in [default press time, default release time +
+    0.10 s]. It passes if exactly one new press is there, its click duration
+    is at least 500 ms, and its release time is not earlier than the default
+    release time minus 0.10 s. Zero new presses or a new duration below
+    500 ms (or an earlier release) = cut; more than one new press = split.
+  - RP3 is supported only if all four conditions hold (and the latency is
+    reported).
+- Report the 49.15-49.75 s burst (the four presses at 49.198, 49.398, 49.566
+  and 49.730 s) before and after for both candidates: press time, click
+  duration, pinch-state duration; whether each press is kept or removed.
+- Descriptive on the Dec 22 partial log (live_1797962866_partial.npz, cap 2) and
+  session A (live_1798023753.npz, cap 2), no TASKS cues: validity, default vs
+  new press counts and removed (R5); default vs new press counts, re-presses
+  (whole log, gap < 0.5 s) before/after, release latency (median, p95), and any
+  default press > 500 ms cut or split, noted per log. No support verdicts there.
+- Nothing is adopted automatically.
