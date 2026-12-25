@@ -64,7 +64,8 @@ replacement for a touchpad. Use it in safe mode.
   recover 21 scored frames; the user's blind labels find 19 of 21 are hands
   (`part of a hand`), 2 of 21 (cell 3, at 0.4 only) are `not a hand`, and the
   pre-registered negative set has 7 of 35 `part of a hand` tiles (20.0% FPR by
-  the rule). No detection result changes.
+  the rule; viewing the tiles shows fingers entering from the bottom edge in
+  all 7, missed by the live detector). No detection result changes.
 - Most big cursor steps are not campad: in session C 43 of 46 in-block steps
   over 100 px coincided with the real touchpad (event9). In session D, of 67
   steps over 100 px, 54 had real-touchpad (event9) events within ±0.2 s, 9
@@ -2778,12 +2779,36 @@ label any tile, so there is no agent-versus-user comparison.
   hand`, 0 `unclear`. False-positive rate = 7/35 = 20.0% by the pre-registered
   rule. All 7 are in cell 2 GET_READY with `n_hands == 0` in the live log:
   frames 556, 842, 845, 848, 853, 1058, 1095 (tiles y011, y025, y021, y074,
-  y086, y066, y062). The user sees part of a hand in them, so the
-  pre-registered "known no-hand" set is not pure no-hand for cell 2 GET_READY
-  (the hand is below the frame, but part shows at the bottom edge). Report
-  the 20.0% FPR as pre-registered; these are not detector false positives
-  because a hand is partly visible, and these frames cannot be called
-  confirmed no-hand.
+  y086, y066, y062). The pre-registered "known no-hand" set is not pure
+  no-hand for cell 2 GET_READY: the user labelled 7 of these 35 tiles `part of
+  a hand`.
+- Correction (2026-12-25): the first report of this join said the hand was
+  partly visible at the bottom edge "from your labels". That had no source:
+  the labels file stores only h/p/n/u/b/q with no position, and the agent had
+  not looked at the tiles. The position statement was an inference from the
+  cell design (cell 2 GET_READY: "hand BELOW the frame").
+- Tile review after the labels were saved (agent, 2026-12-25; the 7 tiles
+  y011, y025, y021, y074, y086, y066, y062, each 320x240, viewed whole and
+  as a 4x crop of the lower-right region). Only what is visible:
+  - All 7 tiles show fingers of a hand entering from the BOTTOM edge, right
+    of centre (tile x about 165-235 of 320). Certainty: high (hand part at
+    the bottom edge in 7 of 7 tiles). No other image edge shows a hand part.
+    Certainty: medium-high.
+  - Frames 556 (y011), 842 (y025), 845 (y021), 848 (y074), 853 (y086): about
+    four fingers (index to little) enter from the bottom edge; the fingertips
+    reach to about y 190-202 of 240 (v about 0.79-0.84); the knuckles and
+    palm are below the bottom edge. Certainty: high that fingers enter from
+    the bottom edge; medium on the finger count and fingertip height.
+  - Frames 1058 (y066), 1095 (y062): the hand is higher; four fingers and
+    part of the back of the hand are visible above the bottom edge
+    (fingertips at about y 182 and 197 of 240). Certainty: high that a hand
+    enters from the bottom edge; medium on how much of the hand is visible.
+- These 7 tiles are therefore not confirmed no-hand frames. In those frames
+  live `n_hands` was 0 and the replay at 0.3 found nothing: the detector
+  missed a partially visible hand. They are detector misses on partial hands,
+  not mislabelled controls (the user's label `part of a hand` matches the
+  tiles; the live control rule `n_hands == 0` picked impure frames). Report
+  the 20.0% FPR as pre-registered, with this note.
 - Positive controls (35 known hand frames): 24 `real hand`, 11 `part of a
   hand`, 0 `not a hand`/`unclear`. False-negative rate = 0/35 = 0.0%.
 - Recovered union (21 tiles): 19 `part of a hand`, 2 `not a hand`. Cell 2
