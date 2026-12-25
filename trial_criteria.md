@@ -1991,3 +1991,32 @@ independent labeller check.
   is labelled `real hand` or `part of a hand`. Any negative tile labelled
   hand-like is reported plainly. Report the user labels on all recovered tiles
   per check and per cell.
+
+## Click-from-rest placement cells (pre-registered 2026-12-25 14:16 IST)
+
+Written before changing `calibrate.py --placement2` or running these cells.
+Offline-built, dry-run only, no touchpad, no tuning after data. One person,
+descriptive only. Existing cells 1-8 and their pass rules stay unchanged. The
+two new cells are appended as cells 9 and 10, with the same per-cell report,
+PASS rule (detection `n_hands > 0` in at least 95% of scored frames), rejected
+% reported separately, and video/redetect rules as the click-pose placement
+test above.
+
+9. **REST HOLD**: 3 s GET READY, then 8 s recording. Hand at the user's
+   natural resting position, in a natural working posture. Scored = the 8 s
+   recording. PASS = detection >= 95%.
+10. **CLICK FROM REST x10**: 3 s GET READY, then 40 s recording. One click
+    about every 3 s (10 clicks). Between clicks the hand returns to the
+    user's natural resting position, in a natural working posture, and is
+    raised only for each click. Scored = the 40 s recording. PASS =
+    detection >= 95%.
+
+Total run time becomes 186 + 11 + 43 = 240 s (4 min 0 s), plus start-up.
+
+Purpose (descriptive, no cause claim): cheapest separating test for the
+click-pose result (CLICK x10 held raised, 100% detection) versus sessions C
+and D (98-100% detection within 0.5 s of a press, 4-50% elsewhere). If
+detection is high in REST HOLD and CLICK FROM REST, the resting position
+alone does not explain the C/D loss; if REST HOLD is lost and CLICK FROM REST
+is lower than CLICK x10, the rest position is implicated. One run in evening
+light is not comparable with daylight runs. No rule is changed or adopted.

@@ -215,11 +215,11 @@ class TestPlacement2Metrics(unittest.TestCase):
         self.assertTrue(m["pass"])
 
     def test_new_click_pose_cells_pass_rule_and_fields(self):
-        self.assertEqual(len(calibrate.PLACEMENT2_CELLS), 8)
+        self.assertEqual(len(calibrate.PLACEMENT2_CELLS), 10)
         keys = [c[0] for c in calibrate.PLACEMENT2_CELLS]
         self.assertEqual(keys, ["low_hold", "raise_below", "flicks", "open_hold",
                                 "index_hold", "pinch_hold", "click10",
-                                "pinch_hold_drift"])
+                                "pinch_hold_drift", "rest_hold", "click_from_rest"])
         for cell in range(3, 8):
             rows = [_p2_row(cell, 0, i * 0.033, cv=0.5) for i in range(20)]
             for r in rows:
@@ -241,14 +241,27 @@ class TestPlacement2Metrics(unittest.TestCase):
             m = calibrate.placement2_metrics(rows)[cell]
             self.assertFalse(m["pass"])
             self.assertEqual(m["result"], "FAIL")
+        for cell in (8, 9):
+            rows = [_p2_row(cell, 0, i * 0.033, cv=0.5) for i in range(20)]
+            m = calibrate.placement2_metrics(rows)[cell]
+            self.assertEqual(m["key"], calibrate.PLACEMENT2_CELLS[cell][0])
+            self.assertTrue(m["pass"])
+            self.assertEqual(m["result"], "PASS")
+            rows[18]["n_hands"] = 0
+            rows[19]["n_hands"] = 0
+            m = calibrate.placement2_metrics(rows)[cell]
+            self.assertFalse(m["pass"])
+            self.assertEqual(m["result"], "FAIL")
         total = (calibrate.PLACEMENT2_LOW_READY_S + calibrate.PLACEMENT2_LOW_REC_S
                  + calibrate.PLACEMENT2_RAISE_REPS
                  * (calibrate.PLACEMENT2_RAISE_READY_S + calibrate.PLACEMENT2_RAISE_REC_S
                     + calibrate.PLACEMENT2_RAISE_LOWER_S)
                  + 12 * (calibrate.PLACEMENT2_FLICK_READY_S + calibrate.PLACEMENT2_FLICK_REC_S)
                  + 4 * (calibrate.PLACEMENT2_HOLD_READY_S + calibrate.PLACEMENT2_HOLD_REC_S)
+                 + calibrate.PLACEMENT2_CLICK_READY_S + calibrate.PLACEMENT2_CLICK_REC_S
+                 + calibrate.PLACEMENT2_HOLD_READY_S + calibrate.PLACEMENT2_HOLD_REC_S
                  + calibrate.PLACEMENT2_CLICK_READY_S + calibrate.PLACEMENT2_CLICK_REC_S)
-        self.assertAlmostEqual(total, 186.0)
+        self.assertAlmostEqual(total, 240.0)
 
     def test_box_light_measures(self):
         frame = np.full((480, 640, 3), 120, np.uint8)
@@ -293,8 +306,8 @@ class TestPlacement2Metrics(unittest.TestCase):
 
     def test_low_hold_guide_rect_visible_at_bottom(self):
         img = np.zeros((480, 640, 3), np.uint8)
-        calibrate.draw_placement2(img, "HOLD", "1/8 LOW HOLD", "desc", 5.0,
-                                  0, 3, False, True, calibrate.PLACEMENT2_LOW_RECT,
+        calibrate.draw_placement2(img, "HOLD", "1/10 LOW HOLD", "desc", 5.0,
+                                  0, 10, False, True, calibrate.PLACEMENT2_LOW_RECT,
                                   "extra")
         band = img[int(0.95 * 480):, :].reshape(-1, 3)
         self.assertTrue(any(tuple(int(v) for v in p) == (0, 255, 0) for p in band))
@@ -311,10 +324,10 @@ class TestPlacement2Metrics(unittest.TestCase):
         with mock.patch.object(calibrate.cv2, "putText", side_effect=fake_put):
             img = np.zeros((480, 640, 3), np.uint8)
             calibrate.draw_placement2(
-                img, "HOLD", "1/8 LOW HOLD", "desc", 5.0, 0, 8, True, True,
+                img, "HOLD", "1/10 LOW HOLD", "desc", 5.0, 0, 10, True, True,
                 calibrate.PLACEMENT2_LOW_RECT, "extra", wrist_v=0.96, tip_v=0.80)
             calibrate.draw_placement2(
-                img, "HOLD", "1/8 LOW HOLD", "desc", 5.0, 0, 8, False, True,
+                img, "HOLD", "1/10 LOW HOLD", "desc", 5.0, 0, 10, False, True,
                 calibrate.PLACEMENT2_LOW_RECT, "extra",
                 wrist_v=float("nan"), tip_v=float("nan"))
         self.assertTrue(any("wrist v 0.960  fingertip v 0.800" in t
@@ -380,7 +393,7 @@ class TestPlacement2Main(unittest.TestCase):
         npz = os.path.join(outdir, "frames.npz")
         self.assertTrue(os.path.exists(npz))
         with np.load(npz, allow_pickle=False) as d:
-            self.assertEqual(sorted(set(d["cell"].tolist())), list(range(8)))
+            self.assertEqual(sorted(set(d["cell"].tolist())), list(range(10)))
             self.assertEqual(sorted(set(d["rep"].tolist())),
                              sorted(set([0] + list(range(1, 6)) + list(range(1, 13)))))
             phases = set(d["phase"].tolist())
@@ -394,8 +407,9 @@ class TestPlacement2Main(unittest.TestCase):
         self.assertIn("Placement v2 results", text)
         self.assertIn("result: PASS", text)
         self.assertIn("rejected (n_hands > 0, hand_i == -1)", text)
-        for title in ("4/8 OPEN HAND HOLD", "5/8 INDEX UP HOLD", "6/8 PINCH HOLD",
-                      "7/8 CLICK x10", "8/8 PINCH HOLD (drift)"):
+        for title in ("4/10 OPEN HAND HOLD", "5/10 INDEX UP HOLD", "6/10 PINCH HOLD",
+                      "7/10 CLICK x10", "8/10 PINCH HOLD (drift)",
+                      "9/10 REST HOLD", "10/10 CLICK FROM REST x10"):
             self.assertIn(title, text)
         self.assertIn("box mean luma:", text)
         self.assertIn("frames with a landmark outside the image:", text)

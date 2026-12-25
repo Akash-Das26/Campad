@@ -867,27 +867,36 @@ PLACEMENT2_CLICK_REC_S = 40.0
 PLACEMENT2_HOLD_KEYS = ("open_hold", "index_hold", "pinch_hold")
 PLACEMENT2_DRIFT_KEY = "pinch_hold_drift"
 PLACEMENT2_CLICK_KEY = "click10"
+# Click-from-rest cells (pre-registered 2026-12-25 14:16 IST, see trial_criteria.md).
+PLACEMENT2_REST_KEY = "rest_hold"
+PLACEMENT2_CLICK_REST_KEY = "click_from_rest"
 PLACEMENT2_CELLS = [
-    ("low_hold", "1/8 LOW HOLD",
+    ("low_hold", "1/10 LOW HOLD",
      "wrist at/beyond bottom edge (v >= 0.95), fingertips in view (v <= 0.85)",
      PLACEMENT2_LOW_RECT),
-    ("raise_below", "2/8 RAISE FROM BELOW",
+    ("raise_below", "2/10 RAISE FROM BELOW",
      "start below the frame, raise into the box, hold 2 s, lower", ROI_RECT),
-    ("flicks", "3/8 NATURAL FLICKS",
+    ("flicks", "3/10 NATURAL FLICKS",
      "flick left/right/up/down through the box at natural speed", ROI_RECT),
-    ("open_hold", "4/8 OPEN HAND HOLD",
+    ("open_hold", "4/10 OPEN HAND HOLD",
      "palm toward the camera, fingers up, working position", ROI_RECT),
-    ("index_hold", "5/8 INDEX UP HOLD",
+    ("index_hold", "5/10 INDEX UP HOLD",
      "index finger up, other fingers relaxed, working position", ROI_RECT),
-    ("pinch_hold", "6/8 PINCH HOLD",
+    ("pinch_hold", "6/10 PINCH HOLD",
      "thumb and index tips touching, other fingers relaxed, working position",
      ROI_RECT),
-    ("click10", "7/8 CLICK x10",
+    ("click10", "7/10 CLICK x10",
      "one click about every 3 s, hand staying raised (40 s)", ROI_RECT),
-    ("pinch_hold_drift", "8/8 PINCH HOLD (drift)",
+    ("pinch_hold_drift", "8/10 PINCH HOLD (drift)",
      "same as PINCH HOLD, again at the end (drift check)", ROI_RECT),
+    ("rest_hold", "9/10 REST HOLD",
+     "hand at your natural resting position, natural working posture", ROI_RECT),
+    ("click_from_rest", "10/10 CLICK FROM REST x10",
+     "one click about every 3 s, 10 clicks; hand at rest between clicks, raised only to click",
+     ROI_RECT),
 ]
-PLACEMENT2_NEW_KEYS = set(PLACEMENT2_HOLD_KEYS) | {PLACEMENT2_DRIFT_KEY, PLACEMENT2_CLICK_KEY}
+PLACEMENT2_NEW_KEYS = set(PLACEMENT2_HOLD_KEYS) | {PLACEMENT2_DRIFT_KEY, PLACEMENT2_CLICK_KEY,
+                                                  PLACEMENT2_REST_KEY, PLACEMENT2_CLICK_REST_KEY}
 
 
 def _placement2_observe(res):
@@ -1018,7 +1027,7 @@ def draw_placement2(frame, phase, title, desc, left, cell_i, total, hand, record
 
 
 def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
-    """Run the 3 placement v2 cells, appending one row per camera frame."""
+    """Run the placement v2 cells, appending one row per camera frame."""
     t0 = clock()
     last_ts = 0
 
@@ -1116,6 +1125,22 @@ def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
          "hand in the working position, inside the box")
     step(cell_i, 0, "HOLD", title, desc, rect, PLACEMENT2_HOLD_REC_S, True,
          "hold the PINCH pose again (drift check)")
+
+    # Click-from-rest cells (pre-registered 2026-12-25 14:16 IST).
+    cell_i = 8
+    _key, title, desc, rect = PLACEMENT2_CELLS[cell_i]
+    print(f"CELL {cell_i + 1}/{total_cells} {title}: {desc}", flush=True)
+    step(cell_i, 0, "GET_READY", title, desc, rect, PLACEMENT2_HOLD_READY_S, False,
+         "hand at your natural resting position")
+    step(cell_i, 0, "HOLD", title, desc, rect, PLACEMENT2_HOLD_REC_S, True,
+         "hold your resting position; natural working posture")
+    cell_i = 9
+    _key, title, desc, rect = PLACEMENT2_CELLS[cell_i]
+    print(f"CELL {cell_i + 1}/{total_cells} {title}: {desc}", flush=True)
+    step(cell_i, 0, "GET_READY", title, desc, rect, PLACEMENT2_CLICK_READY_S, False,
+         "hand at your natural resting position")
+    step(cell_i, 0, "HOLD", title, desc, rect, PLACEMENT2_CLICK_REC_S, True,
+         "one click about every 3 s, 10 clicks; rest between clicks, raise only to click")
 
 
 def _lost_runs(rows):
@@ -1320,7 +1345,7 @@ def _open_placement2_video(path):
 
 
 def run_placement2(cap, landmarker, save_video=False, clock=time.monotonic, note=""):
-    """Placement v2: 3 guided cells, dry-run only, optional local MJPG video."""
+    """Placement v2: 10 guided cells, dry-run only, optional local MJPG video."""
     outdir = campad.new_run_dir("placement2")
     print(f"Output directory: {outdir}")
     video_path = os.path.join(outdir, "placement2.avi") if save_video else None
@@ -1392,7 +1417,7 @@ def main():
     ap.add_argument("--placement", action="store_true",
                     help="placement test: 8 guided cells (needs --dry-run; never creates a touchpad)")
     ap.add_argument("--placement2", action="store_true",
-                    help="placement v2: 3 guided cells (needs --dry-run; never creates a touchpad)")
+                    help="placement v2: 10 guided cells (needs --dry-run; never creates a touchpad)")
     ap.add_argument("--save-video", action="store_true",
                     help="with --placement2: save a local 640x480 MJPG video (mode 600)")
     ap.add_argument("--note", default="",
