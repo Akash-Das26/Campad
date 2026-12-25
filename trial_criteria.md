@@ -1956,3 +1956,38 @@ then still reported as stored.
   indices; redetect reports per cell index and does not assume three cells).
 - An evening-light run (lamp or room light) cannot be compared with the
   daylight placement2 runs; the note field records the light condition.
+
+## Click-pose placement run blind check (pre-registered 2026-12-25 14:00 IST)
+
+Written before building the blind batch for `placement2_1798186708` (note
+"evening, lamp on") and before viewing any of its tiles. Same rules as the
+2026-12-21 19:55 IST false-positive control redo and the 2026-12-22 16:44 IST
+independent labeller check.
+
+- Checks: recovered scored frames vs the 0.6 replay at 0.4 and at 0.3, pooled
+  over all 8 cells and deduplicated by frame number (union).
+- One shuffled batch: (i) every recovered frame from the union; (ii) 35 known
+  no-hand frames: frames in the RAISE FROM BELOW GET_READY phases where the
+  instruction is "hand BELOW the frame" and the live log has `n_hands == 0`,
+  sampled without replacement with fixed seed 20261225; (iii) 35 known hand
+  frames: scored frames of RAISE FROM BELOW and NATURAL FLICKS with
+  `n_hands > 0` in the live log, not in the recovered union, sampled without
+  replacement with fixed seed 20261225.
+- Raw 320x240 video frames, no skeleton and no overlay. Source batch
+  `placement2_1798186708/fp_check4/` (`x000.png` ..., separate key.csv, folder
+  mode 700, files mode 600, order shuffled with seed 20261225). `label_tiles.py
+  --batch .../fp_check4 --out .../fp_check5` builds a new shuffled order
+  (`y000.png` ..., seed 20261222) with a separate key in `fp_check5/`.
+- Labels: `real hand`, `part of a hand`, `not a hand`, `unclear`. The labels
+  file is saved first and its sha256 and mtime printed. The join
+  (`placement2_1798186708/analysis/fp_join.py`) is a separate command and
+  refuses to run until the labels file mtime is at least 60 s old; it prints
+  the labels file sha256 and mtime again.
+- False-positive rate = negative-control tiles labelled `real hand` or `part of
+  a hand` divided by 35. False-negative rate = known-positive tiles labelled
+  `not a hand` or `unclear` divided by 35. Both rates are printed next to every
+  recovered-frame label.
+- A check shows no false positives only if every recovered tile for that check
+  is labelled `real hand` or `part of a hand`. Any negative tile labelled
+  hand-like is reported plainly. Report the user labels on all recovered tiles
+  per check and per cell.

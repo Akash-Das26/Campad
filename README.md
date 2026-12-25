@@ -37,8 +37,10 @@ replacement for a touchpad. Use it in safe mode.
   25%).
 - Clicks are noisy. In session C T1 had 47 presses for N = 40 typed clicks;
   T2 had 6 presses in 120 s when no click was asked; T3 had 15 presses. In
-  session D T1 had 20 presses for N = 20; T2 had 8 presses in 120 s; T4 had
-  no contact; T5 had 5 presses and 0 pairs (N5 = 20 typed, not truth). The
+  session D T1 had 20 presses for N = 20 (typed; matches event20 20, not
+  truth; C T1 typed 40 vs 47 event20); T2 had 8 presses in 120 s; T4 had
+  no contact; T5 had 5 presses and 0 pairs (N5 = 20 typed matches no device,
+  so T5 is not scored against the typed number). The
   armed rule `PINCH_ARMED_S` is not supported on C or D (C: removed 1 of 6
   T2+T4 presses and would cost 20 T1 presses; D: removed 3 of 8 T2+T4
   presses and cost 18 T1 presses) and stays 0. The index flag is not a
@@ -55,12 +57,19 @@ replacement for a touchpad. Use it in safe mode.
   78.5% (T3), 5.0% (T4), 22.7% (T5). In the click blocks the hand was detected
   around presses (D T1 100%, T2 96.1%, T3 97.6%, T5 100% of frames within
   +-0.5 s) and lost between them; most gaps start with the hand lowering or
-  still, not after a pinch (see "Lost hand in click blocks"). Cause unknown;
-  the click-pose placement test is built but not run yet.
+  still, not after a pinch (see "Lost hand in click blocks"). Cause unknown.
+  The click-pose placement test was run on 2026-12-25 evening (lamp on):
+  all five new cells 100% detection; LOW HOLD 87.6%, RAISE FROM BELOW 88.2%
+  (pre-registered raise rule 5/5 reps), NATURAL FLICKS 67.8%. Lower thresholds
+  recover only 21 scored frames; the blind check waits for the user's tile
+  labels.
 - Most big cursor steps are not campad: in session C 43 of 46 in-block steps
   over 100 px coincided with the real touchpad (event9). In session D, of 67
   steps over 100 px, 54 had real-touchpad (event9) events within ±0.2 s, 9
-  had event20 (campad) events, and 4 had no pointer event.
+  had event20 (campad) events, and 4 had no pointer event. These numbers come
+  from the libinput files read before the user deleted them; the libinput
+  files for C and D are deleted, and only the trimmed pointer-only D file
+  `sessionD_window_pointer_only.txt` remains (mode 600, outside git).
 - R5 (`PINCH_ON = 0.20`) met its pre-registered rule on session C only, and
   only at the bar: T1 47 -> 38 (threshold 35), T2+T4 6 -> 3 (50.0%; one press
   different would fail). T1 47 -> 38 against N = 40 removes 9 presses, so some
@@ -2488,7 +2497,11 @@ remember).** Pre-registrations added to `trial_criteria.md` before computation:
 `sessionD_1798132042_analysis/` (`step1_libinput.log`, `step2_lost.log`,
 `step3_*`, `step4_stray.log`, `step5_pinch_click.log`, `step6_tests.log`).
 
-**Step 1 - Libinput ground truth (report only).** Full session D libinput file
+**Step 1 - Libinput ground truth (report only).** The libinput files for C
+and D were deleted by the user; only
+`~/.local/share/campad/recordings/sessionD_window_pointer_only.txt` remains
+(mode 600, in the recordings folder, outside git). The full-file numbers
+below were read before deletion. Full session D libinput file
 `~/libinput_sessionD.txt` (stopped; 3,546,369 B, mtime 2026-12-25 13:29:54):
 alignment base 1798132033.590 (campad press wall = base + libinput relative
 time); 55/55 event20 presses matched 1:1 to campad log presses within 0.15 s
@@ -2518,6 +2531,17 @@ nearest event20 (47), not event9 (4) or the sum (51). Typed N5 = 20 (cue said
 event9 7 (8 with 541.954), sum 12 (17 with GET READY). Typed numbers are not
 truth.
 
+- (a) D T1: typed N = 20 equals event20 presses = 20 (typed, not truth). C T1:
+  typed 40 vs 47 event20 presses. D T5: the cue said 10 doubles; typed 20
+  matches no device (event20 5, event9 7, sum 12), so T5 cannot be scored
+  against the typed number. Physical touchpad presses (event9): 19 in C, 17
+  in D, including in blocks meant to be camera-only.
+- (b) The libinput files for C and D were deleted by the user; only the
+  trimmed pointer-only D file remains (see above).
+- (c) Detection near presses versus elsewhere in the same block (numbers in
+  Step 2) has a caveat: no video exists for these sessions, so "hand outside
+  the image" and "pinch easier to detect" are not separated.
+
 Privacy extraction: event types in the full D file (lines): POINTER_MOTION
 27063, POINTER_SCROLL_FINGER 9828, GESTURE_SWIPE_UPDATE 3110,
 GESTURE_HOLD_BEGIN 905, GESTURE_HOLD_END 905, KEYBOARD_KEY 616 (event4 612,
@@ -2536,9 +2560,9 @@ and 701/701 hold begin/end. Trimmed file
 600): only `DEVICE_ADDED` and `POINTER_*` lines from 60 s before to 60 s after
 the log span; 7,950 lines, 646,542 bytes. Per-device per-block counts from the
 trimmed file equal the full file in every block (ev20 20/8/17/0/5/5 and ev9
-5/3/2/0/0/7 for T1/T2/T3/T4/T5 GET READY/T5; all OK). The full file is not
-needed for the pointer analysis and can be deleted after the user's OK; the
-trimmed file keeps no keyboard events and no tail after +60 s.
+5/3/2/0/0/7 for T1/T2/T3/T4/T5 GET READY/T5; all OK). The full C and D files
+were deleted by the user; the trimmed D file keeps no keyboard events and no
+tail after +60 s.
 
 **Step 2 - Lost hand in click blocks (logs only; pre-registered).** Detection
 over the pre-registered window `[cue start, cue end]` (T5 = DOUBLE-CLICK
@@ -2612,7 +2636,10 @@ use the trial-criteria +2 s reaction tail (3664/1862/3664 frames); both agree.
      body or desk, two hands). Separated by video tiles at the gaps, raw
      landmark positions, and the per-frame log fields in `step2_lost.log`.
 
-**Step 3 - Click-pose placement test (built; not run).** `calibrate.py
+Caveat: no video exists for sessions C and D, so "hand outside the image"
+and "pinch easier to detect" are not separated by these numbers.
+
+**Step 3 - Click-pose placement test (built; run 2026-12-25 evening).** `calibrate.py
 --placement2` now has 8 cells: 3 existing (LOW HOLD, RAISE FROM BELOW, NATURAL
 FLICKS; unchanged) plus 5 new pre-registered cells: 4 OPEN HAND HOLD (3 s
 ready, 8 s), 5 INDEX UP HOLD (3 s, 8 s), 6 PINCH HOLD (3 s, 8 s), 7 CLICK x10
@@ -2632,6 +2659,100 @@ with the daylight placement2 runs; record the light in `--note`. Exact command
 .venv/bin/python calibrate.py --placement2 --dry-run --save-video --note "evening, lamp on"
 .venv/bin/python redetect.py ~/.local/share/campad/recordings/placement2_<epoch>
 ```
+
+**Click-pose placement run `placement2_1798186708` (2026-12-25 evening; report
+only).** Note `"evening, lamp on"` (lighting: lamp on). User notes not filled:
+where the hand was and whether the physical touchpad was used for clicks in D
+T1-T5: don't remember. 5,593 frames, 186.945 s, `video_frame == row`; effective
+fps 29.91 (frames/time span); frame gap p50 32.6 / p95 38.6 ms, one gap of
+802.9 ms between frames 0 and 1 (cell 1 GET_READY), all other gaps < 50 ms.
+Pre-registration: 2026-12-25 13:36 IST. Scripts and logs in
+`placement2_1798186708/analysis/` (`run_analysis.py`, `run_analysis.log`,
+`redetect.log`, `build_blind.py`, `build_blind.log`, `fp_join.py`).
+
+Per-cell live-log results (scored frames):
+
+| Cell | Scored | Detected | Rejected | Wrist v p5/p50/p95 | Tip v p5/p50/p95 | Outside | Score p5/p50 | Luma | Sharp | Contrast | FPS | Rule |
+|---|---:|---:|---:|---|---|---:|---|---:|---:|---:|---:|---|
+| 1 LOW HOLD | 241 | 211 (87.6%) | 11 (4.6%) | 0.962/0.973/0.999 | 0.701/0.725/0.920 | 10 | 0.924/0.944 | 138.7 | 63.9 | 155.8 | 28.20 | FAIL (< 95%) |
+| 2 RAISE FROM BELOW | 601 | 530 (88.2%) | 16 (2.7%) | 0.795/0.860/1.043 | 0.633/0.665/0.849 | 53 | 0.920/0.941 | 138.6 | 60.4 | 152.8 | 30.02 | PASS (raise rule 5/5; det < 95%) |
+| 3 NATURAL FLICKS | 729 | 494 (67.8%) | 11 (1.5%) | 0.656/0.865/0.978 | 0.514/0.704/0.834 | 16 | 0.859/0.960 | 129.5 | 97.9 | 155.7 | 30.03 | FAIL (det < 95%; longest lost gap 1.295 s > 0.2 s) |
+| 4 OPEN HAND HOLD | 241 | 241 (100.0%) | 0 | 0.716/0.783/0.937 | 0.544/0.625/0.783 | 2 | 0.921/0.956 | 139.6 | 47.2 | 142.2 | 30.00 | PASS |
+| 5 INDEX UP HOLD | 241 | 241 (100.0%) | 0 | 0.761/0.791/0.856 | 0.680/0.714/0.778 | 0 | 0.984/0.988 | 139.6 | 54.8 | 144.7 | 30.03 | PASS |
+| 6 PINCH HOLD | 241 | 241 (100.0%) | 0 | 0.796/0.811/0.834 | 0.725/0.739/0.757 | 0 | 0.993/0.995 | 137.1 | 69.0 | 135.8 | 30.03 | PASS |
+| 7 CLICK x10 | 1201 | 1201 (100.0%) | 0 | 0.803/0.806/0.835 | 0.732/0.740/0.769 | 0 | 0.991/0.994 | 137.9 | 79.5 | 157.7 | 30.02 | PASS |
+| 8 PINCH HOLD (drift) | 241 | 241 (100.0%) | 0 | 0.817/0.825/0.899 | 0.747/0.751/0.806 | 0 | 0.993/0.995 | 134.4 | 117.7 | 161.9 | 30.02 | PASS |
+
+LOW HOLD cell 1: wrist median 0.973 >= 0.95 and tip median 0.725 <= 0.85, so
+the cell is valid but fails detection (211/241 < 95%). RAISE FROM BELOW: 5/5
+reps pass the pre-registered raise rule (no `n_hands == 0` gap > 0.2 s after the
+centre reaches v <= 0.85), so it PASSES by that rule even though pooled
+detection is 88.2%. NATURAL FLICKS: 494/729 detection and 13 lost runs, longest
+1.295 s (threshold 0.2 s), so FAIL. Unscored GET_READY phases: cell 1 0/70
+detected, cell 2 305/606, cell 3 372/727, cell 4 50/90, cells 5-8 91/91.
+
+Lower-threshold replay (`redetect.py`, scored frames; 0.6 / 0.4 / 0.3):
+
+| Cell | 0.6 | 0.4 | 0.3 | Recovered vs 0.6 at 0.4 | Recovered at 0.3 |
+|---|---:|---:|---:|---:|---:|
+| 1 LOW HOLD | 212/241 (88.0%) | 212 (88.0%) | 212 (88.0%) | 0 | 0 |
+| 2 RAISE FROM BELOW | 534/601 (88.9%) | 539 (89.7%) | 541 (90.0%) | 9 | 11 |
+| 3 NATURAL FLICKS | 498/729 (68.3%) | 501 (68.7%) | 503 (69.0%) | 4 | 6 |
+| 4 OPEN HAND HOLD | 241/241 (100%) | 241 (100%) | 241 (100%) | 0 | 0 |
+| 5 INDEX UP HOLD | 241/241 (100%) | 241 (100%) | 241 (100%) | 0 | 0 |
+| 6 PINCH HOLD | 241/241 (100%) | 241 (100%) | 241 (100%) | 0 | 0 |
+| 7 CLICK x10 | 1201/1201 (100%) | 1201 (100%) | 1201 (100%) | 0 | 0 |
+| 8 PINCH HOLD (drift) | 241/241 (100%) | 241 (100%) | 241 (100%) | 0 | 0 |
+
+0.4 recovered: cell 2 frames 1104-1110, 1356, 1357; cell 3 frames 1580, 1581,
+1829, 2700 (13 frames). 0.3 recovered: cell 2 frames 621-624, 1105-1110, 1357;
+cell 3 frames 1615-1618, 1829, 2700 (17 frames). Union by frame: 21 frames
+(13 in cell 2, 8 in cell 3). One recovered frame (2700) had `n_hands = 1` in
+the live log but was lost at the 0.6 replay; the others had `n_hands = 0` live.
+Labelled contact sheets (frame number printed on each tile, up to 12 recovered
+frames per cell): `redetect/c01_040.png`, `c01_030.png`, `c02_040.png`,
+`c02_030.png`; cells with 0 recovered frames have no sheet. Redetect report:
+`redetect/report.txt`. Note the replay 0.6 counts differ slightly from the live
+log (for example cell 1 212 vs 211).
+
+PINCH HOLD, CLICK x10 and DRIFT versus OPEN and INDEX (same run, same
+lighting; descriptive only, one run, evening only; not comparable with the
+daylight placement2 runs): detection is 100% in OPEN HAND HOLD, INDEX UP HOLD,
+PINCH HOLD, CLICK x10 and the second PINCH HOLD (241/241, 241/241, 241/241,
+1201/1201, 241/241), so detection during a pinch is NOT lower than with an open
+hand or index up in this run. The 0.6-score p50 rises from OPEN 0.956 and
+INDEX 0.988 to PINCH 0.995, CLICK 0.994 and DRIFT 0.995. Drift between the
+first and second PINCH HOLD: detection 100% in both; wrist v p50 0.811 ->
+0.825, tip v p50 0.739 -> 0.751 (slightly lower in the image), luma 137.1 ->
+134.4, sharpness 69.0 -> 117.7, contrast 135.8 -> 161.9. CLICK x10 5 s bins:
+detection 100% in every bin, 0 outside landmarks, 0 lost runs; wrist v p50
+0.804 -> 0.835 and tip v p50 0.732 -> 0.768 from the first to the last 5 s,
+wrist max 0.839 and tip max 0.771. From these numbers the hand did NOT leave
+the image between clicks in CLICK x10 (no lost run, no frame with wrist v near
+or above the bottom edge, no outside landmark); no claim is made from tiles.
+
+Blind check (pre-registered in `trial_criteria.md` 2026-12-25 14:00 IST before
+building the batch; not labelled yet): source batch
+`placement2_1798186708/fp_check4/` has 91 raw 320x240 tiles, shuffled (seed
+20261225), folder mode 700, files mode 600, separate key: 21 recovered frames
+(union of 0.4 and 0.3), 35 known no-hand frames (cell 2 GET_READY with
+`n_hands == 0` in the live log, sampled seed 20261225), 35 known hand frames
+(scored frames of cells 2 and 3 with `n_hands > 0` in the live log, not in the
+recovered union, sampled seed 20261225). Key sha256
+`9010f4e7799b2fb815f03b4448239f9e0a0abe34e87d01b5af6b5d994c74648e`. The user
+labels it with `label_tiles.py` (new shuffled order `fp_check5/`, separate
+key), then the join `analysis/fp_join.py` runs only when the labels file is at
+least 60 s old; it prints the labels sha256/mtime, FPR, FNR and every recovered
+tile's user label. Exact commands:
+
+```bash
+.venv/bin/python label_tiles.py --batch ~/.local/share/campad/recordings/placement2_1798186708/fp_check4 --out ~/.local/share/campad/recordings/placement2_1798186708/fp_check5
+# label all 91 tiles (h/p/n/u/b/q); wait at least 60 s after saving
+.venv/bin/python ~/.local/share/campad/recordings/placement2_1798186708/analysis/fp_join.py
+```
+
+Join result: NOT RUN YET; waiting for the user's labels. The agent did not open
+or label any tile.
 
 **Step 4 - Stray presses in T2 NO-CLICK (exploratory, two sessions, defined
 after seeing C and D).** 14 presses: 6 in C T2 and 8 in D T2; replay validity VALID on both logs; all 14 at
@@ -2704,6 +2825,26 @@ the ready file (25 s timeout, 50 ms interval) and polls cue/campad exit.
 between sends, 2.0 s hold) and joins with timeouts; no fixed wait for a child
 process. `test_smoke.py` uses `subprocess.run(..., timeout=...)` with pipes
 (blocking call with timeout), no fixed sleeps.
+
+**Step 7 - Pointer mode installation plan (shown 2026-12-25; not run; waits
+for OK).** Nothing was installed and no local file was touched. Local state:
+`~/.config/systemd/user/` has `campad.service` and `campad-full.service` (no
+`campad-pointer.service`); installed `~/.config/hypr/scripts/campad-toggle.sh`
+(Dec 19) is the old version without `--pointer` (it does not know
+`campad-pointer` and does not stop or start it). Plan to run only after the
+user says OK, with backups: (1) back up and copy `scripts/campad-toggle.sh` to
+`~/.config/hypr/scripts/campad-toggle.sh`; (2) write
+`~/.config/systemd/user/campad-pointer.service` from
+`systemd/campad-pointer.service.example` with `/path/to/Campad` replaced by the
+real checkout path `/home/sage/Desktop/Projects/Campad` and the placeholder
+comment removed (no existing unit file to back up); (3)
+`systemctl --user daemon-reload`; (4) `systemd-analyze --user verify
+~/.config/systemd/user/campad-pointer.service`; (5) start with `campad-toggle.sh
+--pointer`, which runs `systemctl --user start campad-pointer` (after stopping
+any active campad unit) and shows the notification `campad on (pointer)`.
+Revert: `systemctl --user disable --now campad-pointer` (or stop), remove the
+unit file, restore the toggle backup, `systemctl --user daemon-reload`. Exact
+commands are in the chat reply.
 
 **Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
 exploratory, partial log, not session A, not blind).** The log started
