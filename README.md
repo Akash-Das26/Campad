@@ -440,8 +440,17 @@ Offline tests (run with `-W error::ResourceWarning`):
     test_trial_score test_run_trial test_cursor_log test_replay_roi \
     test_calib_placement test_gain_probe test_compile_all test_campad_mark \
     test_replay_armed test_replay_min_hold test_replay_r5_rp3 \
-    test_replay_click_follows test_replay_t5
+    test_replay_click_follows test_replay_t5 test_check_diff_sane
 ```
+
+Check a commit before you push: `scripts/check_diff_sane.sh [COMMIT]` (default
+`HEAD`) compares the commit with its first parent. It fails when a tracked text
+file loses more than 20% of its lines or more than 200 lines, or when
+`README.md` has fewer than 12 top-level `##` headings. It only reads git; no
+git hook is installed. On 2026-12-25 commit `ddd6c96` lost 1580 lines of
+`README.md` (an edit call dropped 1352 lines inside "Calibration tooling");
+the next commit `964f8eb` restored it. The script fails `ddd6c96` and passes
+`964f8eb` and `5fd2cf1`.
 
 ## Hyprland configuration
 
@@ -1270,7 +1279,7 @@ tuning decisions can be checked against measurements instead of feel:
 .venv/bin/python eval_offline.py --split                   # metrics, fit vs holdout
 .venv/bin/python eval_offline.py --baseline                # same table, old ratio rule
 .venv/bin/python trial_cues.py --script A --fake-clock --out /tmp/cues.json   # offline test
-.venv/bin/python -m unittest test_placement test_calib_placement test_redetect test_label_tiles test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live test_smoke test_hypr_events test_trial_cues test_trial_score test_run_trial test_campad_mark
+.venv/bin/python -m unittest test_placement test_calib_placement test_redetect test_label_tiles test_foreshorten test_no_overwrite test_candidates test_live_log test_analyse_live test_smoke test_hypr_events test_trial_cues test_trial_score test_run_trial test_campad_mark test_check_diff_sane
 ```
 
 Guided pose keys: `fist`, `index`, `two`, `three`, `four`, `pinch`, `tilt`, `lens`.
