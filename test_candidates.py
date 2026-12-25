@@ -22,7 +22,7 @@ class Base(unittest.TestCase):
             "SWIPE_LATCH", "INDEX_REQUIRED_TOUCHDOWN", "PREFIX_ONLY",
             "TOUCHDOWN_SETTLE", "TOUCHDOWN_SETTLE_SPEED", "TOUCHDOWN_SETTLE_S",
             "SETTLE_MIN_CONTACTS", "PINCH_ARMED_S", "PINCH_MIN_HOLD_S",
-            "CLICK_FOLLOWS_PINCH")
+            "CLICK_FOLLOWS_PINCH", "PINCH_CLICK")
 
     def setUp(self):
         self._saved = {k: getattr(campad, k) for k in self.KEYS}
@@ -461,6 +461,48 @@ class TestClickFollowsPinch(Base):
         self.assertTrue(click)
         self.assertTrue(eng.pinched)
         return eng, st, t
+
+    def test_pinch_click_off_keeps_engine_output_only_click_is_false(self):
+        self.assertTrue(campad.PINCH_CLICK)
+        self.assertIn("PINCH_CLICK", campad.engine_constants())
+        self.assertIs(campad.engine_constants()["PINCH_CLICK"], True)
+        campad.CLICK_FOLLOWS_PINCH = False
+
+        def run(pinch_click):
+            campad.PINCH_CLICK = pinch_click
+            eng, _st = self.engine([True, False, False, False], pinch=0.10)
+            out = []
+            t = 0.1
+            for _k in range(12):
+                c, clk, info = eng.update(frame(LM), t)
+                out.append((len(c), [tuple(p) for p in c], bool(clk),
+                            list(info["flags"]), list(info["fingers"]),
+                            info["pinch"], bool(eng.pinched), eng.active))
+                t += 0.033
+            return eng, out, t
+
+        eng_on, out_on, t = run(True)
+        eng_off, out_off, _t = run(False)
+        self.assertTrue(any(row[2] for row in out_on), "default: pinch emits a click")
+        self.assertFalse(any(row[2] for row in out_off),
+                         "PINCH_CLICK False: click is always False")
+        for a, b in zip(out_on, out_off):
+            self.assertEqual(a[0], b[0])
+            self.assertEqual(a[1], b[1])
+            self.assertEqual(a[3], b[3])
+            self.assertEqual(a[4], b[4])
+            self.assertEqual(a[5], b[5])
+            self.assertEqual(a[6], b[6])
+            self.assertEqual(a[7], b[7])
+        self.assertTrue(eng_off.pinched, "pinch state is still computed and logged")
+        # Hand-loss hold keeps click False too.
+        c1, click1, _ = eng_off.update(None, t)
+        c2, click2, _ = eng_off.update(None, t + 0.033)
+        self.assertEqual(len(c1), 1)
+        self.assertFalse(click1)
+        self.assertFalse(click2)
+        self.assertIn("PINCH_CLICK", campad.engine_constants())
+        self.assertIs(campad.engine_constants()["PINCH_CLICK"], False)
 
     def test_pinch_end_during_count_debounce_gives_click_false_same_frame(self):
         eng, st, t = self._click_engine(True)

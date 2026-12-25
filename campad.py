@@ -235,6 +235,10 @@ PINCH_MIN_HOLD_S = 0.0
 # with pinch False gives click = False at once, even if contacts are held
 # (held last output). The hand-loss hold (lm is None) is unchanged.
 CLICK_FOLLOWS_PINCH = False
+# PINCH_CLICK: camera pinch click. Default True. When False (--no-click), click
+# is always False; the pinch state is still computed and logged, and contacts,
+# counts, scroll and pointer behaviour are identical to the default.
+PINCH_CLICK = True
 # Foreshortening gate for the pinch. Measured as 2D palm length (wrist 0 -> index MCP
 # 9) / palm width (index MCP 5 -> pinky MCP 17): on the guided session it reads
 # 0.77-0.90 for fingers pointing at the lens and >= 1.42 for every real pinch frame.
@@ -651,6 +655,7 @@ class VirtualTouchpad:
                          input_props=[e.INPUT_PROP_POINTER])
         self.ids = [-1] * self.SLOTS
         self.next_id = 0
+        self.left = 0
 
     def update(self, contacts, click=False):
         e, w = self.e, self.ui.write
@@ -675,7 +680,10 @@ class VirtualTouchpad:
         w(e.EV_KEY, e.BTN_TOUCH, 1 if n else 0)
         for i, code in enumerate(self.tool_codes):
             w(e.EV_KEY, code, 1 if n == i + 1 else 0)
-        w(e.EV_KEY, e.BTN_LEFT, 1 if click else 0)
+        want_left = 1 if click else 0
+        if want_left != self.left:
+            w(e.EV_KEY, e.BTN_LEFT, want_left)
+            self.left = want_left
         self.ui.syn()
 
     def close(self):
@@ -817,7 +825,10 @@ class GestureEngine:
     def _held(self, info, tracked):
         """Held last output; CLICK_FOLLOWS_PINCH needs a pinch for click."""
         contacts, click = self.last_out
-        if CLICK_FOLLOWS_PINCH and tracked and not self.pinched and click:
+        if (not PINCH_CLICK) and click:
+            click = False
+            self.last_out = (contacts, False)
+        elif CLICK_FOLLOWS_PINCH and tracked and not self.pinched and click:
             click = False
             self.last_out = (contacts, False)
         return contacts, click, info
@@ -917,7 +928,7 @@ class GestureEngine:
         else:
             self.hist.clear()
 
-        click = (self.pinched and n == 1
+        click = (PINCH_CLICK and self.pinched and n == 1
                  and (PINCH_MIN_HOLD_S <= 0
                       or (self.pinch_since is not None
                           and t - self.pinch_since >= PINCH_MIN_HOLD_S)))
@@ -1613,6 +1624,9 @@ def main():
     ap.add_argument("--sticky-hand", action="store_true",
                     help="keep the previously chosen hand until it is absent for "
                          "%d frames (HAND_STICKY, default OFF)" % HAND_STICKY_ABSENT_FRAMES)
+    ap.add_argument("--no-click", action="store_true",
+                    help="pointer and scroll mode: PINCH_CLICK False, click is always "
+                         "False; the pinch state is still computed and logged")
     ap.add_argument("--detect-conf", type=float, default=0.6,
                     help="HandLandmarker min_hand_detection_confidence (default 0.6)")
     ap.add_argument("--presence-conf", type=float, default=0.5,
@@ -1622,8 +1636,9 @@ def main():
     ap.add_argument("--note", default="",
                     help="free-text setup note stored in the live log metadata")
     args = ap.parse_args()
-    global HAND_STICKY
+    global HAND_STICKY, PINCH_CLICK
     HAND_STICKY = bool(args.sticky_hand)
+    PINCH_CLICK = not args.no_click
     if not (1 <= args.max_contacts <= MAX_CONTACTS):
         ap.error(f"--max-contacts must be 1..{MAX_CONTACTS}")
     for name in ("detect_conf", "presence_conf", "tracking_conf"):
@@ -1689,6 +1704,8 @@ def main():
                       note=args.note) if args.log else None)
     if log is not None:
         print(f"log -> {log.path}", flush=True)
+    if not PINCH_CLICK:
+        print("pointer and scroll mode: camera click off (PINCH_CLICK False)", flush=True)
     print("campad running. Ctrl-C to quit.", flush=True)
     ready_file = args.ready_file
     clean = False

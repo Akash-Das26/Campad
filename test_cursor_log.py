@@ -72,7 +72,9 @@ class TestCursorLog(unittest.TestCase):
         self.assertTrue(calls)
         self.assertTrue(all(c == "cursorpos" for c in calls), calls)
 
-    def _wait_rows(self, out, want, timeout=10.0):
+    def _wait_rows(self, out, want, timeout=10.0, proc=None):
+        """Poll the CSV until it has `want` rows (header included); no fixed sleep."""
+        rows = []
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
@@ -82,8 +84,25 @@ class TestCursorLog(unittest.TestCase):
                 rows = []
             if len(rows) >= want:
                 return rows
-            time.sleep(0.02)
+            if proc is not None and proc.poll() is not None:
+                return rows
+            time.sleep(0.02)          # poll interval, not a fixed wait
         return rows
+
+    def _wait_exit(self, proc, timeout=10.0):
+        """Poll for the child exit with a timeout; no fixed sleep."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                return rc
+            time.sleep(0.02)          # poll interval, not a fixed wait
+        proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except Exception:             # noqa: BLE001 - best effort cleanup
+            pass
+        self.fail("child process did not exit within %.1f s" % timeout)
 
     def test_sighup_stops_cleanly(self):
         out = os.path.join(self.tmp.name, "cursor_hup.csv")
@@ -94,16 +113,23 @@ class TestCursorLog(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True)
         self.addCleanup(proc.kill)
-        rows = self._wait_rows(out, 3)
-        self.assertGreaterEqual(len(rows), 3)
+        # Ready = header + first data row (signal handlers are installed before
+        # the CSV is opened and the first row is flushed).
+        rows = self._wait_rows(out, 2, timeout=10.0, proc=proc)
+        if len(rows) < 2:
+            proc.kill()
+            _o, err = proc.communicate(timeout=5)
+            self.fail("logger was not ready (no first row): %s" % err)
         proc.send_signal(signal.SIGHUP)
-        stdout, stderr = proc.communicate(timeout=10)
-        self.assertEqual(proc.returncode, 0, stderr)
+        rc = self._wait_exit(proc, timeout=10.0)
+        stdout, stderr = proc.communicate(timeout=5)
+        proc.wait(timeout=5)
+        self.assertEqual(rc, 0, stderr)
         self.assertIn("wrote ", stdout)
         with open(out, encoding="utf-8") as fh:
             rows = list(csv.reader(fh))
         self.assertEqual(rows[0], ["wall_time", "x", "y"])
-        self.assertGreaterEqual(len(rows) - 1, 3)
+        self.assertGreaterEqual(len(rows) - 1, 1)
         float(rows[-1][0])
 
     def test_rows_are_flushed_while_running(self):
@@ -115,13 +141,17 @@ class TestCursorLog(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True)
         self.addCleanup(proc.kill)
-        rows = self._wait_rows(out, 2)
+        rows = self._wait_rows(out, 2, timeout=10.0, proc=proc)
+        if len(rows) < 2:
+            proc.kill()
+            _o, err = proc.communicate(timeout=5)
+            self.fail("logger was not ready (no first row): %s" % err)
         self.assertIsNone(proc.poll(), "logger ended before the check")
-        self.assertGreaterEqual(len(rows), 2)
         self.assertEqual(rows[1], [rows[1][0], "100", "200"])
         proc.terminate()
-        proc.communicate(timeout=10)
-        self.assertEqual(proc.returncode, 0)
+        rc = self._wait_exit(proc, timeout=10.0)
+        stdout, stderr = proc.communicate(timeout=5)
+        self.assertEqual(rc, 0, stderr)
 
     def test_cursor_path_unique(self):
         p1 = cursor_log.cursor_path(123, self.tmp.name)

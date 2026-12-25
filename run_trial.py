@@ -25,6 +25,10 @@ clicks, T5 double-clicks); the typed N is not truth. It runs no analysis.
 prints the exact command `sudo libinput debug-events > PATH 2>&1` for the user
 to run in another terminal, and checks at the end that the file exists and
 grew.
+
+`--no-click` starts campad in pointer and scroll mode (PINCH_CLICK False): click
+is always False, the pinch state is still computed and logged, and contacts,
+counts, scroll and pointer behaviour are unchanged.
 """
 import argparse
 import glob
@@ -277,7 +281,7 @@ def _term_handler(*_):
 def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
               ready_timeout=READY_TIMEOUT_S, sticky_hand=False, no_cursor=False,
               hypr_config=None, minutes=10.0, detect_conf=0.6, presence_conf=0.5,
-              tracking_conf=0.5, note="", libinput_log=None):
+              tracking_conf=0.5, note="", libinput_log=None, no_click=False):
     folder = rec_dir()
     before = _snapshot(folder)
     lib_before = _libinput_size(libinput_log) if libinput_log else None
@@ -306,6 +310,8 @@ def run_trial(script, with_4finger=False, with_vertical=False, no_hypr=False,
             cmd += ["--max-contacts", "2"]
         if sticky_hand:
             cmd.append("--sticky-hand")
+        if no_click:
+            cmd.append("--no-click")
         cmd += ["--detect-conf", "%g" % detect_conf,
                 "--presence-conf", "%g" % presence_conf,
                 "--tracking-conf", "%g" % tracking_conf]
@@ -429,6 +435,9 @@ def main(argv=None):
                     help="do not start cursor_log.py")
     ap.add_argument("--sticky-hand", action="store_true",
                     help="pass --sticky-hand to campad (HAND_STICKY, default OFF)")
+    ap.add_argument("--no-click", action="store_true",
+                    help="pass --no-click to campad (pointer and scroll mode: "
+                         "PINCH_CLICK False, no camera clicks; pinch still logged)")
     ap.add_argument("--hypr-config", default=None,
                     help="Hyprland config path for the gesture-line check "
                          "(default: $HYPRLAND_CONFIG or ~/.config/hypr/hyprland.conf)")
@@ -469,7 +478,7 @@ def main(argv=None):
                      detect_conf=args.detect_conf,
                      presence_conf=args.presence_conf,
                      tracking_conf=args.tracking_conf, note=args.note,
-                     libinput_log=args.libinput_log)
+                     libinput_log=args.libinput_log, no_click=args.no_click)
 
 
 if __name__ == "__main__":

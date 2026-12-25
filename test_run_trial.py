@@ -318,6 +318,36 @@ class TestRunTrial(unittest.TestCase):
                     run_trial.main(["--detect-conf", "0"])
             self.assertEqual(cm.exception.code, 2)
 
+    def test_no_click_flag_passed_only_when_asked(self):
+        rc, out, err = self._run("A", ready_timeout=5.0, no_click=True)
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertIn("--no-click", argv)
+        rc, out, err = self._run("A", ready_timeout=5.0)
+        self.assertEqual(rc, 0, err)
+        with open(self.argv_log) as fh:
+            argv = fh.read().splitlines()
+        self.assertNotIn("--no-click", argv)
+        self._assert_no_children()
+
+    def test_main_no_click_forwarded(self):
+        seen = {}
+
+        def fake(script, **kw):
+            seen["script"] = script
+            seen.update(kw)
+            return 0
+        old = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        with mock.patch.object(run_trial, "run_trial", fake):
+            rc = run_trial.main(["--script", "TASKS", "--no-click"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(seen["no_click"])
+            rc = run_trial.main(["--script", "TASKS"])
+            self.assertEqual(rc, 0)
+            self.assertFalse(seen["no_click"])
+
     def test_no_cursor_skips_cursor_log(self):
         rc, out, err = self._run("A", ready_timeout=5.0, no_cursor=True)
         self.assertEqual(rc, 0, err)

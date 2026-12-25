@@ -859,15 +859,35 @@ PLACEMENT2_LOW_V = (0.95, 1.00)
 PLACEMENT2_LOW_WRIST_MIN = 0.95
 PLACEMENT2_LOW_TIP_MAX = 0.85
 PLACEMENT2_LOW_RECT = (0.05, 0.95, 0.95, 1.00)
+# Click-pose cells (pre-registered 2026-12-25 13:36 IST, see trial_criteria.md).
+PLACEMENT2_HOLD_READY_S = 3.0
+PLACEMENT2_HOLD_REC_S = 8.0
+PLACEMENT2_CLICK_READY_S = 3.0
+PLACEMENT2_CLICK_REC_S = 40.0
+PLACEMENT2_HOLD_KEYS = ("open_hold", "index_hold", "pinch_hold")
+PLACEMENT2_DRIFT_KEY = "pinch_hold_drift"
+PLACEMENT2_CLICK_KEY = "click10"
 PLACEMENT2_CELLS = [
-    ("low_hold", "1/3 LOW HOLD",
+    ("low_hold", "1/8 LOW HOLD",
      "wrist at/beyond bottom edge (v >= 0.95), fingertips in view (v <= 0.85)",
      PLACEMENT2_LOW_RECT),
-    ("raise_below", "2/3 RAISE FROM BELOW",
+    ("raise_below", "2/8 RAISE FROM BELOW",
      "start below the frame, raise into the box, hold 2 s, lower", ROI_RECT),
-    ("flicks", "3/3 NATURAL FLICKS",
+    ("flicks", "3/8 NATURAL FLICKS",
      "flick left/right/up/down through the box at natural speed", ROI_RECT),
+    ("open_hold", "4/8 OPEN HAND HOLD",
+     "palm toward the camera, fingers up, working position", ROI_RECT),
+    ("index_hold", "5/8 INDEX UP HOLD",
+     "index finger up, other fingers relaxed, working position", ROI_RECT),
+    ("pinch_hold", "6/8 PINCH HOLD",
+     "thumb and index tips touching, other fingers relaxed, working position",
+     ROI_RECT),
+    ("click10", "7/8 CLICK x10",
+     "one click about every 3 s, hand staying raised (40 s)", ROI_RECT),
+    ("pinch_hold_drift", "8/8 PINCH HOLD (drift)",
+     "same as PINCH HOLD, again at the end (drift check)", ROI_RECT),
 ]
+PLACEMENT2_NEW_KEYS = set(PLACEMENT2_HOLD_KEYS) | {PLACEMENT2_DRIFT_KEY, PLACEMENT2_CLICK_KEY}
 
 
 def _placement2_observe(res):
@@ -918,7 +938,34 @@ def _placement2_observe(res):
             tip_v = max(float(lm_use[i][1]) for i in (4, 8, 12, 16, 20))
         except (IndexError, TypeError, ValueError):
             wrist_v = tip_v = float("nan")
-    return n_hands, hand_i, score, lm_acc, cu, cv_v, centres, wrist_v, tip_v
+    outside = False
+    if lm_use and len(lm_use) >= 21:
+        for x, y in lm_use:
+            try:
+                if float(x) < 0.0 or float(x) > 1.0 or float(y) < 0.0 or float(y) > 1.0:
+                    outside = True
+                    break
+            except (TypeError, ValueError):
+                continue
+    return n_hands, hand_i, score, lm_acc, cu, cv_v, centres, wrist_v, tip_v, outside
+
+
+def box_light(frame):
+    """Mean luma, Laplacian-variance sharpness and p95-p5 contrast of the ROI box."""
+    try:
+        h, w = frame.shape[:2]
+        x0, y0 = int(campad.ROI[0] * w), int(campad.ROI[1] * h)
+        x1, y1 = int(campad.ROI[2] * w), int(campad.ROI[3] * h)
+        box = frame[y0:y1, x0:x1]
+        if box.size == 0:
+            return float("nan"), float("nan"), float("nan")
+        gray = cv2.cvtColor(box, cv2.COLOR_BGR2GRAY)
+        luma = float(gray.mean())
+        sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        p5, p95 = np.percentile(gray, [5, 95])
+        return luma, sharp, float(p95 - p5)
+    except Exception:                             # noqa: BLE001 - reported as n/a
+        return float("nan"), float("nan"), float("nan")
 
 
 def draw_placement2(frame, phase, title, desc, left, cell_i, total, hand, recording,
@@ -993,11 +1040,14 @@ def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
             res = landmarker.detect_for_video(
                 mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ms)
             (n_hands, hand_i, score, lm_acc, cu, cv_v, centres,
-             wrist_v, tip_v) = _placement2_observe(res)
+             wrist_v, tip_v, outside) = _placement2_observe(res)
+            luma, sharp, contrast = box_light(frame)
             row = dict(video_frame=len(rows), t=now - t0, cell=cell_i, rep=rep,
                        phase=phase, scored=bool(scored), n_hands=n_hands,
                        hand_i=hand_i, score=score, lm=lm_acc, cu=cu, cv=cv_v,
-                       centres=centres, wrist_v=wrist_v, tip_v=tip_v)
+                       centres=centres, wrist_v=wrist_v, tip_v=tip_v,
+                       outside=bool(outside), luma=luma, sharp=sharp,
+                       contrast=contrast)
             rows.append(row)
             if video is not None:
                 if frame.shape[1] != 640 or frame.shape[0] != 480:
@@ -1012,15 +1062,16 @@ def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
             if cv2.waitKey(1) & 0xFF in (27, ord("q")):
                 raise _Abort
 
+    total_cells = len(PLACEMENT2_CELLS)
     _key, title, desc, rect = PLACEMENT2_CELLS[0]
-    print(f"CELL 1/3 {title}: {desc}", flush=True)
+    print(f"CELL 1/{total_cells} {title}: {desc}", flush=True)
     step(0, 0, "GET_READY", title, desc, rect, PLACEMENT2_LOW_READY_S, False,
          "wrist at/beyond bottom edge (v >= 0.95), fingertips in view (v <= 0.85)")
     step(0, 0, "HOLD", title, desc, rect, PLACEMENT2_LOW_REC_S, True,
          "hold wrist at bottom edge; keep fingertips in view")
 
     _key, title, desc, rect = PLACEMENT2_CELLS[1]
-    print(f"CELL 2/3 {title}: {desc}", flush=True)
+    print(f"CELL 2/{total_cells} {title}: {desc}", flush=True)
     reps = PLACEMENT2_RAISE_REPS
     for rep in range(1, reps + 1):
         step(1, rep, "GET_READY", title, desc, rect, PLACEMENT2_RAISE_READY_S, False,
@@ -1031,7 +1082,7 @@ def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
              f"rep {rep}/{reps}: lower the hand below the frame")
 
     _key, title, desc, rect = PLACEMENT2_CELLS[2]
-    print(f"CELL 3/3 {title}: {desc}", flush=True)
+    print(f"CELL 3/{total_cells} {title}: {desc}", flush=True)
     rep = 0
     total_reps = sum(n for _d, n in PLACEMENT2_FLICK_DIRS)
     for direction, n_dir in PLACEMENT2_FLICK_DIRS:
@@ -1041,6 +1092,30 @@ def _placement2_loop(cap, landmarker, rows, video=None, clock=time.monotonic):
                  f"rep {rep}/{total_reps}: hand low in box; next flick {direction} {k}/{n_dir}")
             step(2, rep, "FLICK", title, desc, rect, PLACEMENT2_FLICK_REC_S, True,
                  f"rep {rep}/{total_reps}: flick {direction} {k}/{n_dir} through the box")
+
+    # Click-pose cells (pre-registered 2026-12-25 13:36 IST): 8 s holds, 40 s
+    # click cell, and the same pinch hold again at the end (drift check).
+    for cell_i in (3, 4, 5):
+        _key, title, desc, rect = PLACEMENT2_CELLS[cell_i]
+        print(f"CELL {cell_i + 1}/{total_cells} {title}: {desc}", flush=True)
+        step(cell_i, 0, "GET_READY", title, desc, rect, PLACEMENT2_HOLD_READY_S, False,
+             "hand in the working position, inside the box")
+        step(cell_i, 0, "HOLD", title, desc, rect, PLACEMENT2_HOLD_REC_S, True,
+             "hold the pose; keep the whole hand in view")
+    cell_i = 6
+    _key, title, desc, rect = PLACEMENT2_CELLS[cell_i]
+    print(f"CELL {cell_i + 1}/{total_cells} {title}: {desc}", flush=True)
+    step(cell_i, 0, "GET_READY", title, desc, rect, PLACEMENT2_CLICK_READY_S, False,
+         "hand raised in the working position")
+    step(cell_i, 0, "HOLD", title, desc, rect, PLACEMENT2_CLICK_REC_S, True,
+         "one click about every 3 s, 10 clicks; keep the hand raised")
+    cell_i = 7
+    _key, title, desc, rect = PLACEMENT2_CELLS[cell_i]
+    print(f"CELL {cell_i + 1}/{total_cells} {title}: {desc}", flush=True)
+    step(cell_i, 0, "GET_READY", title, desc, rect, PLACEMENT2_HOLD_READY_S, False,
+         "hand in the working position, inside the box")
+    step(cell_i, 0, "HOLD", title, desc, rect, PLACEMENT2_HOLD_REC_S, True,
+         "hold the PINCH pose again (drift check)")
 
 
 def _lost_runs(rows):
@@ -1073,7 +1148,30 @@ def placement2_metrics(rows):
         rej_pct = _pct(n_rej, n)
         m = dict(i=i, key=key, title=title, n=n, n_det=n_det, det_pct=det_pct,
                  n_rej=n_rej, rej_pct=rej_pct)
-        if key == "low_hold":
+        # Extra per-cell numbers (descriptive; pre-registered 2026-12-25 13:36 IST).
+        d_sel = [r for r in sel if int(r["n_hands"]) > 0]
+        m["outside"] = sum(1 for r in sel if bool(r.get("outside", False)))
+        wv = [float(r.get("wrist_v", float("nan"))) for r in d_sel]
+        tv = [float(r.get("tip_v", float("nan"))) for r in d_sel]
+        wv = [x for x in wv if math.isfinite(x)]
+        tv = [x for x in tv if math.isfinite(x)]
+        m["wrist_p"] = (tuple(float(v) for v in np.percentile(wv, [5, 50, 95]))
+                        if wv else (float("nan"),) * 3)
+        m["tip_p"] = (tuple(float(v) for v in np.percentile(tv, [5, 50, 95]))
+                      if tv else (float("nan"),) * 3)
+        sc = [float(r.get("score", float("nan"))) for r in d_sel]
+        sc = [x for x in sc if math.isfinite(x)]
+        m["score_p"] = (tuple(float(v) for v in np.percentile(sc, [5, 50]))
+                        if sc else (float("nan"),) * 2)
+        for name in ("luma", "sharp", "contrast"):
+            vals = [float(r.get(name, float("nan"))) for r in sel]
+            vals = [x for x in vals if math.isfinite(x)]
+            m[name] = float(np.mean(vals)) if vals else float("nan")
+            m[name + "_n"] = len(vals)
+        if key in PLACEMENT2_NEW_KEYS:
+            m["pass"] = bool(n > 0 and n_det * 100 >= 95 * n)
+            m["result"] = "PASS" if m["pass"] else "FAIL"
+        elif key == "low_hold":
             pairs = []
             for r in sel:
                 wv = float(r.get("wrist_v", float("nan")))
@@ -1151,6 +1249,10 @@ def _placement2_save(rows, outdir, partial, note=""):
         cv=np.array([r["cv"] for r in rows], dtype=float),
         wrist_v=np.array([r.get("wrist_v", float("nan")) for r in rows], dtype=float),
         tip_v=np.array([r.get("tip_v", float("nan")) for r in rows], dtype=float),
+        outside=np.array([bool(r.get("outside", False)) for r in rows], dtype=bool),
+        luma=np.array([r.get("luma", float("nan")) for r in rows], dtype=float),
+        sharp=np.array([r.get("sharp", float("nan")) for r in rows], dtype=float),
+        contrast=np.array([r.get("contrast", float("nan")) for r in rows], dtype=float),
         centres=cents, lm=lms, note=np.array(str(note or "")))
 
 
@@ -1165,7 +1267,16 @@ def placement2_report(rows, outdir, partial=False, video_path=None, note=""):
         print(f"  detection (n_hands > 0): {m['n_det']}/{m['n']} ({m['det_pct']:.1f}%)")
         print(f"  rejected (n_hands > 0, hand_i == -1): {m['n_rej']}/{m['n']} "
               f"({m['rej_pct']:.1f}% of scored)")
-        if m["key"] == "low_hold":
+        print(f"  wrist v p5/p50/p95: {m['wrist_p'][0]:.3f} / {m['wrist_p'][1]:.3f} / {m['wrist_p'][2]:.3f}")
+        print(f"  tip v p5/p50/p95: {m['tip_p'][0]:.3f} / {m['tip_p'][1]:.3f} / {m['tip_p'][2]:.3f}")
+        print(f"  frames with a landmark outside the image: {m['outside']}/{m['n']}")
+        print(f"  hand score p5/p50: {m['score_p'][0]:.3f} / {m['score_p'][1]:.3f}")
+        print(f"  box mean luma: {m['luma']:.2f} (n={m['luma_n']}); box sharpness "
+              f"(Laplacian var): {m['sharp']:.1f}; box contrast (p95-p5): {m['contrast']:.1f}")
+        if m["key"] in PLACEMENT2_NEW_KEYS:
+            print("  PASS rule: n_hands > 0 in >=95% of scored frames")
+            print(f"  result: {m['result']}")
+        elif m["key"] == "low_hold":
             if m["n_valid"]:
                 print(f"  wrist v median: {m['wrist_med']:.3f} "
                       f"(valid frames={m['n_valid']})")

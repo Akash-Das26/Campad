@@ -105,12 +105,73 @@ class FakePad:
 
     def __init__(self):
         self.closed = False
+        self.clicks = []
 
     def update(self, contacts, click=False):
+        self.clicks.append(bool(click))
+
+    def close(self):
+        self.closed = True
+
+
+class PinchLandmarker:
+    """One hand with thumb and index tips touching, other fingers relaxed."""
+
+    POINTS = [
+        (0.50, 0.75),                         # 0 wrist
+        (0.47, 0.70), (0.46, 0.65), (0.46, 0.60), (0.505, 0.44),   # thumb 1-4
+        (0.50, 0.60), (0.50, 0.54), (0.50, 0.48), (0.51, 0.44),   # index 5-8
+        (0.52, 0.62), (0.52, 0.68), (0.54, 0.62), (0.54, 0.60),   # middle 9-12
+        (0.48, 0.63), (0.48, 0.69), (0.46, 0.63), (0.46, 0.61),   # ring 13-16
+        (0.46, 0.65), (0.46, 0.71), (0.44, 0.65), (0.44, 0.63),   # pinky 17-20
+    ]
+
+    def detect_for_video(self, img, ts):
+        lm = [types.SimpleNamespace(x=x, y=y) for x, y in self.POINTS]
+        lmw = [types.SimpleNamespace(x=0.0, y=0.0, z=0.02 * i) for i in range(21)]
+        hd = types.SimpleNamespace(category_name="Right", score=0.95)
+        return types.SimpleNamespace(hand_landmarks=[lm], hand_world_landmarks=[lmw],
+                                     handedness=[[hd]])
+
+    def close(self):
+        self.closed = True
+
+
+class FakeUInput:
+    """Fake evdev UInput that records every written event."""
+
+    instances = []
+
+    def __init__(self, caps, **kw):
+        self.caps = caps
+        self.kw = kw
+        self.events = []
+        self.closed = False
+        FakeUInput.instances.append(self)
+
+    def write(self, etype, code, value):
+        self.events.append((etype, code, value))
+
+    def syn(self):
         pass
 
     def close(self):
         self.closed = True
+
+
+def fake_evdev():
+    import types as _types
+    e = _types.SimpleNamespace(
+        EV_KEY=1, EV_ABS=3, BTN_LEFT=272, BTN_RIGHT=273, BTN_TOUCH=330,
+        BTN_TOOL_FINGER=325, BTN_TOOL_DOUBLETAP=326, BTN_TOOL_TRIPLETAP=327,
+        BTN_TOOL_QUADTAP=328, BTN_TOOL_QUINTTAP=329,
+        ABS_X=0, ABS_Y=1, ABS_MT_SLOT=47, ABS_MT_POSITION_X=53,
+        ABS_MT_POSITION_Y=54, ABS_MT_TRACKING_ID=57, INPUT_PROP_POINTER=0)
+    mod = _types.ModuleType("evdev")
+    mod.AbsInfo = lambda *a, **k: a
+    mod.UInput = FakeUInput
+    mod.ecodes = e
+    return mod, e
 
 
 class HandHeightLandmarker:
@@ -226,6 +287,50 @@ class TestMainSmoke(unittest.TestCase):
     def test_hand_identity_through_main(self):
         self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True,
                   expect_hand=True)
+
+    def test_no_click_main_click_off_pinch_logged(self):
+        old_click = campad.PINCH_CLICK
+        self.addCleanup(lambda: setattr(campad, "PINCH_CLICK", old_click))
+        path = self._run(["--dry-run", "--log", "--no-click"], FakeCap(),
+                         clean_exit=True, landmarker=PinchLandmarker())
+        self.assertFalse(any(self._pad.clicks), "--no-click: pad never asked for a click")
+        with np.load(path, allow_pickle=False) as d:
+            self.assertFalse(bool(d["click"].any()))
+            self.assertEqual(str(d["constants"]) and
+                             __import__("json").loads(str(d["constants"]))["PINCH_CLICK"],
+                             False)
+            self.assertTrue(np.isfinite(d["pinch"]).any())
+            self.assertLess(float(np.nanmin(d["pinch"])), campad.PINCH_ON)
+            self.assertGreater(int(d["count"].max()), 0)
+        os.remove(path)
+        path_on = self._run(["--dry-run", "--log"], FakeCap(),
+                            clean_exit=True, landmarker=PinchLandmarker())
+        self.assertTrue(any(self._pad.clicks), "default: pinch emits a click")
+        with np.load(path_on, allow_pickle=False) as d:
+            self.assertTrue(bool(d["click"].any()))
+            self.assertEqual(__import__("json").loads(str(d["constants"]))["PINCH_CLICK"],
+                             True)
+
+    def test_virtual_touchpad_no_btn_left_events_when_click_false(self):
+        fake, e = fake_evdev()
+        FakeUInput.instances = []
+        with mock.patch.dict(sys.modules, {"evdev": fake}):
+            pad = campad.VirtualTouchpad()
+            for _ in range(3):
+                pad.update([(100, 100)], click=False)
+            ui = FakeUInput.instances[0]
+            self.assertFalse([ev for ev in ui.events if ev[1] == e.BTN_LEFT],
+                             "no BTN_LEFT events when click is False")
+            pad.update([(100, 100)], click=True)
+            self.assertIn((e.EV_KEY, e.BTN_LEFT, 1), ui.events)
+            pad.update([(100, 100)], click=True)
+            self.assertEqual(sum(1 for ev in ui.events
+                                 if ev[1] == e.BTN_LEFT and ev[2] == 1), 1)
+            pad.update([(100, 100)], click=False)
+            self.assertEqual([ev for ev in ui.events if ev[1] == e.BTN_LEFT],
+                             [(e.EV_KEY, e.BTN_LEFT, 1), (e.EV_KEY, e.BTN_LEFT, 0)])
+            pad.close()
+            self.assertTrue(ui.closed)
 
     def test_two_hand_centres_through_main(self):
         path = self._run(["--dry-run", "--log"], FakeCap(), clean_exit=True,

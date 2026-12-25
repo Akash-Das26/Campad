@@ -1,0 +1,22 @@
+[Unit]
+Description=campad webcam touchpad (pointer and scroll mode, no camera click)
+Documentation=https://github.com/Akash-Das26/Campad
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Replace /path/to/Campad with the checkout location.
+WorkingDirectory=/path/to/Campad
+# Pointer and scroll mode: --max-contacts 2 keeps 3/4-finger binds unreachable;
+# --no-click makes click always False (PINCH_CLICK False). Pinch state is still
+# computed and logged. Click with the physical touchpad or the keyboard.
+ExecStart=/path/to/Campad/.venv/bin/python /path/to/Campad/campad.py --max-contacts 2 --no-click
+Restart=on-failure
+RestartSec=2
+# campad turns SIGTERM into a clean shutdown (releases the camera and lifts contacts).
+KillSignal=SIGTERM
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target

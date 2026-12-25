@@ -102,14 +102,14 @@ class TestRedetectAnalyze(unittest.TestCase):
             landmarker_factory=make, cap_factory=FakeVideoCapture)
         self.assertEqual([m.threshold for m in made], [0.6, 0.4, 0.3])
         self.assertTrue(all(m.closed for m in made))
-        self.assertIn("cell 1 1/3 LOW HOLD: scored=10 frames", text)
+        self.assertIn("cell 1 1/8 LOW HOLD: scored=10 frames", text)
         self.assertIn("0.6 = 3/10 (30.0%)", text)
         self.assertIn("0.4 = 5/10 (50.0%)", text)
         self.assertIn("0.3 = 6/10 (60.0%)", text)
         self.assertIn("0.4 recovered vs 0.6: 2 frames", text)
         self.assertIn("0.3 recovered vs 0.6: 3 frames", text)
         self.assertIn("recovered frame numbers: 3, 4", text)
-        self.assertIn("cell 2 2/3 RAISE FROM BELOW: scored=10 frames", text)
+        self.assertIn("cell 2 2/8 RAISE FROM BELOW: scored=10 frames", text)
         self.assertIn("0.4 recovered vs 0.6: 2 frames", text)
         self.assertIn("contact sheet (up to 12 recovered frames):", text)
         self.assertEqual(len(sheets), 4)
@@ -192,7 +192,7 @@ class TestRedetectMain(unittest.TestCase):
         self.assertEqual(rc, 0)
         text = out.getvalue()
         self.assertIn("Placement v2 redetect", text)
-        self.assertIn("cell 1 1/3 LOW HOLD", text)
+        self.assertIn("cell 1 1/8 LOW HOLD", text)
         self.assertIn("0.4 recovered vs 0.6: 1 frames", text)
         self.assertIn("report saved:", text)
         report = os.path.join(self.folder, "redetect", "report.txt")
@@ -212,6 +212,33 @@ class TestRedetectMain(unittest.TestCase):
             rc = redetect.main([self.video, "--no-sheets"])
         self.assertEqual(rc, 0)
         self.assertIn("contact sheet: disabled", out.getvalue())
+
+    def test_main_redetect_works_with_click_pose_cells(self):
+        folder = os.path.join(self.tmp.name, "placement2_67890")
+        os.makedirs(folder)
+        video = os.path.join(folder, "placement2.avi")
+        with open(video, "wb") as f:
+            f.write(b"fake video")
+        # cells 0..7, one scored frame per cell plus a second frame for cell 3
+        cell = np.array([0, 1, 2, 3, 3, 4, 5, 6, 7], dtype=int)
+        n = len(cell)
+        np.savez_compressed(os.path.join(folder, "frames.npz"),
+                            cell=cell, scored=np.ones(n, dtype=bool))
+        FakeVideoCapture.frames = [np.zeros((480, 640, 3), np.uint8)] * n
+        FakeVideoCapture.instances = []
+        make, _made = _factory(lambda thr, i: (thr < 0.6 and i in (3, 4)))
+        out = io.StringIO()
+        with mock.patch.object(redetect, "make_landmarker", make), \
+             mock.patch.object(redetect.cv2, "VideoCapture", FakeVideoCapture), \
+             contextlib.redirect_stdout(out):
+            rc = redetect.main([folder, "--no-sheets"])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        for title in ("4/8 OPEN HAND HOLD", "5/8 INDEX UP HOLD", "6/8 PINCH HOLD",
+                      "7/8 CLICK x10", "8/8 PINCH HOLD (drift)"):
+            self.assertIn(title, text)
+        self.assertIn("cell 4 4/8 OPEN HAND HOLD: scored=2 frames", text)
+        self.assertIn("0.4 recovered vs 0.6: 2 frames", text)
 
     def test_cli_refuses_without_video(self):
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "redetect.py")
@@ -324,9 +351,9 @@ class TestRedetectVariants(unittest.TestCase):
         self.assertIn("Variants (detection/presence/tracking): "
                       "V0=0.6/0.5/0.5; V1=0.6/0.3/0.3; "
                       "V2=0.4/0.3/0.3; V3=0.3/0.3/0.3", text)
-        self.assertIn("cell 1 1/3 LOW HOLD: scored=6 frames", text)
-        self.assertIn("cell 2 2/3 RAISE FROM BELOW: scored=10 frames", text)
-        self.assertIn("cell 3 3/3 NATURAL FLICKS: scored=8 frames", text)
+        self.assertIn("cell 1 1/8 LOW HOLD: scored=6 frames", text)
+        self.assertIn("cell 2 2/8 RAISE FROM BELOW: scored=10 frames", text)
+        self.assertIn("cell 3 3/8 NATURAL FLICKS: scored=8 frames", text)
         self.assertIn("with hand: V0 = 6/6 (100.0%)", text)
         self.assertIn("with hand: V0 = 10/10 (100.0%)", text)
         self.assertIn("with hand: V0 = 4/8 (50.0%)", text)
@@ -341,7 +368,7 @@ class TestRedetectVariants(unittest.TestCase):
         self.assertIn(("V1", 2), sheets)
         self.assertTrue(os.path.exists(sheets[("V1", 2)]))
         self.assertEqual(os.stat(sheets[("V1", 2)]).st_mode & 0o777, 0o600)
-        self.assertIn("cell 2 2/3 RAISE FROM BELOW", text)
+        self.assertIn("cell 2 2/8 RAISE FROM BELOW", text)
         self.assertIn("RAISE reps passing", text)
         self.assertIsNotNone(redetect.cv2.imread(sheets[("V1", 2)]))
 

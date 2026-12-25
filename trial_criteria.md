@@ -1854,3 +1854,105 @@ tools (`replay_armed.py`, `replay_min_hold.py`, `replay_r5_rp3.py` with R5
 only, `replay_click_follows.py`, and a new `replay_t5.py` for the T5 metrics).
 Fake-clock tests for T5 and the typed-N prompt (typed, empty, timeout).
 The typed N is not truth. Commands are printed for the user.
+
+## Lost-hand in click blocks study (pre-registered 2026-12-25 13:35 IST)
+
+Written before any number below is computed. Offline only, logs only, no video
+exists for sessions C and D. Report only; no cause is claimed.
+
+### Scope and windows
+
+- Session D log `live_1798132042.npz` + `cues_1798132042.json`; session C log
+  `live_1798111760.npz` + `cues_1798111760.json`.
+- Blocks: D T1, T2, T3, T5 and C T1, T2, T3. A block window is the cue window
+  `[cue.start, cue.end]` in log time; for T5 (DOUBLE-CLICK) it is the
+  DOUBLE-CLICK phase only (`480.06-540.07 s` log time), so GET READY is
+  excluded. Frames are the log frames with `ts` in the window, inclusive at
+  both ends.
+- Detected frame: `det == True` (the chosen hand passed `pick_hand`, the same
+  field `analyse_live.py` uses). Lost frame: `det == False`.
+- Lost run: a maximal run of consecutive lost frames inside one block window.
+  Duration = `ts` of the last lost frame minus `ts` of the first lost frame.
+  Gap = same run measured from the nearest earlier detected frame to the
+  nearest later detected frame in the whole log (may cross the window edge).
+- Time thirds within each block window: first 20 s, the remaining middle,
+  last 20 s (by `ts` relative to the window start). For T5 (60 s) that is
+  20/20/20 s.
+- Around presses: frames with `ts` within 0.5 s of a campad press frame
+  (wall press = `started + ts`, so press log time = press wall - started),
+  plus or minus 0.5 s inclusive; compared with frames of the same block
+  outside all such +-0.5 s windows. Presses are all campad presses in the
+  block, intended or not.
+- Hand state at the last-seen frame (nearest detected frame before the lost
+  run, in the whole log) and first-seen frame (nearest detected frame after
+  the run): stored `pinch` ratio, stored `flags` (I/M/R/P), wrist v (y of
+  landmark 0 of `lm`) and tip v (y of landmark 8 of `lm`). If either frame is
+  missing or has no finite landmarks: `n/a`.
+- Gap start class at the last-seen frame: PINCH if `pinch <= 0.24`
+  (`PINCH_ON`) at the last-seen frame or at any of the 3 preceding detected
+  frames within 0.3 s; else NO-PINCH. Hand direction: linear least-squares
+  slope of wrist v over the 5 most recent detected frames up to and including
+  the last-seen frame; RISING if slope < -0.05 /s (wrist v decreasing),
+  LOWERING if slope > +0.05 /s, else STILL. A gap can be both PINCH and
+  RISING/LOWERING (reported separately).
+- Wrist v and tip v distributions: over detected frames in each block window,
+  p5 / p50 / p95, session D versus C.
+- Hypotheses listed: hand out of the image between clicks; pinch pose hard
+  to detect; evening versus daylight light (D at 22:37 IST, C at about 17:00
+  IST); camera exposure or autofocus change; something else. For each
+  hypothesis: what data would separate it. No claim of a cause.
+
+## Click-pose placement test (pre-registered 2026-12-25 13:36 IST)
+
+Written before extending `calibrate.py --placement2` or `redetect.py`.
+Offline-built, dry-run only, no touchpad, no tuning after data. One person,
+descriptive only. Image coordinates x=u, y=v, 0..1, top to bottom. Camera
+640x480, existing HandLandmarker options. Every cell has a green guide
+rectangle, a countdown and big on-screen text; `q` or Esc aborts and saves
+partial data. `n_hands > 0` counts frames where MediaPipe detects at least
+one hand; rejected frames (`n_hands > 0` and `hand_i == -1`) are reported
+separately as rejected % of scored frames. Detection = `n_hands > 0` in
+scored frames. PASS rule for every new cell = detection >= 95% of scored
+frames.
+
+### New cells (added after the existing placement2 cells; existing cells and
+their pass rules stay unchanged)
+
+1. **OPEN HAND HOLD**: 3 s GET READY, then 8 s recording. Palm toward the
+   camera, fingers up, hand in the normal working position inside the ROI
+   box. Scored = the 8 s recording.
+2. **INDEX UP HOLD**: 3 s GET READY, then 8 s recording. Index finger up,
+   other fingers relaxed, hand in the working position. Scored = 8 s.
+3. **PINCH HOLD**: 3 s GET READY, then 8 s recording. Thumb and index tips
+   touching, other fingers relaxed, hand in the working position. Scored = 8 s.
+4. **CLICK x10**: 3 s GET READY, then 40 s recording. One click about every
+   3 s (10 clicks), hand staying raised in the working position. Scored =
+   40 s.
+5. **PINCH HOLD (drift)**: the same as cell 3, again at the end: 3 s GET
+   READY, then 8 s recording. Scored = 8 s. Used as a drift check against
+   cell 3.
+
+Total new time: 11+11+11+43+11 = 87 s, plus the existing three cells
+(3+8 + 5*(2+4+2) + 12*(2+2) = 11 + 40 + 48 = 99 s), so the whole
+`--placement2` run is about 186 s (3 min 6 s) plus start-up.
+
+### Per-cell report
+
+For every cell (existing and new): scored frames, detection %, rejected %,
+wrist v p5/p50/p95 and tip v p5/p50/p95 over detected frames, number of
+frames with a landmark outside the image (x or y outside 0..1), MediaPipe
+hand score p50/p5 over detected frames, mean luma of the ROI box, box
+sharpness (Laplacian variance of the ROI box) and box contrast (p95 - p5 of
+grey values in the ROI box). The light measures are computed from the raw
+camera frames when `--save-video` is used (the saved video has the same
+frames); without a video they are `n/a`. Landmark outside the image: any of
+the 21 landmarks has x < 0 or x > 1 or y < 0 or y > 1; wrist and tip v are
+then still reported as stored.
+
+### Video, redetect, and limits
+
+- `--save-video` keeps the same `placement2.avi` + `frames.npz` format so
+  `redetect.py` keeps working on the new video (the new cells have new cell
+  indices; redetect reports per cell index and does not assume three cells).
+- An evening-light run (lamp or room light) cannot be compared with the
+  daylight placement2 runs; the note field records the light condition.
