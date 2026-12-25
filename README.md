@@ -2,7 +2,7 @@
 
 Use your webcam as a multitouch touchpad on Linux (Wayland / Hyprland friendly).
 
-## State of the project (2026-12-24)
+## State of the project (2026-12-25)
 
 This tool turns a webcam hand into a virtual touchpad. It is a prototype, not a
 replacement for a touchpad. Use it in safe mode.
@@ -15,6 +15,13 @@ replacement for a touchpad. Use it in safe mode.
   `run_trial.py --script FREE --minutes 10`.
 - The mark key writes unwanted-event timestamps
   (`scripts/campad-mark.sh`).
+- Pointer and scroll mode: `campad.py --no-click` (or `run_trial.py
+  --no-click`, or the `campad-pointer` unit example) sets `PINCH_CLICK = False`:
+  click is always False, so stray camera clicks cannot happen by construction.
+  The pinch state is still computed and logged; contacts, counts, scroll and
+  pointer behaviour are bit-identical to the default on the session C and D
+  logs. Click with the physical touchpad or the keyboard. See "Pointer and
+  scroll mode".
 - Offline tools: `analyse_live.py` scores FREE/TASKS logs and marks;
   `replay_armed.py`, `replay_min_hold.py`, `replay_r5_rp3.py` (R5 only),
   `replay_click_follows.py` and `replay_t5.py` replay the engine on a saved
@@ -45,7 +52,11 @@ replacement for a touchpad. Use it in safe mode.
   presses against threshold 35). It stays 0 (off).
 - Tracking is lossy: session C detection 61.3% (T1), 84.2% (T2), 53.5% (T3),
   1.6% (T4, expected hands off); session D detection 19.5% (T1), 88.5% (T2),
-  78.5% (T3), 5.0% (T4), 22.7% (T5).
+  78.5% (T3), 5.0% (T4), 22.7% (T5). In the click blocks the hand was detected
+  around presses (D T1 100%, T2 96.1%, T3 97.6%, T5 100% of frames within
+  +-0.5 s) and lost between them; most gaps start with the hand lowering or
+  still, not after a pinch (see "Lost hand in click blocks"). Cause unknown;
+  the click-pose placement test is built but not run yet.
 - Most big cursor steps are not campad: in session C 43 of 46 in-block steps
   over 100 px coincided with the real touchpad (event9). In session D, of 67
   steps over 100 px, 54 had real-touchpad (event9) events within ±0.2 s, 9
@@ -1088,10 +1099,11 @@ V3/V4 and its tests pass. `campad.py` ROI constants are unchanged.
 
 ## Run at login (systemd --user)
 
-Two unit examples are provided: `systemd/campad.service.example` (safe mode,
-`--max-contacts 2`) and `systemd/campad-full.service.example` (full mode, up to
-4 contacts). Copy one or both, replace `/path/to/Campad` with your checkout path,
-then:
+Three unit examples are provided: `systemd/campad.service.example` (safe mode,
+`--max-contacts 2`), `systemd/campad-full.service.example` (full mode, up to
+4 contacts) and `systemd/campad-pointer.service.example` (pointer and scroll
+mode, `--max-contacts 2 --no-click`). Copy one or more, replace
+`/path/to/Campad` with your checkout path, then:
 
 ```bash
 cp systemd/campad.service.example ~/.config/systemd/user/campad.service
@@ -1159,12 +1171,39 @@ more than their share of time; whether any ROI variant removes the lifts
 without a pointer jump > 5 mm) are stated there with the exact commands to
 run afterwards.
 
+## Pointer and scroll mode
+
+`campad.py --no-click` sets `PINCH_CLICK = False` (default `True`):
+- **What it gives:** click is always False, so stray clicks from the camera
+  pinch cannot happen by construction. The virtual pad never sends a BTN_LEFT
+  event. The pinch state is still computed and logged (`pinch`, `pinched`
+  replay), and contacts, counts, scroll and pointer output are identical to
+  the default. Replay of sessions C and D with PINCH_CLICK on and off: default
+  validity VALID, off click 0 frames (default 68 presses on C, 55 on D), and
+  count, contacts, flags, pinch state and pinch ratio bit-identical.
+- **What it does not:** clicking by camera. It is meant for pointer, scroll
+  and gestures only.
+- **How to click instead:** use the physical touchpad buttons or the keyboard
+  (for example a Hyprland `bindd` to a key or to a script that runs a click).
+- **What the two sessions show about detection during clicking:** the camera
+  hand is usually detected around a press but lost between presses in the
+  click blocks (D T1 19.5%, T5 22.7% detection), so camera clicking is also
+  unreliable in evening light. See "Lost hand in click blocks".
+- The setting is stored in the live-log metadata (`constants` JSON,
+  `PINCH_CLICK`). `run_trial.py --no-click` passes `--no-click` to campad for
+  FREE or scripted runs. `scripts/campad-toggle.sh --pointer` starts the
+  example unit `campad-pointer.service.example` (`--max-contacts 2
+  --no-click`); copy it to `~/.config/systemd/user/campad-pointer.service`
+  and edit the paths to use it. Nothing is installed automatically.
+
 ## Toggle keybind
 
 The camera is exclusive while campad runs, so start it on demand. The helper script
 starts or stops the user service and shows a notification. By default it starts
 the safe unit (`campad`, `--max-contacts 2`); `campad-toggle.sh --full` starts
-the full unit (`campad-full`, up to 4 contacts):
+the full unit (`campad-full`, up to 4 contacts); `campad-toggle.sh --pointer`
+starts the pointer and scroll unit (`campad-pointer`, `--max-contacts 2
+--no-click`):
 
 ```bash
 install -m 755 scripts/campad-toggle.sh ~/.config/hypr/scripts/campad-toggle.sh
@@ -2441,6 +2480,230 @@ physical ELAN touchpad, or another device), nor a deliberate pointer move
 from a physical-touchpad gesture or campad contact drift. Libinput names a
 device only inside the ±0.2 s window; overlapping devices or a step with no
 event nearby cannot be attributed to one device.
+
+**Session D follow-up (2026-12-25, offline only; report only; notes: don't
+remember).** Pre-registrations added to `trial_criteria.md` before computation:
+"Lost-hand in click blocks study" (13:35 IST) and "Click-pose placement test"
+(13:36 IST). All typed numbers are typed, not truth. Logs:
+`sessionD_1798132042_analysis/` (`step1_libinput.log`, `step2_lost.log`,
+`step3_*`, `step4_stray.log`, `step5_pinch_click.log`, `step6_tests.log`).
+
+**Step 1 - Libinput ground truth (report only).** Full session D libinput file
+`~/libinput_sessionD.txt` (stopped; 3,546,369 B, mtime 2026-12-25 13:29:54):
+alignment base 1798132033.590 (campad press wall = base + libinput relative
+time); 55/55 event20 presses matched 1:1 to campad log presses within 0.15 s
+(residual p50 0.0, p95 2.2, max 7.0 ms); event8 Mouse 0; event9 physical
+touchpad 17 presses. Session C alignment base 1798111425.244; 68/68 matched
+(p50 0.0, p95 5.5, max 13.8 ms).
+
+| Block | C typed N (typed) | C ev20 | C ev9 | C sum | D typed (typed) | D ev20 | D ev9 | D sum |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| T1 CLICK | 40 | 47 | 4 | 51 | 20 (N) | 20 | 5 | 25 |
+| T2 NO-CLICK |  | 6 | 6 | 12 |  | 8 | 3 | 11 |
+| T3 NATURAL |  | 15 | 9 | 24 |  | 17 | 2 | 19 |
+| T4 REST |  | 0 | 0 | 0 |  | 0 | 0 | 0 |
+| T5 GET READY |  |  |  |  |  | 5 | 0 | 5 |
+| T5 DOUBLE-CLICK |  |  |  |  | 20 (N5) | 5 | 7 | 12 |
+| TOTAL |  | 68 | 19 | 87 |  | 55 | 17 | 72 |
+
+All 55 D and 68 C event20 presses fall inside a block window; none outside.
+The 5 D presses at 475.838-479.506 s are in T5 GET READY (470.05-480.05 s log
+time), so they are not in the T5 DOUBLE-CLICK window and are excluded from
+T5. The T5 event9 presses are 497.478, 502.999, 504.181, 504.969, 509.032,
+520.532 and 525.274 s (7 in T5 DOUBLE-CLICK); 541.954 s is after the T5 end
+(483.9-540.1 s window), in the answer prompt. Typed N in D T1 (20) matches
+event20 only (20), not event9 (5) and not the sum (25); in C T1 typed 40 is
+nearest event20 (47), not event9 (4) or the sum (51). Typed N5 = 20 (cue said
+10 doubles = 20 clicks) matches neither: D T5 event20 5 (10 with GET READY),
+event9 7 (8 with 541.954), sum 12 (17 with GET READY). Typed numbers are not
+truth.
+
+Privacy extraction: event types in the full D file (lines): POINTER_MOTION
+27063, POINTER_SCROLL_FINGER 9828, GESTURE_SWIPE_UPDATE 3110,
+GESTURE_HOLD_BEGIN 905, GESTURE_HOLD_END 905, KEYBOARD_KEY 616 (event4 612,
+event0 2, event3 2), POINTER_BUTTON 382, GESTURE_PINCH_UPDATE 262,
+GESTURE_SWIPE_BEGIN 133, GESTURE_SWIPE_END 133, DEVICE_ADDED 13,
+GESTURE_PINCH_BEGIN 5, GESTURE_PINCH_END 5, TOUCH_FRAME 2, SWITCH_TOGGLE 2,
+TOUCH_DOWN 1, TOUCH_UP 1, DEVICE_REMOVED 1. Tail after session D ended (log
+end 22:46:26 IST): 34,345 lines, 2,804,619 bytes; event timestamps span
+1.471 h after the log end (last event +5296.5 s = 2026-12-25 00:05:30 IST).
+The file mtime is 13:29:54 IST (about 14.7 h after the session) but there are
+no event lines after +5296.5 s (the machine was likely suspended). Tail
+contains 593 KEYBOARD_KEY, 22,196 POINTER_MOTION, 8,065
+POINTER_SCROLL_FINGER, 230 POINTER_BUTTON, 69/1,715/69 swipe begin/update/end
+and 701/701 hold begin/end. Trimmed file
+`~/.local/share/campad/recordings/sessionD_window_pointer_only.txt` (mode
+600): only `DEVICE_ADDED` and `POINTER_*` lines from 60 s before to 60 s after
+the log span; 7,950 lines, 646,542 bytes. Per-device per-block counts from the
+trimmed file equal the full file in every block (ev20 20/8/17/0/5/5 and ev9
+5/3/2/0/0/7 for T1/T2/T3/T4/T5 GET READY/T5; all OK). The full file is not
+needed for the pointer analysis and can be deleted after the user's OK; the
+trimmed file keeps no keyboard events and no tail after +60 s.
+
+**Step 2 - Lost hand in click blocks (logs only; pre-registered).** Detection
+over the pre-registered window `[cue start, cue end]` (T5 = DOUBLE-CLICK
+phase only): D T1 19.8%, T2 88.5%, T3 78.5%, T5 23.5%; C T1 62.3%, T2 84.2%,
+T3 53.5%. The numbers quoted in the prompt (D T1 19.5%, T5 22.7%, C T1 61.3%)
+use the trial-criteria +2 s reaction tail (3664/1862/3664 frames); both agree.
+
+- D T1: 2 lost runs: 1.297 s at 0.098-1.395 s (block start, no last-seen;
+  first-seen flags 1111, wrist v 1.014) and 94.868 s at 25.247-120.114 s (last
+  seen t=25.214 flaps 1111, pinch 0.866, wrist v 0.715, STILL NO-PINCH;
+  first-seen t=127.178 flags 1000, wrist v 0.999). Thirds: first 20 s 93.3%
+  detected, middle 6.4%, last 20 s 0%. Within +-0.5 s of presses: 589 frames
+  100.0% detected; elsewhere: 3015 frames 4.2%. Wrist v p5/p50/p95
+  0.712/0.730/0.740, tip v 0.452/0.522/0.557. The hand is present for every
+  press at 4.03-24.08 s and then stays out of the image (or undetected) for
+  the rest of T1.
+- D T5: 1 lost run, 494.160-540.061 s (45.902 s to the block end; no
+  first-seen in the log). Last seen t=494.127, flags 0000, pinch 0.159, wrist
+  v 0.866, LOWERING (PINCH, LOW). Presses at 480.271, 481.204, 482.237,
+  483.268 and 486.131 s; after 494.16 s no hand is seen. Thirds 70.4/0/0.
+  +-0.5 s of presses 100.0% (139 frames) vs elsewhere 17.1% (1663). Wrist v
+  0.746/0.779/0.785, tip v 0.570/0.747/0.756 (detected frames are all in the
+  first 14 s).
+- D T2: 5 runs 2.200, 6.664, 0.836, 0.764, 3.201 s; thirds 55.4/93.9/100;
+  +-0.5 s 96.1% vs elsewhere 88.0%; wrist v 0.711/0.775/0.980, tip v
+  0.398/0.562/0.699. Gap classes: 1 PINCH+LOWERING, 1 NO-PINCH+RISING, 3
+  NO-PINCH+LOWERING (first run's last-seen is from the end of T1).
+- D T3: 14 runs, p50 0.564 s, max 12.792 s; thirds 71.3/76.4/0; +-0.5 s 97.6%
+  vs elsewhere 76.5%; wrist v 0.710/0.771/0.880, tip v 0.445/0.617/0.738.
+  Classes: 6 PINCH, 8 NO-PINCH; 8 LOWERING, 4 RISING, 2 STILL.
+- C T1: 9 runs: 2.001, 0.598, 1.933, 1.500, 1.265, 0.763, 0.564, 0.300,
+  35.974 s; thirds 86.7/71.9/0; +-0.5 s 98.6% vs elsewhere 46.2%; wrist v
+  0.750/0.786/0.834, tip v 0.483/0.560/0.665. Last-seen frames: 1 PINCH (t=
+  21.083), 8 NO-PINCH; 5 LOWERING, 1 RISING, 2 STILL, 1 block-start n/a.
+- C T2: 8 runs, p50 1.199 s, max 9.659 s; thirds 82.8/84.6/83.8; +-0.5 s
+  100.0% vs elsewhere 83.4%; wrist v 0.472/0.761/0.863, tip v 0.258/0.478/
+  0.808.
+- C T3: 14 runs, p50 0.982 s, max 31.949 s; thirds 79.7/57.4/0; +-0.5 s
+  96.8% vs elsewhere 50.2%; wrist v 0.556/0.778/0.866, tip v 0.258/0.518/
+  0.756. Classes: 6 PINCH, 8 NO-PINCH; most starts LOWERING or STILL.
+- All gaps in D T1/T3/T5 and C T1/T3, full state rows: `step2_lost.log`.
+  Summary: detection is much higher within +-0.5 s of presses than elsewhere
+  in the click blocks. Most gaps start with the hand lowering (wrist v
+  increasing) or still, with pinch ratio above PINCH_ON at the last-seen
+  frame, and the hand is often near/below the bottom edge (wrist v close to
+  or above 0.9 in T2/T3; T1 D at 0.73-0.74). A minority start after a pinch
+  (PINCH at last-seen), mostly while lowering towards the bottom edge. D T5
+  is one long gap from 494 s to the block end; C T1 has one long gap from 84 s
+  to the block end.
+- Hypotheses and what would separate them (no cause claimed):
+  1. Hand not in the image between clicks (resting/lowering after each click
+     or after the block's first section). Separated by eye on video frames at
+     the last-seen/first-seen times, or a placement2 CLICK x10 cell (hand
+     stays raised) versus this session (hand lowers). The logs show lowering
+     wrist motion and wrist v near the bottom edge in the long gaps, which is
+     consistent but not proof (no video).
+  2. Pinch pose hard to detect: MediaPipe fails on the closed thumb-index
+     pose. Separated by a PINCH HOLD cell (thumb and index touching, hand
+     still and visible) versus OPEN HAND HOLD and INDEX UP HOLD in the same
+     light; also frames where the last-seen state has pinch <= 0.24.
+  3. Evening versus daylight light (D at 22:37 IST, C at about 17:00 IST):
+     compare PINCH/OPEN/INDEX HOLD cells in evening light with the daylight
+     placement2 runs (not directly comparable without the same cells and
+     light note); log-only data cannot separate it because light is not
+     stored in the live log.
+  4. Camera exposure or autofocus change (for example a bright screen or lamp
+     after the click section): separated by frame luma/sharpness/contrast
+     time series from a video, and by `--save-video` in the placement2 cells;
+     the log stores no light values.
+  5. Something else (tracking loss on a fast hand, ROI edge, occlusion by the
+     body or desk, two hands). Separated by video tiles at the gaps, raw
+     landmark positions, and the per-frame log fields in `step2_lost.log`.
+
+**Step 3 - Click-pose placement test (built; not run).** `calibrate.py
+--placement2` now has 8 cells: 3 existing (LOW HOLD, RAISE FROM BELOW, NATURAL
+FLICKS; unchanged) plus 5 new pre-registered cells: 4 OPEN HAND HOLD (3 s
+ready, 8 s), 5 INDEX UP HOLD (3 s, 8 s), 6 PINCH HOLD (3 s, 8 s), 7 CLICK x10
+(3 s, 40 s, about one click every 3 s with the hand raised), 8 PINCH HOLD
+(drift) (3 s, 8 s, same as cell 6 at the end). Every new cell PASS = detection
+(n_hands > 0) >= 95% of scored frames. Per cell report: detection %, rejected
+%, wrist/tip v p5/p50/p95, frames with a landmark outside the image, hand
+score p5/p50, box mean luma, box sharpness (Laplacian variance) and box
+contrast (p95-p5), all from the raw frames. `frames.npz` stores the new fields
+and the same video format; `redetect.py` works on the new video and reports all
+8 cells. Tests (`test_calib_placement`, `test_redetect`) use the fake camera
+and detector and the main() path. Evening-light results are not comparable
+with the daylight placement2 runs; record the light in `--note`. Exact command
+(about 186 s = 3 min 6 s plus start-up, about 4 min total):
+
+```bash
+.venv/bin/python calibrate.py --placement2 --dry-run --save-video --note "evening, lamp on"
+.venv/bin/python redetect.py ~/.local/share/campad/recordings/placement2_<epoch>
+```
+
+**Step 4 - Stray presses in T2 NO-CLICK (exploratory, two sessions, defined
+after seeing C and D).** 14 presses: 6 in C T2 and 8 in D T2; replay validity VALID on both logs; all 14 at
+n_hands 1 (no two-hand frame), hand_i 0, flags 0000 except two with 1000.
+Per press (log time s, duration ms, index flag, latch from count 0, max count
+in previous 1 s, frames count==2 in previous 1 s, pinch at press, hand speed
+ROI/s, wrist v):
+- C 164.822: 364.6 ms, OFF, latch from 0 yes, max 0 (0 frames), pinch 0.126,
+  speed 0.05, wrist 0.772.
+- C 179.977: 64.3 ms, OFF, from 0 yes, max 2 (7/30 frames), pinch 0.245,
+  speed 0.45, wrist 0.729.
+- C 210.123: 265.0 ms, OFF, from 0 yes, max 2 (9/30), pinch 0.215, speed 0.05,
+  wrist 0.743.
+- C 214.488: 2364.4 ms, OFF, from 0 yes, max 2 (2/30), pinch 0.211, speed
+  0.79, wrist 0.589.
+- C 242.299: 267.6 ms, ON (1000), from 0 no (0->1), max 0, pinch 0.201, speed
+  0.56, wrist 0.775.
+- C 254.126: 432.0 ms, OFF, from 0 yes, max 2 (13/29), pinch 0.112, speed 0.09,
+  wrist 0.758.
+- D 140.470: 399.7 ms, OFF, from 0 yes, max 0, pinch 0.119, speed 1.20, wrist
+  0.840.
+- D 141.370: 264.3 ms, OFF, from 0 yes, max 1, pinch 0.157, speed 0.12, wrist
+  0.738.
+- D 157.090: 167.2 ms, OFF, from 0 no (1->1), max 1, pinch 0.220, speed 0.05,
+  wrist 0.757.
+- D 157.825: 264.0 ms, OFF, from 0 yes, max 1, pinch 0.195, speed 0.02, wrist
+  0.741.
+- D 180.140: 268.7 ms, OFF, from 0 yes, max 2 (8/30), pinch 0.092, speed 0.04,
+  wrist 0.811.
+- D 206.122: 269.3 ms, OFF, from 0 yes, max 0, pinch 0.322, speed 0.13, wrist
+  0.778.
+- D 211.318: 1200.4 ms, ON (1000), from 0 yes, max 0, pinch 0.248, speed 0.14,
+  wrist 0.784.
+- D 217.582: 1400.6 ms, OFF, from 0 yes, max 2 (21/30), pinch 0.233, speed
+  0.04, wrist 0.770.
+Summary: 12/14 latched from count 0; index flag ON 2/14; previous 1 s had no
+two-finger run (max <= 1) in 8/14, and 6/14 had count==2 before the press
+(C 4, D 2); pinch at the press below 0.24 in 11/14;
+hand speed at the press 0.02-1.20 ROI/s (12/14 below 0.6); wrist v 0.589-0.840.
+The pinch ratio +-0.3 s trace is in `step4_stray.log`. Exploratory only.
+
+**Step 5 - Pointer and scroll mode (built, tested, installed nowhere).**
+`campad.py`: `PINCH_CLICK = True` (new constant), `--no-click` sets it False;
+`run_trial.py`: `--no-click` passes it to campad. When off, click is always
+False (including held paths and hand-loss hold), the pinch state is still
+computed and logged, and contacts, counts, flags, pinch state and pinch ratio
+are bit-identical to the default. The log metadata `constants` stores
+`PINCH_CLICK`. `VirtualTouchpad` now writes BTN_LEFT only on change, so with
+click False it sends no BTN_LEFT event at all. Tests: engine unit test, fake
+uinput test (no BTN_LEFT when click False; 1 then 0 on click), main()-level
+smoke test with a pinch hand (`--no-click` logs click 0 and PINCH_CLICK false;
+default logs clicks), run_trial flag forwarding tests. Replay of sessions C and
+D with on/off: VALID; off click 0 frames (default 68 presses on C, 55 on D);
+count, contacts, flags, pinch state and pinch ratio identical in every frame.
+`scripts/campad-toggle.sh` gains `--pointer` (starts `campad-pointer`) and
+`systemd/campad-pointer.service.example` is added; neither is installed and no
+local file is touched. README section "Pointer and scroll mode" added.
+
+**Step 6 - Flaky test.** `test_cursor_log.py`: `test_sighup_stops_cleanly` and
+`test_rows_are_flushed_while_running` now wait for readiness by polling the CSV
+for the header + first data row (timeout 10 s, polling interval 20 ms, no fixed
+sleep before the signal) and poll for child exit with a 10 s timeout before
+reading stdout/stderr. The test was run 30 times in a loop: 30 OK, 0 fail.
+Fixed sleeps in the other subprocess tests: `test_run_trial.py` has fixed
+sleeps only in the fake child scripts and sender threads (`time.sleep(0.05)`
+for early crash, `time.sleep(0.4)` for mid crash, `time.sleep(0.8/0.7)` before
+sending SIGINT in three tests, fake cue sleep 0.2-5 s); run_trial itself polls
+the ready file (25 s timeout, 50 ms interval) and polls cue/campad exit.
+`test_hypr_events.py` has fixed sleeps in fake socket server threads (0.05 s
+between sends, 2.0 s hold) and joins with timeouts; no fixed wait for a child
+process. `test_smoke.py` uses `subprocess.run(..., timeout=...)` with pipes
+(blocking call with timeout), no fixed sleeps.
 
 **Exploratory analysis of `live_1797962866_partial.npz` (2026-12-23, offline;
 exploratory, partial log, not session A, not blind).** The log started
