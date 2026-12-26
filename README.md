@@ -87,6 +87,33 @@ id -nG | grep input
 
 The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first run.
 
+## Daily use
+
+Start or stop pointer and scroll mode (no camera click) with SUPER+SHIFT+L.
+Start or stop safe mode with camera click with SUPER+SHIFT+P. If any mode is
+running, the key stops it; if none is running, the key starts the chosen mode.
+The keys call `~/.config/hypr/scripts/campad-toggle.sh` (`--pointer` for pointer
+mode) and `~/.config/hypr/scripts/campad-mark.sh`.
+
+```bash
+# pointer and scroll mode (no camera click): SUPER+SHIFT+L, or
+~/.config/hypr/scripts/campad-toggle.sh --pointer
+# safe mode with camera click: SUPER+SHIFT+P, or
+~/.config/hypr/scripts/campad-toggle.sh
+# press the same key again to stop, or stop every mode:
+systemctl --user stop campad campad-full campad-pointer
+# check which unit is running (active or inactive per unit):
+systemctl --user is-active campad campad-full campad-pointer
+# unwanted-click mark in a trial: SUPER+SHIFT+X, or
+~/.config/hypr/scripts/campad-mark.sh
+```
+
+Revert the sensitivity setting: remove or comment the line
+`device[campad-virtual-touchpad]:sensitivity = 0.3` in
+`~/.config/hypr/UserConfigs/UserSettings.conf`, keep
+`device[campad-virtual-touchpad]:tap-to-click = false`, then run `hyprctl reload`
+and restart campad.
+
 ## Hand gestures
 
 | Hand pose                  | Touchpad equivalent                    |
