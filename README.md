@@ -7,34 +7,36 @@ The research log (measurements, sessions, tool details) is in
 
 ## State of the project (2026-12-26)
 
-This tool turns a webcam hand into a virtual touchpad. It is a prototype, not a
-replacement for a touchpad.
+This tool turns a webcam hand into a virtual touchpad. It is a prototype, not a replacement for a touchpad.
+
+**Default recommendation: pointer-and-scroll mode with physical clicks.**
+Use `campad.py --no-click --max-contacts 2` or `campad-toggle.sh --pointer`;
+click with the physical touchpad or the keyboard. Camera clicking is optional
+and noisy: stray presses happen at about 3-4 per minute in no-click blocks, and
+typed and device click counts differ (details in the [research log](docs/research-log.md)).
 
 **What works.**
 - Pointer move with one finger and two-finger scroll.
-- Safe mode (`--max-contacts 2`): pointer and scroll, with 3/4-finger Hyprland
-  binds blocked. Start it with `campad-toggle.sh` or the systemd units.
+- Safe mode (`--max-contacts 2`): pointer and scroll; 3/4-finger binds blocked.
 - Pointer and scroll mode (`--no-click` with `--max-contacts 2`): pointer,
-  two-finger scroll and two-finger pinch only; 3/4-finger swipes are not
-  available in that mode. Click with the physical touchpad or the keyboard.
+  two-finger scroll and two-finger pinch only; no camera click.
 - Tools: `analyse_live.py`, `replay_*.py`, `calibrate.py`, `redetect.py`,
   `label_tiles.py`, `gain_probe.py` (details in the research log).
 
-**What does not work (evidence in the research log).**
-Session C and session D are task-structured sessions with a typed click count
-(details in the [research log](docs/research-log.md)).
-- Camera clicking is noisy: 47 presses in session C T1 for N = 40 typed clicks,
-  and 6 stray presses in 120 s in T2.
-- Tracking is lossy in the click blocks: detection falls to 19.5% in session D
-  T1 and 22.7% in T5, so the hand is lost between clicks.
+**What is not reliable (evidence in the [research log](docs/research-log.md)).**
+- Sessions C and D were task-structured with a typed click count. Camera
+  clicking was noisy (47 presses in session C T1 for 40 typed clicks), and
+  tracking was lossy in the click blocks (detection 19.5% in D T1, 22.7% in
+  T5), so the hand was lost between clicks.
+- The click-from-rest placement runs were detected at 100% in the click cell
+  (practised, held pose); REST HOLD failed in both runs (85.9% and 75.8%).
+  In the earlier sessions the hand left the image between clicks; the logs
+  cannot separate posture from lighting.
 - Stray presses happen at about 3-4 per minute in the no-click blocks.
 
 **What is unmeasured.** Long free use, other lighting and camera positions, a
 second hand or person, drag accuracy, swipe reliability in daily use, and
 whether the sensitivity 0.3 jitter is acceptable.
-
-**Safe-mode recommendation.** Use `--max-contacts 2` and keep the mark key
-nearby.
 
 **Optional tip: sensitivity.** In `~/.config/hypr/UserConfigs/UserSettings.conf`,
 add `device[campad-virtual-touchpad]:sensitivity = 0.3`. In one probe this raised
