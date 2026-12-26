@@ -3420,5 +3420,144 @@ happened at the bottom image edge with fingertip landmarks outside the image
 (tip v 1.021-1.022); in CLICK FROM REST between clicks the hand stayed inside
 the image. One evening run cannot separate lighting from posture. Nothing is
 adopted; no rule is changed. No README sentence becomes wrong; README is not
-edited.
+edited. (A later commit, 2026-12-26, adds the final recommendation text to the
+README; see "Final recommendation" below.)
+
+**Click-from-rest placement replication run `placement2_1798268542` (2026-12-26;
+evening, lamp on; report only).** Found on 2026-12-26 after the first report.
+`frames.npz` present, no `frames_partial.npz`, `partial=False`; note
+`"evening, lamp on, click from rest"`; 6,858 rows; all 10 cells present;
+scored frames per cell 240/605/678/233/224/217/1098/220/236/1116;
+`video_frame == row`; time span 0.000-241.014 s; effective fps 28.45 (6,857
+intervals / 241.014 s); 24 frame gaps over 50 ms (largest 428.3 ms between
+frames 0 and 1; the others 50.1-59.8 ms). The video and the redetect images
+were deleted by the user; `redetect/report.txt` (2026-12-26 12:43) remains.
+The run is complete.
+
+Cells 9 and 10 (live log, scored frames):
+
+| Cell | Scored | Detected | Rejected | Wrist v p5/p50/p95 | Tip v p5/p50/p95 | Outside | Score p5/p50 | Luma | Sharp | Contrast | Rule |
+|---|---:|---:|---:|---|---|---:|---|---:|---:|---:|---|
+| 9 REST HOLD | 236 | 179 (75.8%) | 0 | 0.790/0.803/0.878 | 0.613/0.706/0.941 | 0 | 0.970/0.994 | 139.8 | 59.7 | 142.2 | FAIL (< 95%) |
+| 10 CLICK FROM REST x10 | 1116 | 1116 (100.0%) | 30 (2.7%) | 0.848/0.874/0.906 | 0.752/0.814/0.951 | 2 | 0.978/0.994 | 142.0 | 60.3 | 144.8 | PASS |
+
+Cell 9 lost runs: 3 runs: 1.444 s (194.596-196.040 s, rows 5550-5595), 0.243 s
+(196.496-196.739 s, rows 5607-5616), and 0.000 s (one frame, row 5627,
+t 197.171 s). Before the first run (row 5549) wrist v 0.864, tip v 0.974,
+outside False; after it (row 5596) wrist v 0.922, tip v 0.936, outside False.
+Cell 9 range over detected frames: wrist v 0.789-0.922, tip v 0.610-0.974; 0
+outside landmarks, 0 rejected. Cell 10: 0 lost runs; 30 rejected frames
+(2.7%), 2 frames with a landmark outside the image (tip v max 1.004); wrist v
+range 0.719-0.929. Unscored GET_READY detection: cell 9 88/88, cell 10 89/91.
+
+Other cells (live log, context): cell 7 CLICK x10 1044/1098 (95.1%), PASS, 1
+lost run 1.678 s (167.877-169.556 s); cells 4-8 detection 100.0% each
+(233/224/217/220 scored); cell 1 FAIL (invalid: wrist median 1.011 >= 0.95
+not met with tip median 0.795; 173 outside landmarks); cell 2 FAIL (raise reps
+1/5, detection 18.7%, one 32.519 s lost run); cell 3 FAIL (detection 85.3%,
+longest gap 1.066 s). Working position wrist v p50: cells 4-8 0.769 / 0.766 /
+0.755 / 0.826 / 0.830; tip v p50 0.556 / 0.670 / 0.657 / 0.718 / 0.736. Rest
+cell 9 wrist v p50 0.803 (tip p50 0.706) lies between the working positions of
+cells 4-6 (0.755-0.769) and cells 7-8 (0.826-0.830). Cell 10 between-click
+wrist v 0.854/0.876/0.907 (range 0.809-0.923).
+
+Replay (`redetect/report.txt`, scored frames): cell 9 0.6 175/236 (74.2%), 0.4
+184/236 (78.0%), 0.3 190/236 (80.5%); recovered vs 0.6: 10 at 0.4 (frames
+5594, 5595, 5608-5616) and 15 at 0.3 (5594-5595, 5603-5610, 5613-5616,
+5627). Cell 9 is still below 95% at 0.3. Cell 10 1116/1116 (100.0%) at 0.6,
+0.4 and 0.3; 0 recovered. Live 0.6 detection differs slightly from the replay
+(cell 9 179 vs 175). No new replay was run (no video exists).
+
+Cell 10 clicks (pinch ratio from stored landmarks, same method as the first
+run): 21 pinch events (t = 203.579-238.428 s, min pinch 0.012-0.208, 2-55
+frames below 0.24, several clustered within 2 s); the cell asked for 10
+clicks. The threshold count is not a reliable click count in this run. +-0.5 s
+around the 21 events: 489 frames, detection 489/489 (100.0%), wrist v
+0.847/0.870/0.903, tip v 0.736/0.791/0.952. Between-click frames (627):
+detection 627/627 (100.0%), wrist v 0.854/0.876/0.907, tip v 0.774/0.824/0.951;
+wrist v range 0.809-0.923.
+
+Agreement with `placement2_1798289382`:
+- REST HOLD: FAIL in both runs. First run 207/241 = 85.9% (one 1.087 s loss,
+  recovered at 0.3 to 241/241 = 100%); this run 179/236 = 75.8% (3 runs,
+  longest 1.444 s; 0.3 replay 190/236 = 80.5%, still FAIL). This run had no
+  landmark outside the image in cell 9 (tip v max 0.974); the first run had
+  the index fingertip outside the image (tip v 1.02) before and after its
+  loss.
+- CLICK FROM REST: PASS in both runs (100.0% live detection, 100% at 0.4 and
+  0.3 replay, 0 lost runs in both).
+- So the two runs agree: REST HOLD fails and CLICK FROM REST passes. Two runs
+  on one day, same person, same note (`evening, lamp on`), same practised
+  held pose, are still one setting; they cannot separate lighting from
+  posture. Descriptive only.
+
+**Decision: the `fp_check4` blind batch is not labelled (2026-12-26).** Batch
+`placement2_1798289382/fp_check4/` has 227 recovered tiles and 0 known no-hand
+tiles, so it cannot measure false positives. The user will not label it and
+will delete the run's video and tiles. No labels were collected, no tile was
+viewed by the agent, `label_tiles.py` and `fp_join.py` were not run for this
+batch, and no labels are requested.
+
+**Note on the pre-registered rule (crude cut; 2026-12-26).** The rule was
+applied as written to run `placement2_1798289382`. It is a crude cut: the cell
+that matches real use (CLICK FROM REST) passed at 100% (1201/1201 live; 100%
+at 0.4 and 0.3 replay), while REST HOLD failed on one 1.087 s loss (frames
+5699-5731) with the index fingertip outside the image (tip v 1.02) before and
+after the loss; the 0.3 replay recovered that loss (241/241, 100%). The other
+side: one evening run only, a practised held pose (about one click every 3 s),
+while sessions C and D showed hand loss between presses (whole-block detection
+D T1 19.5%, T5 22.7%; C T1 61.3%) that this run did not reproduce. The
+replication run above agrees on both cells.
+
+**Final recommendation (README text added 2026-12-26).** The default
+recommendation is pointer-and-scroll mode with physical clicks; camera
+clicking is optional and noisy. Numbers stay in the research log. README
+"State of the project" and "Daily use" carry the short text and the commands;
+the full README is the source.
+
+**Daily-use click trial: design only (proposed 2026-12-26; not built).** Short
+configuration and protocol to test optional camera clicking in daily use:
+
+- Config: safe mode with click enabled (`campad-toggle.sh` default, unit
+  `campad.service`, `campad.py --max-contacts 2`; SUPER+SHIFT+P). Keep
+  `device[campad-virtual-touchpad]:tap-to-click = false` and the current
+  sensitivity. Use SUPER+SHIFT+X (`campad-mark.sh`) for ONE mark per unwanted
+  click and for nothing else, so each mark is an unwanted click.
+- Sessions: 3 sessions x 10 min (30 min), same tasks you already do at the
+  desk, same lamp and time of day as far as practical. Each session:
+  `.venv/bin/python run_trial.py --script FREE --minutes 10 --note "daily-use click trial, session N, lamp on"`
+  (`--note` already exists for `FREE` in `run_trial.py`). Count intended
+  clicks yourself with a tally (one mark on paper per click you meant to
+  make).
+- Baseline: one 10 min session with the physical touchpad only (no campad),
+  same tasks, same mark key for each unwanted click; compare unwanted-click
+  marks per hour.
+- Measure per session: unwanted-click marks per hour; presses per minute
+  from the log (`analyse_live.py`); your intended-click tally against the
+  number of device presses in the log. Analysis:
+  `.venv/bin/python analyse_live.py ~/.local/share/campad/recordings/live_<epoch>.npz --marks ~/.local/share/campad/recordings/marks_<epoch>.txt`
+- Pass/fail rule, written before the trial: PASS if every session has at
+  most 6 unwanted-click marks per hour and all 3 sessions finish without
+  turning click off; FAIL if any session has more than 6 unwanted-click marks
+  per hour or a session is stopped early for click noise; INCONCLUSIVE if
+  fewer than 2 sessions finish. Compare with the touchpad baseline: camera
+  clicking is offered as optional only if its unwanted-click rate is not
+  worse than the touchpad baseline; otherwise the default stays
+  pointer-and-scroll mode.
+- Early stop: stop the session and switch to pointer mode if 3 unwanted-click
+  marks fall in any 2 min, if any unwanted click causes a destructive or
+  hard-to-reverse action, or if a click stays held and cannot be released.
+- Decision: if PASS and not worse than baseline, keep camera clicking as an
+  optional mode (default still pointer-and-scroll); if FAIL, keep
+  pointer-and-scroll only and record that camera clicking stays optional off;
+  if INCONCLUSIVE, repeat. Do not change `campad.py` constants from this
+  trial.
+- Limits: one person, evening/lamp light, short sample (30 min), self-typed
+  tally and marks are not truth, one setting (lighting and posture not
+  separated). Descriptive only.
+- Small additions needed (not built): a marks-per-hour and presses-per-minute
+  summary line in `analyse_live.py`; an `--intended N` option (or tally field)
+  to print intended clicks next to device presses. `--note` exists already in
+  `run_trial.py` for `FREE`; `campad-mark.sh` needs no change if marks are
+  used only for unwanted clicks.
 
