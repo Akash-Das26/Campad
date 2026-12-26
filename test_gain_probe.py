@@ -209,7 +209,7 @@ class TestGainProbe(unittest.TestCase):
 
     def test_campad_cmdline_detection(self):
         self.assertTrue(gain_probe.is_campad_cmdline(
-            ["/usr/bin/python3", "/home/sage/campad.py", "--dry-run"]))
+            ["/usr/bin/python3", "/home/user/campad.py", "--dry-run"]))
         self.assertFalse(gain_probe.is_campad_cmdline(
             ["/usr/bin/python3", "gain_probe.py"]))
         self.assertFalse(gain_probe.is_campad_cmdline(

@@ -561,7 +561,7 @@ files `labels_phased_set_*.csv` in the recordings folder):
 tiles and curled on the last; `set_20261216_160049/scroll2_down` r1 tile 1 open
 palm, r2 formed on all tiles, r3 tile 1 curled; `set_20261216_163411/pinchdrag`
 r1, r3 pinched on all tiles, r2 tiles 1–2 pinched then the tracker moved to
-the resting hand at the cheek (tiles 3–4, not formed). `eval_offline.py` now
+the resting hand near the face (tiles 3–4, not formed). `eval_offline.py` now
 keys clips by folder (`set_.../name`) and shows the folder in every row.
 
 ### Follow-up analysis (2026-12-17, offline only)
@@ -1346,7 +1346,7 @@ control frames (frame 368) and their FLICKS gains (+0.6 and +1.8 percentage
 points) are below the pre-registered +3 points; P1 has no false positives but
 no helping gain. No preprocessing variant meets the helping rule. No code or
 `campad.py` constants changed. The 38 A-labelled frames (29 lost, 9 recovered at
-0.3) are mostly blurred hand at the right side/face; medians lost vs recovered:
+0.3) are mostly a blurred hand; medians lost vs recovered:
 hand speed 77 vs 112 px/s, time since last detection 0.58 vs 0.04 s, time until
 next detection 0.16 vs 0.03 s, box Laplacian variance 31.8 vs 37.0, box luma
 contrast 192 vs 170. n is small, nothing is tuned, and co-occurrence is not
@@ -1366,10 +1366,10 @@ V2/P2/P2+V2, 35 eye-C negatives, 35 V0-detected positives) had labels saved at
 a faint lower-right blur, not a clear hand). Recovered tiles labelled not a
 hand: V2 1 of 41 (frame 2318); P2 4 of 45 (frames 2318, 2317, 367, 368);
 P2+V2 4 of 59 (the same four). All three checks fail the rule that every
-recovered tile is a hand. Frame 368 shows the man's head and shoulders and no
-hand at any edge, so the eye-C label was right; P2 detects it at handedness
-score 0.9954, with the landmark box x 346-432, y 362-459 px (lower
-centre-right, over the jacket/shoulder), a tracked continuation after the hand
+recovered tile is a hand. Frame 368 shows no hand at any edge, so the
+eye-C label was right; P2 detects it at handedness score 0.9954, with
+the landmark box x 346-432, y 362-459 px (lower centre-right, on the
+body), a tracked continuation after the hand
 left (frames 360-368 detected, 369 lost). Step 2 noise floor, two floors
 stated together: (i) repeat-replay and one re-encode noise: V0 replay three
 times gives identical masks (0 differing frames); V0 on the once re-encoded
@@ -1460,12 +1460,12 @@ px; minimum distance 165.5 px lamp, 139.3 px baseline). This is not proof.
 Contact sheet (raw frames, no overlay: 12 worst-missed lamp frames and 6
 baseline weak-flick frames) saved at
 `placement2_1797937643/analysis/flick_contact_sheet.png` (mode 600, not
-committed). Visible in the sheet: both runs show a bright window behind the
-person at upper centre; no lamp fixture is visible in the lamp frames; the
-lamp frames are brighter with the hand motion-blurred and skin-coloured (not
-silhouetted, not strongly overexposed), with a hand or part of a hand visible
-in all 12; the baseline frames are dark and the person and raised hand are
-silhouetted/blurred against the blown-out window, with a hand or part of a
+committed). Visible in the sheet: both runs show a bright background at
+upper centre; no lamp fixture is visible in the lamp frames;
+the lamp frames are brighter with the hand motion-blurred (not
+strongly overexposed), with a hand or part of a hand visible
+in all 12; the baseline frames are dark and the raised hand is
+blurred against the bright background, with a hand or part of a
 hand visible in 4 of 6 (frames 2290, 2319, 2802, 2817), frames 1566 and 1603
 too blurred to see a clear hand. These are eye statements; the earlier eye
 labels had a 31% false-positive rate for hands. Full per-missed-frame table
@@ -1508,12 +1508,12 @@ such items are assumed from file timestamps.
 "part of a hand" and `y120.png` (negative) labelled "not a hand". The two PNG
 files are pixel-identical (sha256 starts `d139d4a09faf`). The labeller gave
 opposite labels to the same image, so borderline tiles such as the blurred
-shoulder at frame 368 carry label noise, and the two copies do not add
+shape at frame 368 carry label noise, and the two copies do not add
 independent evidence. The three false positives on negatives (frames 2314,
 2297, 2305) are all cell 2 rep 7 (UP) FLICK missed frames (`n_hands` 0); the
-visible part is a small skin-coloured thumb-like tip at the bottom-left of the
-tile near the man's right shoulder (about x 37-50, y 234-239 of 320x240). This
-matches the earlier eye note "small thumb-like tip near right shoulder" on rep
+visible part is a small thumb-like tip at the bottom-left of the
+tile (about x 37-50, y 234-239 of 320x240). This
+matches the earlier eye note "small thumb-like tip at bottom-left" on rep
 7 frames 2293, 2306, 2307, 2309, 2316 and 2317. The user's labels therefore say
 3 of the 35 eye-C negatives contained part of a hand. V2's 41 recovered tiles:
 14 are "part of a hand" (27 real hand, 0 not a hand/unclear). Earlier eye
@@ -1831,7 +1831,7 @@ mtime 2026-12-23 16:30:39 IST; the repo copy is 1211 bytes, mode 755, mtime
 16:27:27; `cmp` says identical; sha256
 f7dcb5188b6088973d6766aba32009bba63576da0f9b50b3182168014e06d1e0 for both. The
 bind is key X, modmask 65 (SUPER+SHIFT), dispatcher exec, arg
-/home/sage/.config/hypr/scripts/campad-mark.sh (`UserKeybinds.conf` line 56,
+/home/user/.config/hypr/scripts/campad-mark.sh (`UserKeybinds.conf` line 56,
 file mtime 2026-12-19 14:26 IST, before session A). Marks files in
 `~/.local/share/campad`: only `marks_fallback.txt` (30 bytes, two lines
 1798044297.800 and 1798044303.332 = 2026-12-23 22:15:03 and 22:15:05 IST, mode
@@ -1839,7 +1839,7 @@ file mtime 2026-12-19 14:26 IST, before session A). Marks files in
 tell if the mark key was pressed in session A; no mark was recorded for it.
 The two fallback lines show the script worked with no session running (files
 cannot tell key press from a manual run). Possible causes, checked read-only:
-different HOME/CAMPAD_DATA_DIR: `/proc/<Hyprland>/environ` has HOME=/home/sage
+different HOME/CAMPAD_DATA_DIR: `/proc/<Hyprland>/environ` has HOME=/home/user
 and no CAMPAD_DATA_DIR; `systemctl --user show-environment` and the current
 shell have the same (CAMPAD_DATA_DIR unset). A temp test with HOME set to a
 temp folder and no CAMPAD_DATA_DIR wrote under that HOME; with a temp
@@ -1850,7 +1850,7 @@ LC_ALL=de_DE.UTF-8 and LC_NUMERIC=de_DE.UTF-8 (not installed; fell back to C)
 wrote dot-decimal lines. Hyprland's environment has LANG=en_US.UTF-8, no
 LC_ALL/LC_NUMERIC, PATH with /usr/bin (notify-send at /usr/bin/notify-send),
 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus,
-XDG_RUNTIME_DIR=/run/user/1000, SHELL=/usr/bin/zsh, USER=sage. A failure today
+XDG_RUNTIME_DIR=/run/user/1000, SHELL=/usr/bin/zsh, USER=<user>. A failure today
 would be silent: with CAMPAD_DATA_DIR=/dev/null/x the current script printed a
 stderr error but exited 0 and logged nothing. Proposal (not installed; diff
 shown to the user): log any failure to `recordings/marks_errors.log` with a
@@ -2891,7 +2891,7 @@ user says OK, with backups: (1) back up and copy `scripts/campad-toggle.sh` to
 `~/.config/hypr/scripts/campad-toggle.sh`; (2) write
 `~/.config/systemd/user/campad-pointer.service` from
 `systemd/campad-pointer.service.example` with `/path/to/Campad` replaced by the
-real checkout path `/home/sage/Desktop/Projects/Campad` and the placeholder
+real checkout path `/home/user/Projects/Campad` and the placeholder
 comment removed (no existing unit file to back up); (3)
 `systemctl --user daemon-reload`; (4) `systemd-analyze --user verify
 ~/.config/systemd/user/campad-pointer.service`; (5) start with `campad-toggle.sh
@@ -3015,7 +3015,7 @@ count debounce holds the previous output. Full log
 `placement2_1797937643/analysis/step2_stray_clicks.log`. Propose nothing;
 change nothing.
 
-**P2 (CLAHE) rejected.** Frame 368 (head and shoulders, no hand in view) was
+**P2 (CLAHE) rejected.** Frame 368 (no hand in view) was
 detected as a hand with handedness score 0.9954, a tracked continuation of
 frames 360-368; no preprocessing goes into `campad.py`.
 
@@ -3040,10 +3040,10 @@ marked "eye-label based; labeller false-positive rate 31%".
   no-hand control frames (frame 368)" -- eye-label based; labeller
   false-positive rate 31%.
 - README, A-labelled frames: "The 38 A-labelled frames (29 lost, 9 recovered at
-  0.3) are mostly blurred hand at the right side/face" and the feature medians
+  0.3) are mostly a blurred hand" and the feature medians
   next to it -- eye-label based; labeller false-positive rate 31%.
-- README, second check: "Frame 368 shows the man's head and shoulders and no
-  hand at any edge, so the eye-C label was right" and the agent's recovered-tile
+- README, second check: "Frame 368 shows no hand at any edge, so the eye-C
+  label was right" and the agent's recovered-tile
   labels (V2 1 of 41, P2 4 of 45, P2+V2 4 of 59) -- eye-label based; labeller
   false-positive rate 31%.
 - trial_criteria.md, Eye ground-truth pre-registration (2026-12-20 18:36 IST):
