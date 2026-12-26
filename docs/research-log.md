@@ -3248,3 +3248,177 @@ not all 1920 px. Measured values only; no interpolation is used. Full tables:
 angle range below — were measured on a recording set that is now lost; they cannot
 be re-verified and will be re-measured with the new recorder.
 
+**Click-from-rest placement run `placement2_1798289382` (2026-12-26; evening,
+lamp on; report only).** Note `"evening, lamp on, click from rest"`.
+Pre-registration: `trial_criteria.md` "Click-from-rest placement cells"
+(2026-12-25 14:16 IST). One person, one evening run, descriptive only. No
+video was viewed by the agent and no tile was opened.
+
+Run completeness: `frames.npz` present, `frames_partial.npz` absent,
+`partial=False`; 7,219 rows; all 10 cells present; scored frames per cell
+241/601/729/241/241/241/1201/241/241/1201; `video_frame == row`; time span
+0.000-241.180 s; effective fps 29.93 (7,218 intervals / 241.180 s); one frame
+gap over 50 ms (869.6 ms between frames 0 and 1 in cell 1 GET_READY), all
+other gaps under 50 ms. No cell is missing or short, so every rule can be
+evaluated.
+
+Per-cell live-log results (scored frames; pre-registered 2026-12-25 14:16 IST):
+
+| Cell | Scored | Detected | Rejected | Wrist v p5/p50/p95 | Tip v p5/p50/p95 | Outside | Score p5/p50 | Luma | Sharp | Contrast | FPS | Rule |
+|---|---:|---:|---:|---|---|---:|---|---:|---:|---:|---:|---|
+| 1 LOW HOLD | 241 | 241 (100.0%) | 0 | 0.914/0.931/0.960 | 0.757/0.769/0.816 | 0 | 0.961/0.971 | 134.3 | 110.4 | 114.3 | 28.01 | not tested (invalid: wrist median 0.931 < 0.95) |
+| 2 RAISE FROM BELOW | 601 | 482 (80.2%) | 5 (0.8%) | 0.801/0.830/0.984 | 0.648/0.671/0.861 | 16 | 0.934/0.950 | 137.0 | 110.4 | 108.4 | 30.03 | PASS (raise rule 5/5; det < 95%) |
+| 3 NATURAL FLICKS | 729 | 693 (95.1%) | 34 (4.7%) | 0.581/0.847/0.928 | 0.608/0.711/0.909 | 2 | 0.902/0.948 | 137.9 | 110.7 | 107.9 | 30.02 | FAIL (longest lost gap 0.969 s > 0.2 s) |
+| 4 OPEN HAND HOLD | 241 | 241 (100.0%) | 0 | 0.635/0.647/0.705 | 0.562/0.587/0.621 | 0 | 0.895/0.938 | 135.8 | 116.0 | 102.4 | 30.02 | PASS |
+| 5 INDEX UP HOLD | 241 | 241 (100.0%) | 0 | 0.686/0.692/0.718 | 0.620/0.632/0.653 | 0 | 0.920/0.937 | 134.8 | 120.3 | 108.8 | 30.01 | PASS |
+| 6 PINCH HOLD | 241 | 241 (100.0%) | 0 | 0.691/0.700/0.704 | 0.628/0.647/0.655 | 0 | 0.980/0.986 | 135.5 | 120.3 | 108.7 | 30.02 | PASS |
+| 7 CLICK x10 | 1201 | 1170 (97.4%) | 0 | 0.704/0.729/0.854 | 0.655/0.713/0.765 | 0 | 0.967/0.999 | 136.0 | 118.4 | 107.7 | 30.02 | PASS |
+| 8 PINCH HOLD (drift) | 241 | 241 (100.0%) | 0 | 0.641/0.660/0.668 | 0.571/0.606/0.631 | 0 | 0.949/0.995 | 134.9 | 123.8 | 109.4 | 30.02 | PASS |
+| 9 REST HOLD | 241 | 207 (85.9%) | 3 (1.2%) | 0.749/0.760/0.794 | 0.762/0.855/0.908 | 2 | 0.950/0.985 | 137.7 | 114.2 | 106.8 | 30.02 | FAIL (det < 95%) |
+| 10 CLICK FROM REST x10 | 1201 | 1201 (100.0%) | 0 | 0.746/0.759/0.787 | 0.766/0.810/0.840 | 0 | 0.975/0.991 | 137.1 | 119.2 | 109.1 | 30.02 | PASS |
+
+LOW HOLD cell 1: wrist median 0.931 < 0.95 (tip median 0.769 <= 0.85), so the
+cell is not valid and is `not tested`. RAISE FROM BELOW: 5/5 reps pass the
+raise rule (no `n_hands == 0` gap > 0.2 s after the centre reaches v <= 0.85;
+each rep's longest gap 0.000 s), so PASS by that rule. NATURAL FLICKS:
+detection 693/729 = 95.1% (>= 95%) but the longest lost gap is 0.969 s
+(> 0.2 s), so FAIL. Unscored GET_READY/LOWER detection: cell 1 11/68 (16.2%),
+cell 2 230/608 (37.8%), cell 3 603/729 (82.7%), cells 4-10 91/91 (100.0%)
+each.
+
+Lost runs in scored frames (durations s): cell 2 5 runs 1.670 / 0.400 / 0.795 /
+0.336 / 0.598; cell 3 3 runs 0.969 (53.330-54.300 s) / 0.056 / 0.055; cell 7
+1 run 0.991 (168.529-169.520 s); cell 9 1 run 1.087 (190.587-191.674 s, rows
+5699-5732); all other cells 0. Cell 9: the frame before the run (row 5698,
+t 190.551 s) has wrist v 0.849, tip v 1.021, outside True; the frame after
+(row 5733, t 191.705 s) has wrist v 0.813, tip v 1.022, outside True; the 3
+rejected frames are rows 5698, 5733, 5734; the 2 frames with a landmark
+outside the image are rows 5698 and 5733. Detected frames in cell 9 have
+wrist v 0.727-0.849 and tip v 0.733-1.022. Cell 7 lost run: before (row 5036,
+t 168.494 s) wrist v 0.761, tip v 0.928; after (row 5068, t 169.561 s) wrist
+v 0.910, tip v 0.796; no outside landmark.
+
+Lower-threshold replay (`redetect/report.txt`, scored frames; 0.6 / 0.4 /
+0.3):
+
+| Cell | 0.6 | 0.4 | 0.3 | Recovered vs 0.6 at 0.4 | Recovered at 0.3 |
+|---|---:|---:|---:|---:|---:|
+| 1 LOW HOLD | 241/241 (100.0%) | 241 (100.0%) | 241 (100.0%) | 0 | 0 |
+| 2 RAISE FROM BELOW | 486/601 (80.9%) | 601 (100.0%) | 601 (100.0%) | 115 | 115 |
+| 3 NATURAL FLICKS | 663/729 (90.9%) | 729 (100.0%) | 729 (100.0%) | 66 | 66 |
+| 4 OPEN HAND HOLD | 241/241 (100.0%) | 241 (100.0%) | 241 (100.0%) | 0 | 0 |
+| 5 INDEX UP HOLD | 241/241 (100.0%) | 241 (100.0%) | 241 (100.0%) | 0 | 0 |
+| 6 PINCH HOLD | 241/241 (100.0%) | 241 (100.0%) | 241 (100.0%) | 0 | 0 |
+| 7 CLICK x10 | 1171/1201 (97.5%) | 1171 (97.5%) | 1184 (98.6%) | 0 | 13 |
+| 8 PINCH HOLD (drift) | 241/241 (100.0%) | 241 (100.0%) | 241 (100.0%) | 0 | 0 |
+| 9 REST HOLD | 208/241 (86.3%) | 207 (85.9%) | 241 (100.0%) | 0 | 33 |
+| 10 CLICK FROM REST x10 | 1201/1201 (100.0%) | 1201 (100.0%) | 1201 (100.0%) | 0 | 0 |
+
+Recovered frame ranges: cell 2 0.4 and 0.3: frames 370-416, 420, 612-624,
+854-877, 1095-1105, 1336-1354 (115); cell 3 0.4 and 0.3: frames 1579-1608,
+2612, 2723-2725, 2944-2975 (66); cell 7 0.3 only: frames 5054-5066 (13);
+cell 9 0.3 only: frames 5699-5731 (33). Union by frame: 227. Cells 1, 4, 5, 6,
+8, 10 have 0 recovered frames; no frames were added for them. Replay 0.6
+counts differ slightly from the live log (cell 2 486 vs 482, cell 3 663 vs
+693, cell 7 1171 vs 1170, cell 9 208 vs 207). Contact sheets written by
+`redetect.py` (not viewed by the agent): `redetect/c01_040.png`,
+`c01_030.png`, `c02_040.png`, `c02_030.png`, `c06_030.png`, `c08_030.png`.
+
+Clicks and pinch state (from stored landmarks; pinch ratio = thumb tip to
+index tip / wrist to index MCP, aspect 4:3; a pinch event = pinch < 0.24 for
+at least 2 frames, release above 0.35):
+- Cell 10 CLICK FROM REST: 11 pinch events at t = 201.204, 205.668, 208.499,
+  211.362, 214.463, 217.460, 220.429, 223.523, 226.487, 229.287, 232.320 s;
+  min pinch 0.026-0.124; 4-10 frames below 0.24 each. The cell asked for 10
+  clicks; 11 pinch events were made.
+- Cell 10, +-0.5 s around each click: 318 frames, detection 318/318 (100.0%),
+  wrist v 0.747/0.756/0.764, tip v 0.760/0.797/0.831. Between clicks: 883
+  frames, detection 883/883 (100.0%), wrist v 0.746/0.760/0.787, tip v
+  0.792/0.813/0.841. Between-click wrist v range 0.729-0.792, tip v range
+  0.741-0.848; 0 lost runs, 0 frames with a landmark outside the image.
+- Cell 7 CLICK x10: 10 clear pinch events at t = 138.415, 142.114, 145.310,
+  148.375, 151.239, 154.339, 157.268, 160.335, 163.398, 166.298 s (min pinch
+  0.031-0.081, 5-76 frames each), plus one weak dip at 167.861 s (min pinch
+  0.191, 3 frames < 0.24, 2 consecutive) just before the 0.991 s loss run at
+  168.529 s.
+- The `GestureEngine` replay gives 0 click frames in cells 7 and 10 because
+  its pinch-latch conditions are not met on these poses; the click times
+  above use the pinch ratio only.
+
+Rest position against working position and sessions C/D (wrist v,
+p5/p50/p95 unless stated): cells 4-8 p50 = 0.647 (OPEN), 0.692 (INDEX),
+0.700 (PINCH), 0.729 (CLICK x10), 0.660 (DRIFT); tip v p50 = 0.587 / 0.632 /
+0.647 / 0.713 / 0.606. Cell 9 REST HOLD: wrist 0.749/0.760/0.794, tip
+0.762/0.855/0.908 (detected frames). Cell 10 between clicks: wrist p50 0.760
+(range 0.729-0.792), tip p50 0.813. So the rest position is 0.031-0.113
+higher in wrist v (lower in the image) than the working position of cells
+4-8. Session D T1 wrist v 0.712/0.730/0.740; session C T1 0.750/0.786/0.834.
+Rest p50 0.760 lies between D T1 and C T1; rest p5/p95 0.749/0.794 overlaps
+the C T1 range and is above D T1. In CLICK FROM REST the rest hand stayed
+fully in the image (no outside landmark, tip v max 0.848); in REST HOLD the
+fingertips went below the bottom edge (tip v 1.021-1.022, outside True)
+around the 1.087 s loss.
+
+Blind check (built only; labels wait for the user). Source batch
+`placement2_1798289382/fp_check4/`: 262 raw 320x240 tiles, shuffled (seed
+20261225), index-only names `x000.png` ..., folder 700, files 600, separate
+`key.csv`; key sha256
+`8d1b9b622166e730a430d58132d0223928f3b65e77cafecee3d78b48ffe02173`. No tile
+was opened or viewed by the agent.
+- (i) Recovered frames: the union of 0.4 and 0.3 = 227 frames (cell 2 115,
+  cell 3 66, cell 7 13 at 0.3 only, cell 9 33 at 0.3 only); cells with 0
+  recovered frames contribute none.
+- (ii) Known no-hand frames ("hand BELOW the frame": cell 2 GET_READY with
+  live `n_hands == 0`) with live detection 0, 0.3 replay 0 and no hand near
+  any image edge in live-detected rows +-15 (edge margin 0.05): 263 candidate
+  frames, and 0 of them have the 0.3 replay zero (the 0.3 replay reports a
+  hand in all 263; in scored cell 2 the 0.4 and 0.3 replays both report a
+  hand in 601/601). The edge filter excluded 0. So 0 known no-hand frames
+  satisfy all three conditions (fewer than 20); all of them (none) are used.
+  For context, the whole run has 59 frames with live `n_hands == 0` and 0.3
+  replay 0: 42 in cell 1 GET_READY (rows 0-41, before hand entry; the
+  instruction there is not "hand below the frame") and 17 in cell 7 HOLD
+  (rows 5037-5053, in the 0.991 s loss run while the hand was lowered). All 59
+  pass the edge filter. They are not used as negative controls because they
+  are not declared no-hand frames. The batch has no known no-hand tiles, so
+  the false-positive rate cannot be measured from this batch.
+- (iii) Known hand frames: 35 sampled (seed 20261225) from cells 9-10 scored
+  frames with live `n_hands > 0` (pool 1,408).
+
+Exact commands (the agent did not run `label_tiles.py` and did not view any
+tile):
+
+```bash
+.venv/bin/python label_tiles.py --batch ~/.local/share/campad/recordings/placement2_1798289382/fp_check4 --out ~/.local/share/campad/recordings/placement2_1798289382/fp_check5
+# label all 262 tiles (h/p/n/u/b/q); wait at least 60 s after saving
+.venv/bin/python ~/.local/share/campad/recordings/placement2_1798289382/analysis/fp_join.py
+```
+
+Scripts and logs: `placement2_1798289382/analysis/` (`build_blind.py`,
+`build_blind.log`, `fp_join.py`, `run_analysis.py`, `run_analysis.log`,
+`has_060.npy`, `has_040.npy`, `has_030.npy`).
+
+Rule applied (from the user's message): "if both cells have detection >= 95%,
+the hand loss in sessions C and D was specific to how I worked in those
+blocks, and the next step is a daily-use trial with click mode and my own
+marks (propose its design; don't build). If either cell is below 95%, camera
+clicking is not viable in my setup and pointer-and-scroll mode is the
+recommendation."
+
+Result: cell 9 REST HOLD 207/241 = 85.9% < 95% (FAIL); cell 10 CLICK FROM
+REST 1201/1201 = 100.0% (PASS). One cell is below 95%. By the rule, camera
+clicking is not viable in the user's setup, and pointer-and-scroll mode is
+the recommendation (`campad.py --no-click` with `--max-contacts 2`; click with
+the physical touchpad or keyboard). The daily-use trial with click mode and
+the user's own marks is not proposed.
+
+Pre-registered purpose (descriptive): the branch "REST HOLD is lost and CLICK
+FROM REST is lower than CLICK x10" is not met: REST HOLD was lost (1.087 s)
+but CLICK FROM REST is 100.0% (live) versus CLICK x10 97.4% (live), 100% vs
+97.5% at 0.6 and 0.4 replay, 100% vs 98.6% at 0.3 replay. The REST HOLD loss
+happened at the bottom image edge with fingertip landmarks outside the image
+(tip v 1.021-1.022); in CLICK FROM REST between clicks the hand stayed inside
+the image. One evening run cannot separate lighting from posture. Nothing is
+adopted; no rule is changed. No README sentence becomes wrong; README is not
+edited.
+
