@@ -21,6 +21,8 @@ replacement for a touchpad.
   `label_tiles.py`, `gain_probe.py` (details in the research log).
 
 **What does not work (evidence in the research log).**
+Session C and session D are task-structured sessions with a typed click count
+(details in the [research log](docs/research-log.md)).
 - Camera clicking is noisy: 47 presses in session C T1 for N = 40 typed clicks,
   and 6 stray presses in 120 s in T2.
 - Tracking is lossy in the click blocks: detection falls to 19.5% in session D
@@ -31,14 +33,14 @@ replacement for a touchpad.
 second hand or person, drag accuracy, swipe reliability in daily use, and
 whether the sensitivity 0.3 jitter is acceptable.
 
-**Safe-mode recommendation.** Use `--max-contacts 2`, keep `PINCH_ARMED_S = 0`
-and `PINCH_MIN_HOLD_S = 0`, and keep the mark key nearby.
+**Safe-mode recommendation.** Use `--max-contacts 2` and keep the mark key
+nearby.
 
-**How to revert the sensitivity line.** In
-`~/.config/hypr/UserConfigs/UserSettings.conf`, remove or comment line 20
-(`device[campad-virtual-touchpad]:sensitivity = 0.3`; keep the
-`tap-to-click = false` line above it), then run `hyprctl reload` and restart
-campad. A backup is `UserSettings.conf.bak-20261224` in the same folder.
+**Optional tip: sensitivity.** In `~/.config/hypr/UserConfigs/UserSettings.conf`,
+add `device[campad-virtual-touchpad]:sensitivity = 0.3`. In one probe this raised
+the measured gain about 1.7x (details in the [research log](docs/research-log.md)).
+To revert it, remove or comment that line, keep `tap-to-click = false`, then run
+`hyprctl reload` and restart campad.
 
 ## Requirements
 
@@ -94,6 +96,10 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 | three fingers              | 3-finger swipe                         |
 | four fingers               | 4-finger swipe                         |
 
+3/4-finger swipes need full mode (`campad-toggle.sh --full`, not safe mode) and
+are untested in daily use. Pinch-click is noisy; see the
+[research log](docs/research-log.md).
+
 ## Pointer and scroll mode
 
 `campad.py --no-click` sets `PINCH_CLICK = False` (default `True`):
@@ -136,21 +142,17 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 ## Known limitations
 
 - **Lighting.** Dim rooms reduce detection confidence; a missed frame streak lifts
-  the contacts. Add light rather than lowering thresholds.
+  the contacts. Lighting effects were not established; see the
+  [research log](docs/research-log.md).
 - **Camera placement.** The hand should stay inside `ROI` at roughly arm's length,
   at face/chest height with the palm towards the camera. The PIP bend angle handles
   moderate foreshortening but is not projection-invariant: once a finger points into
-  the lens its distal segment collapses to a few pixels and the angle degrades (a
-  straight finger measured 40-78 degrees in the guided pose check), so a strongly
-  tilted hand can lose contacts. A finger hidden behind another is a guess for the
-  landmark model and can flip the count either way.
+  the lens its distal segment collapses to a few pixels and the angle degrades, so
+  a strongly tilted hand can lose contacts. A finger hidden behind another is a
+  guess for the landmark model and can flip the count either way.
 - **Pointing the fingers straight at the lens is not supported.** Keep fingers up
-  with the palm facing the camera. In one session the fingers held pointing at the
-  lens were lost after about 1 s and only about half the hold had a detected hand.
-  A 3D PIP angle from the world landmarks separated extended-at-lens from curled
-  in that session at about 45° with 1 error in 788 samples, but that threshold was
-  picked on the same 60 samples (one 1 s hold), so it is in-sample and no 3D rule is
-  implemented.
+  with the palm facing the camera; pointing at the lens often loses the hand
+  (details in the [research log](docs/research-log.md)).
 - **`--preview` needs XWayland.** The script forces `QT_QPA_PLATFORM=xcb` because
   OpenCV's bundled Qt has no Wayland plugin. On a system without XWayland the debug
   window fails; the headless mode is unaffected.
