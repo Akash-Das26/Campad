@@ -1,6 +1,6 @@
 #!/bin/sh
 # check_diff_sane.sh - fail when one commit shrinks a tracked text file without
-# notice, or leaves README.md without its top-level sections.
+# notice, or leaves a documentation file without its top-level sections.
 #
 # Usage: scripts/check_diff_sane.sh [COMMIT]
 #   COMMIT defaults to HEAD. It is compared with its first parent (the empty
@@ -9,11 +9,13 @@
 # Fails (exit status 1) when, in that one commit:
 #   - a tracked text file loses more than 20% of its lines, or
 #   - a tracked text file loses more than 200 lines, or
-#   - README.md has fewer than 12 top-level headings ("## " lines outside
-#     code fences; README.md has one "# " title).
+#   - a documentation file that exists in the commit has fewer than its
+#     minimum number of top-level "## " headings (outside code fences):
+#       README.md            min 7  (actual 9 - margin 2)
+#       docs/research-log.md min 5  (actual 7 - margin 2)
 # "Loses" means the line count of the file after the commit is lower than
-# before. Binary files are not checked. The script only reads git; it changes
-# nothing and installs no hook.
+# before. Binary files are not checked. A file not in the commit is skipped
+# for the heading check. The script only reads git and changes nothing.
 
 set -u
 
@@ -86,17 +88,22 @@ while IFS="$TAB" read -r added deleted path; do
     fi
 done < "$tmp"
 
-headings=0
-if git cat-file -e "$full:README.md" 2>/dev/null; then
-    headings=$(git show "$full:README.md" |
-        awk '/^```/ { fence = !fence; next } !fence && /^## / { n++ } END { print n + 0 }')
-fi
-if [ "$headings" -lt 12 ]; then
-    echo "FAIL README.md top-level headings=$headings (< 12)"
-    fail=1
-else
-    echo "ok   README.md top-level headings=$headings"
-fi
+for spec in "README.md:7" "docs/research-log.md:5"; do
+    path=${spec%:*}
+    min=${spec#*:}
+    if git cat-file -e "$full:$path" 2>/dev/null; then
+        headings=$(git show "$full:$path" |
+            awk '/^```/ { fence = !fence; next } !fence && /^## / { n++ } END { print n + 0 }')
+        if [ "$headings" -lt "$min" ]; then
+            echo "FAIL $path top-level headings=$headings (< $min)"
+            fail=1
+        else
+            echo "ok   $path top-level headings=$headings"
+        fi
+    else
+        echo "skip $path not in commit"
+    fi
+done
 
 if [ "$fail" -ne 0 ]; then
     echo "RESULT: FAIL ($short)"

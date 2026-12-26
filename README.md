@@ -5,136 +5,40 @@ Use your webcam as a multitouch touchpad on Linux (Wayland / Hyprland friendly).
 The research log (measurements, sessions, tool details) is in
 [docs/research-log.md](docs/research-log.md).
 
-## State of the project (2026-12-25)
+## State of the project (2026-12-26)
 
 This tool turns a webcam hand into a virtual touchpad. It is a prototype, not a
-replacement for a touchpad. Use it in safe mode.
+replacement for a touchpad.
 
 **What works.**
-- Pointer move with one index finger, two-finger scroll, pinch click and drag,
-  and 3/4-finger swipes through Hyprland binds.
-- Safe daily mode starts campad with `--max-contacts 2` (pointer, click,
-  scroll; the 3/4-finger binds cannot fire): `campad-toggle.sh` or
-  `run_trial.py --script FREE --minutes 10`.
-- The mark key writes unwanted-event timestamps
-  (`scripts/campad-mark.sh`).
-- Pointer and scroll mode: `campad.py --no-click` (or `run_trial.py
-  --no-click`, or the `campad-pointer` unit example) sets `PINCH_CLICK = False`:
-  click is always False, so stray camera clicks cannot happen by construction.
-  The pinch state is still computed and logged; contacts, counts, scroll and
-  pointer behaviour are bit-identical to the default on the session C and D
-  logs. Click with the physical touchpad or the keyboard. See "Pointer and
-  scroll mode".
-- Offline tools: `analyse_live.py` scores FREE/TASKS logs and marks;
-  `replay_armed.py`, `replay_min_hold.py`, `replay_r5_rp3.py` (R5 only),
-  `replay_click_follows.py` and `replay_t5.py` replay the engine on a saved
-  log; `gain_probe.py` measures pointer gain.
-- Sensitivity 0.3 is applied in `~/.config/hypr/UserConfigs/UserSettings.conf`
-  lines 19-20; measured gain is about 1.6-1.8x the default (17-19 px/mm vs
-  9-10).
-- Three logs with the current logger exist: session A (free use), session C
-  and session D (task-structured). Their replay checks are valid.
+- Pointer move with one finger and two-finger scroll.
+- Safe mode (`--max-contacts 2`): pointer and scroll, with 3/4-finger Hyprland
+  binds blocked. Start it with `campad-toggle.sh` or the systemd units.
+- Pointer and scroll mode (`--no-click` with `--max-contacts 2`): pointer,
+  two-finger scroll and two-finger pinch only; 3/4-finger swipes are not
+  available in that mode. Click with the physical touchpad or the keyboard.
+- Tools: `analyse_live.py`, `replay_*.py`, `calibrate.py`, `redetect.py`,
+  `label_tiles.py`, `gain_probe.py` (details in the research log).
 
-**What does not work (evidence so far).**
-- "Hand sits too low" is not supported for free use (session A gate 17.51% <
-  25%).
-- Clicks are noisy. In session C T1 had 47 presses for N = 40 typed clicks;
-  T2 had 6 presses in 120 s when no click was asked; T3 had 15 presses. In
-  session D T1 had 20 presses for N = 20 (typed; matches event20 20, not
-  truth; C T1 typed 40 vs 47 event20); T2 had 8 presses in 120 s; T4 had
-  no contact; T5 had 5 presses and 0 pairs (N5 = 20 typed matches no device,
-  so T5 is not scored against the typed number). The
-  armed rule `PINCH_ARMED_S` is not supported on C or D (C: removed 1 of 6
-  T2+T4 presses and would cost 20 T1 presses; D: removed 3 of 8 T2+T4
-  presses and cost 18 T1 presses) and stays 0. The index flag is not a
-  usable discriminator for intended clicks (C: 5 of 47 T1 presses had it ON;
-  D: 1 of 20).
-- `PINCH_MIN_HOLD_S` is not supported on session C or D. On C, values 0.12,
-  0.20 and 0.30 s kept only 30, 20 and 15 of the 47 T1 presses (threshold 35)
-  and removed 1, 2 and 3 of 6 T2+T4 presses (17%, 33%, 50%). On D they kept
-  17, 6 and 3 of the 20 T1 presses (threshold 17), removed 3, 4 and 5 of 8
-  T2+T4 presses (37.5%, 50%, 62.5%), and all failed the T5 rule (5, 5 and 3
-  presses against threshold 35). It stays 0 (off).
-- Tracking is lossy: session C detection 61.3% (T1), 84.2% (T2), 53.5% (T3),
-  1.6% (T4, expected hands off); session D detection 19.5% (T1), 88.5% (T2),
-  78.5% (T3), 5.0% (T4), 22.7% (T5). In the click blocks the hand was detected
-  around presses (D T1 100%, T2 96.1%, T3 97.6%, T5 100% of frames within
-  +-0.5 s) and lost between them; most gaps start with the hand lowering or
-  still, not after a pinch (see "Lost hand in click blocks"). Cause unknown.
-  The click-pose placement test was run on 2026-12-25 evening (lamp on):
-  all five new cells 100% detection; LOW HOLD 87.6%, RAISE FROM BELOW 88.2%
-  (pre-registered raise rule 5/5 reps), NATURAL FLICKS 67.8%. Lower thresholds
-  recover 21 scored frames; the user's blind labels find 19 of 21 are hands
-  (`part of a hand`), 2 of 21 (cell 3, at 0.4 only) are `not a hand`, and the
-  pre-registered negative set has 7 of 35 `part of a hand` tiles (20.0% FPR by
-  the rule; viewing the tiles shows fingers entering from the bottom edge in
-  all 7, missed by the live detector). No detection result changes.
-- Most big cursor steps are not campad: in session C 43 of 46 in-block steps
-  over 100 px coincided with the real touchpad (event9). In session D, of 67
-  steps over 100 px, 54 had real-touchpad (event9) events within ±0.2 s, 9
-  had event20 (campad) events, and 4 had no pointer event. These numbers come
-  from the libinput files read before the user deleted them; the libinput
-  files for C and D are deleted, and only the trimmed pointer-only D file
-  `sessionD_window_pointer_only.txt` remains (mode 600, outside git).
-- R5 (`PINCH_ON = 0.20`) met its pre-registered rule on session C only, and
-  only at the bar: T1 47 -> 38 (threshold 35), T2+T4 6 -> 3 (50.0%; one press
-  different would fail). T1 47 -> 38 against N = 40 removes 9 presses, so some
-  intended presses are probably lost. On session D, R5 met the base rule (T1
-  20 -> 20, threshold 17; T2+T4 8 -> 4, removed 4 = 50.0%) but failed the T5
-  rule added before the run (5 T5 presses against threshold 35, because N5 =
-  20 typed). So R5 is NOT SUPPORTED on session D and not "supported on two
-  sessions". `PINCH_ON` stays 0.24. RP3 (`PINCH_RELEASE_FRAMES = 3`) is NOT
-  SUPPORTED on C (re-presses 30 -> 28, 6.7%, need 70%; T1 46 outside 38-43;
-  one long T1 press cut) and is dropped from further testing; it was not
-  evaluated on D. Nothing is adopted.
-- CLICK_FOLLOWS_PINCH (default False) is not supported on session C: 100% of
-  tracked-hand presses had click outlive pinch by <= 1 frame and no press was
-  removed; T2/T4 were unchanged; but it split the 2,899 ms press at 64.354 s
-  (100 ms pinch gap) and T1 went 47 -> 48 (outside N-2..N+3 = 38..43). On
-  session D it had 53/53 tracked-hand presses outlive pinch 0 frames, no
-  press removed, T2/T4 unchanged, no T5 press lost, pair count not lower; but
-  criterion (iv) failed: 1 of 15 presses > 500 ms was split (631.4 ms at
-  339.865 s, T3). Criterion (iv) counts any split of a > 500 ms press; it
-  cannot tell an intended split (two presses the default merged, as T5 was
-  meant to test) from an unintended split (a drag broken by a pinch flicker).
-  Two splits occurred, both in T3 and both pinch flickers; 0 in T5. So it is
-  not supported on C or D. It is also not supported on the Dec 22 partial
-  and session A (descriptive only: 9 and 1 splits).
-- Candidate pinch fixes stay off except `INDEX_REQUIRED_TOUCHDOWN`.
+**What does not work (evidence in the research log).**
+- Camera clicking is noisy: 47 presses in session C T1 for N = 40 typed clicks,
+  and 6 stray presses in 120 s in T2.
+- Tracking is lossy in the click blocks: detection falls to 19.5% in session D
+  T1 and 22.7% in T5, so the hand is lost between clicks.
+- Stray presses happen at about 3-4 per minute in the no-click blocks.
 
-**What is unmeasured.**
-- True intent per press; N and N5 are typed counts and the sessions are
-  single runs. T5 had no pairs, and session D T3 marks are missing.
-- Other lighting, camera positions, a second hand or a second person.
-- Long free use, drag accuracy, and swipe reliability in daily use.
-- Whether the sensitivity 0.3 jitter cost is acceptable: T2 rest cursor p95
-  5.21 px against a 1.80 px scaled estimate; one short session, no HOLD
-  STILL block.
-- The lost earlier recording set; some old numbers cannot be re-checked.
+**What is unmeasured.** Long free use, other lighting and camera positions, a
+second hand or person, drag accuracy, swipe reliability in daily use, and
+whether the sensitivity 0.3 jitter is acceptable.
 
-**Safe-mode recommendation.** Run with `--max-contacts 2` (the toggle script
-default) so a stray 3/4-finger pose cannot switch workspaces. Keep
-`PINCH_ARMED_S = 0` and `PINCH_MIN_HOLD_S = 0`. Keep the mark key nearby.
-
-**How to run.**
-```bash
-.venv/bin/python campad.py --dry-run --preview     # tracking only, no uinput
-.venv/bin/python campad.py --max-contacts 2        # safe daily mode
-.venv/bin/python run_trial.py --script FREE --minutes 10
-.venv/bin/python run_trial.py --script TASKS --note "SESSION-D: task-structured repeat" \
-  --libinput-log ~/libinput_sessionD.txt           # prints the sudo command for you
-```
-See "Usage", "Session C" and "Session D" below for cues and analysis commands.
+**Safe-mode recommendation.** Use `--max-contacts 2`, keep `PINCH_ARMED_S = 0`
+and `PINCH_MIN_HOLD_S = 0`, and keep the mark key nearby.
 
 **How to revert the sensitivity line.** In
 `~/.config/hypr/UserConfigs/UserSettings.conf`, remove or comment line 20
 (`device[campad-virtual-touchpad]:sensitivity = 0.3`; keep the
 `tap-to-click = false` line above it), then run `hyprctl reload` and restart
 campad. A backup is `UserSettings.conf.bak-20261224` in the same folder.
-
-**This tool is not a replacement for a touchpad.** It is a camera-based
-prototype with lossy tracking and noisy clicks. Keep the real touchpad for
-normal work.
 
 ## Requirements
 
@@ -200,8 +104,9 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
   the default. Replay of sessions C and D with PINCH_CLICK on and off: default
   validity VALID, off click 0 frames (default 68 presses on C, 55 on D), and
   count, contacts, flags, pinch state and pinch ratio bit-identical.
-- **What it does not:** clicking by camera. It is meant for pointer, scroll
-  and gestures only.
+- **What it does not:** clicking by camera, and 3/4-finger swipes. With
+  `--max-contacts 2`, pointer and scroll mode gives pointer, two-finger scroll
+  and two-finger pinch only; 3/4-finger swipes are not available in that mode.
 - **How to click instead:** use the physical touchpad buttons or the keyboard
   (for example a Hyprland `bindd` to a key or to a script that runs a click).
 - **What the two sessions show about detection during clicking:** the camera
@@ -249,9 +154,11 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 - **`--preview` needs XWayland.** The script forces `QT_QPA_PLATFORM=xcb` because
   OpenCV's bundled Qt has no Wayland plugin. On a system without XWayland the debug
   window fails; the headless mode is unaffected.
-- **One hand.** The model is asked for two candidates and the one inside the ROI is
-  used, so a second hand or a foot in frame cannot steal the tracking; only one hand
-  drives the pad at a time.
+- **One hand at a time, but the other hand can take over.** The model is asked
+  for two candidates and the one inside the ROI is used, so only one hand drives
+  the pad at a time. The other hand can take over when the working hand is
+  rejected or lost (hand-switching and two-hand frames appear in the logs). The
+  `HAND_STICKY` option exists, is off by default, and was not shown to help.
 - **Single camera.** The camera is exclusive while campad runs, which is why it is
   better to start it on demand than to leave it running permanently.
 

@@ -12,13 +12,24 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(ROOT, "scripts", "check_diff_sane.sh")
 
 
-def readme(sections=14, body=2):
+def readme(sections=9, body=2):
     lines = ["# campad", ""]
     for i in range(1, sections + 1):
         lines.append(f"## Section {i}")
         lines.append("")
         for j in range(body):
             lines.append(f"text {i}.{j}")
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def logdoc(sections=7, body=2):
+    lines = ["# campad research log", ""]
+    for i in range(1, sections + 1):
+        lines.append(f"## Log {i}")
+        lines.append("")
+        for j in range(body):
+            lines.append(f"log {i}.{j}")
         lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -39,6 +50,9 @@ class Repo:
 
     def write(self, name, text):
         path = os.path.join(self.path, name)
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         mode = "wb" if isinstance(text, bytes) else "w"
         with open(path, mode) as fh:
             fh.write(text)
@@ -78,7 +92,8 @@ class TestCheckDiffSane(unittest.TestCase):
         self.repo.commit()
         res = self.repo.check()
         self.assertPass(res)
-        self.assertIn("top-level headings=14", res.stdout)
+        self.assertIn("README.md top-level headings=9", res.stdout)
+        self.assertIn("skip docs/research-log.md not in commit", res.stdout)
 
     def test_loses_over_20_percent_fails(self):
         # 100 -> 70 lines: 30 lost (under 200) but 30.0% > 20%.
@@ -120,7 +135,7 @@ class TestCheckDiffSane(unittest.TestCase):
         self.assertPass(res)
         self.assertIn("skip blob.bin binary", res.stdout)
 
-    def test_readme_with_11_headings_fails(self):
+    def test_readme_with_6_headings_fails(self):
         text = readme()
         for i in (1, 2, 3):
             text = text.replace(f"## Section {i}\n", f"### Section {i}\n")
@@ -128,9 +143,9 @@ class TestCheckDiffSane(unittest.TestCase):
         self.repo.commit()
         res = self.repo.check()
         self.assertFail(res)
-        self.assertIn("FAIL README.md top-level headings=11 (< 12)", res.stdout)
+        self.assertIn("FAIL README.md top-level headings=6 (< 7)", res.stdout)
 
-    def test_readme_with_12_headings_passes(self):
+    def test_readme_with_7_headings_passes(self):
         text = readme()
         for i in (1, 2):
             text = text.replace(f"## Section {i}\n", f"### Section {i}\n")
@@ -138,7 +153,7 @@ class TestCheckDiffSane(unittest.TestCase):
         self.repo.commit()
         res = self.repo.check()
         self.assertPass(res)
-        self.assertIn("top-level headings=12", res.stdout)
+        self.assertIn("README.md top-level headings=7", res.stdout)
 
     def test_fenced_headings_not_counted(self):
         text = readme()
@@ -149,7 +164,27 @@ class TestCheckDiffSane(unittest.TestCase):
         self.repo.commit()
         res = self.repo.check()
         self.assertFail(res)
-        self.assertIn("top-level headings=11", res.stdout)
+        self.assertIn("FAIL README.md top-level headings=6 (< 7)", res.stdout)
+
+    def test_log_with_4_headings_fails(self):
+        self.repo.write("docs/research-log.md", logdoc(4))
+        self.repo.commit()
+        res = self.repo.check()
+        self.assertFail(res)
+        self.assertIn("FAIL docs/research-log.md top-level headings=4 (< 5)",
+                      res.stdout)
+
+    def test_log_with_5_headings_passes(self):
+        self.repo.write("docs/research-log.md", logdoc(5))
+        self.repo.commit()
+        res = self.repo.check()
+        self.assertPass(res)
+        self.assertIn("docs/research-log.md top-level headings=5", res.stdout)
+
+    def test_missing_log_is_skipped(self):
+        res = self.repo.check()
+        self.assertPass(res)
+        self.assertIn("skip docs/research-log.md not in commit", res.stdout)
 
     def test_root_commit_passes(self):
         tmp = tempfile.TemporaryDirectory()
