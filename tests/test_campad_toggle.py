@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(HERE, "scripts", "campad-toggle.sh")
 UNITS = ("campad", "campad-full", "campad-fullnoclick", "campad-pointer")
 

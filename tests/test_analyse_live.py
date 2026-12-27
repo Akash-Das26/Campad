@@ -12,6 +12,7 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
 import campad
 import analyse_live
 
@@ -255,8 +256,7 @@ class TestAnalyseLive(unittest.TestCase):
             self.assertIn("not stored in this log (old log format)", text)
 
     def test_cli(self):
-        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
-            os.path.abspath(__file__)), "analyse_live.py"), self.path],
+        out = subprocess.run([sys.executable, os.path.join(TOOLS, "analyse_live.py"), self.path],
             capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("contact runs:", out.stdout)
@@ -284,16 +284,14 @@ class TestAnalyseLive(unittest.TestCase):
             self.assertIn("(f) Hyprland events within 2.0 s", text)
             self.assertIn("clock alignment", text)
             self.assertIn("+0.200 s  workspace>>2", text)
-            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
-                os.path.abspath(__file__)), "analyse_live.py"), self.path,
+            out = subprocess.run([sys.executable, os.path.join(TOOLS, "analyse_live.py"), self.path,
                 "--hypr-events", hpath], capture_output=True, text=True, timeout=120)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertIn("(f) Hyprland events within 2.0 s", out.stdout)
             self.assertIn("workspace>>2", out.stdout)
 
     def test_source_has_no_replay_or_device_calls(self):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                               "analyse_live.py")) as fh:
+        with open(os.path.join(TOOLS, "analyse_live.py")) as fh:
             src = fh.read()
         tree = ast.parse(src)
         names = set()
@@ -441,8 +439,7 @@ class TestAnalyseLive(unittest.TestCase):
             mp = os.path.join(tmp, "marks_x.txt")
             with open(mp, "w", encoding="utf-8") as fh:
                 fh.write("%.3f\n%.3f\n" % (started + 0.3, started + 1.2))
-            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
-                os.path.abspath(__file__)), "analyse_live.py"), path,
+            out = subprocess.run([sys.executable, os.path.join(TOOLS, "analyse_live.py"), path,
                 "--cues", cp, "--marks", mp], capture_output=True, text=True,
                 timeout=180)
             self.assertEqual(out.returncode, 0, out.stderr)
@@ -553,8 +550,7 @@ class TestAnalyseLive(unittest.TestCase):
             mp = os.path.join(tmp, "marks_wrong.txt")
             with open(mp, "w", encoding="utf-8") as fh:
                 fh.write("%.3f\n" % wrong[0])
-            script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                  "analyse_live.py")
+            script = os.path.join(TOOLS, "analyse_live.py")
             out = subprocess.run([sys.executable, script, path, "--marks", mp],
                                  capture_output=True, text=True, timeout=120)
             self.assertEqual(out.returncode, 0, out.stderr)
@@ -575,8 +571,7 @@ class TestAnalyseLive(unittest.TestCase):
             with open(cp, "w", encoding="utf-8") as fh:
                 fh.write("wall_time,x,y\n%.3f,0,0\n%.3f,200,0\n"
                          % (mark - 0.10, mark - 0.05))
-            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
-                os.path.abspath(__file__)), "analyse_live.py"), path,
+            out = subprocess.run([sys.executable, os.path.join(TOOLS, "analyse_live.py"), path,
                 "--marks", mp, "--cursor", cp], capture_output=True, text=True,
                 timeout=120)
             self.assertEqual(out.returncode, 0, out.stderr)
@@ -594,8 +589,7 @@ class TestAnalyseLive(unittest.TestCase):
             self.assertIn("presses in log (click false -> true): 1", text)
             self.assertIn("difference (presses - intended): -2", text)
             self.assertIn("no automatic count of unintended presses", text)
-            script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                  "analyse_live.py")
+            script = os.path.join(TOOLS, "analyse_live.py")
             out = subprocess.run([sys.executable, script, path,
                                   "--intended-clicks", "3"],
                                  capture_output=True, text=True, timeout=120)

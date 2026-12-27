@@ -202,8 +202,8 @@ class TestTrialCues(unittest.TestCase):
     def test_cli_fake_clock(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "cues_cli.json")
-            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
-                os.path.abspath(__file__)), "trial_cues.py"), "--script", "B",
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "tools", "trial_cues.py"), "--script", "B",
                 "--fake-clock", "--out", path], capture_output=True, text=True, timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertIn("fake-clock run saved", out.stdout)
@@ -375,8 +375,8 @@ class TestTrialCues(unittest.TestCase):
     def test_cli_tasks_fake_clock(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "cues_TASKS.json")
-            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
-                os.path.abspath(__file__)), "trial_cues.py"), "--script", "TASKS",
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "tools", "trial_cues.py"), "--script", "TASKS",
                 "--fake-clock", "--out", path], capture_output=True, text=True,
                 timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)
@@ -395,8 +395,8 @@ class TestTrialCues(unittest.TestCase):
             for script, fn in (("A2", trial_cues.script_a2),
                                ("B2", trial_cues.script_b2)):
                 path = os.path.join(tmp, "cues_%s.json" % script)
-                out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
-                    os.path.abspath(__file__)), "trial_cues.py"), "--script", script,
+                out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                    "tools", "trial_cues.py"), "--script", script,
                     "--fake-clock", "--out", path], capture_output=True, text=True,
                     timeout=60)
                 self.assertEqual(out.returncode, 0, out.stderr)

@@ -42,7 +42,8 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CAMPAD = os.path.join(HERE, "campad.py")
+ROOT = os.path.dirname(HERE)
+CAMPAD = os.path.join(ROOT, "campad.py")
 HYPR = os.path.join(HERE, "hypr_events.py")
 CUES = os.path.join(HERE, "trial_cues.py")
 CURSOR = os.path.join(HERE, "cursor_log.py")

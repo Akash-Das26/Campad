@@ -242,7 +242,7 @@ class TestRedetectMain(unittest.TestCase):
         self.assertIn("0.4 recovered vs 0.6: 2 frames", text)
 
     def test_cli_refuses_without_video(self):
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "redetect.py")
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "redetect.py")
         out = subprocess.run([sys.executable, script],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 2, out.stderr)
