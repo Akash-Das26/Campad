@@ -1,5 +1,7 @@
 # campad research log
 
+Note (2026-12-27): script paths in this log are as of the time of writing; since 2026-12-27 the tools live in tools/ and the tests in tests/.
+
 Measurements, sessions, tool details and tuning notes for
 [campad](../README.md). Moved line for line from README.md (2026-12-25).
 
