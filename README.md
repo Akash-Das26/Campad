@@ -90,21 +90,21 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 
 ## Daily use
 
-Start or stop a mode with its key: SUPER+SHIFT+L pointer and scroll (no click),
-SUPER+SHIFT+P safe, SUPER+SHIFT+Y full, SUPER+SHIFT+Z full no click. If any
-mode runs, the key stops it; else it starts its mode. The keys call
-`~/.config/hypr/scripts/campad-toggle.sh` and `~/.config/hypr/scripts/campad-mark.sh`.
+Press SUPER+SHIFT+P to open the campad menu: Pointer and scroll (no click),
+Safe (2 fingers, camera click), Full (up to 4 fingers, camera click), Full, no
+click (up to 4 fingers), Stop campad (when a mode runs), and Mark unwanted
+moment. The key calls `~/.config/hypr/scripts/campad-menu.sh`. With Waybar, the bar icon does the same on left click and stops every mode on right click. The icon glows while a mode is on; the module snippet is in [docs/waybar-module.md](docs/waybar-module.md).
 
 ```bash
-~/.config/hypr/scripts/campad-toggle.sh --pointer       # pointer and scroll, SUPER+SHIFT+L
-~/.config/hypr/scripts/campad-toggle.sh                 # safe, SUPER+SHIFT+P
-~/.config/hypr/scripts/campad-toggle.sh --full          # full, up to 4 contacts, SUPER+SHIFT+Y
-~/.config/hypr/scripts/campad-toggle.sh --full-noclick  # full, no camera click, SUPER+SHIFT+Z
-# press the same key again to stop, or stop every mode:
+~/.config/hypr/scripts/campad-toggle.sh --pointer       # pointer and scroll, no click
+~/.config/hypr/scripts/campad-toggle.sh                 # safe, 2 fingers, camera click
+~/.config/hypr/scripts/campad-toggle.sh --full          # full, up to 4 contacts
+~/.config/hypr/scripts/campad-toggle.sh --full-noclick  # full, no camera click
+# stop every mode:
 systemctl --user stop campad campad-full campad-fullnoclick campad-pointer
 # check which unit is running (active or inactive per unit):
 systemctl --user is-active campad campad-full campad-fullnoclick campad-pointer
-~/.config/hypr/scripts/campad-mark.sh                   # unwanted-click mark, SUPER+SHIFT+X
+~/.config/hypr/scripts/campad-mark.sh                   # unwanted-click mark
 ```
 
 Revert the sensitivity setting: remove or comment the line

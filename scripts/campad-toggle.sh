@@ -25,7 +25,14 @@ elif [ -n "${1:-}" ]; then
     exit 2
 fi
 
-UNITS="campad campad-full campad-fullnoclick campad-pointer"
+case "$0" in
+    */*) script_dir=${0%/*} ;;
+    *) script_dir=. ;;
+esac
+SCRIPT_DIR=$(CDPATH= cd -- "$script_dir" && pwd) || exit 2
+. "$SCRIPT_DIR/campad-modes.sh"
+
+UNITS=$CAMPAD_UNITS
 active=
 for u in $UNITS; do
     if systemctl --user is-active --quiet "$u"; then
@@ -38,17 +45,15 @@ if [ -n "$active" ]; then
     systemctl --user stop $UNITS
     notify-send -a campad -i input-touchpad "campad off" "Webcam touchpad stopped"
 else
+    unit=$(campad_unit_for_mode "$MODE") || exit 2
+    systemctl --user start "$unit"
     if [ "$MODE" = full ]; then
-        systemctl --user start campad-full
         notify-send -a campad -i input-touchpad "campad on (full)" "Webcam touchpad running, up to 4 contacts"
     elif [ "$MODE" = fullnoclick ]; then
-        systemctl --user start campad-fullnoclick
         notify-send -a campad -i input-touchpad "campad on (full, no click)" "Webcam touchpad running: up to 4 contacts, no camera click"
     elif [ "$MODE" = pointer ]; then
-        systemctl --user start campad-pointer
         notify-send -a campad -i input-touchpad "campad on (pointer)" "Webcam touchpad running: pointer and scroll, no camera click"
     else
-        systemctl --user start campad
         notify-send -a campad -i input-touchpad "campad on (safe)" "Webcam touchpad running: pointer, click, scroll"
     fi
 fi
