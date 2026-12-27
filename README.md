@@ -1,10 +1,10 @@
-# campad
+# Campad
 
 Use your webcam as a multitouch touchpad on Linux (Wayland / Hyprland friendly).
 
 The research log (measurements, sessions, tool details) is in [docs/research-log.md](docs/research-log.md).
 
-## State of the project (2026-12-26)
+## State of the project
 
 This tool turns a webcam hand into a virtual touchpad. It is a prototype, not a replacement for a touchpad.
 
