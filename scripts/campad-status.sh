@@ -1,7 +1,7 @@
 #!/bin/sh
 # Waybar custom module for campad. Prints one JSON line.
 # Active: icon and short mode name, class "active", tooltip with the unit name.
-# Off: icon only, class "off" (styled dim), tooltip "campad off".
+# Off: empty text (hidden by CSS), class "off", tooltip "campad off".
 
 case "$0" in
     */*) script_dir=${0%/*} ;;
@@ -21,7 +21,7 @@ for u in $CAMPAD_UNITS; do
 done
 
 if [ -z "$running_unit" ]; then
-    printf '{"text":"%s","class":"off","tooltip":"campad off"}\n' "$ICON"
+    printf '{"text":"","class":"off","tooltip":"campad off"}\n'
     exit 0
 fi
 

@@ -93,7 +93,7 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 Press SUPER+SHIFT+P to open the campad menu: Pointer and scroll (no click),
 Safe (2 fingers, camera click), Full (up to 4 fingers, camera click), Full, no
 click (up to 4 fingers), Stop campad (when a mode runs), and Mark unwanted
-moment. The key calls `~/.config/hypr/scripts/campad-menu.sh`. With Waybar, the bar icon does the same on left click and stops every mode on right click. The icon glows while a mode is on; the module snippet is in [docs/waybar-module.md](docs/waybar-module.md).
+moment. The key calls `~/.config/hypr/scripts/campad-menu.sh`. With Waybar, the bar icon shows only while campad runs: left click opens the menu, right click stops every mode, and the icon glows while on. The module snippet is in [docs/waybar-module.md](docs/waybar-module.md).
 
 ```bash
 ~/.config/hypr/scripts/campad-toggle.sh --pointer       # pointer and scroll, no click

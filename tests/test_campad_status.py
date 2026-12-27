@@ -13,6 +13,7 @@ STATUS = os.path.join(SCRIPTS, "campad-status.sh")
 MODES = os.path.join(SCRIPTS, "campad-modes.sh")
 
 UNITS = ("campad", "campad-full", "campad-fullnoclick", "campad-pointer")
+ICON = "󰄀"
 SHORT = {
     "campad": "safe",
     "campad-full": "full",
@@ -76,12 +77,11 @@ class TestCampadStatus(unittest.TestCase):
     def _systemctl(self):
         return [line for line in _read(self.systemctl_log).splitlines() if line]
 
-    def test_off_shows_dim_class_and_icon_only(self):
+    def test_off_hides_icon_and_sets_off_class(self):
         open(self.systemctl_log, "w", encoding="utf-8").close()
         data = self._run()
         self.assertEqual(data["class"], "off")
-        self.assertTrue(data["text"].strip())
-        self.assertEqual(len(data["text"].split()), 1, data["text"])
+        self.assertEqual(data["text"], "")
         self.assertEqual(data["tooltip"], "campad off")
         calls = self._systemctl()
         self.assertFalse([line for line in calls if " stop " in line], calls)
@@ -100,10 +100,9 @@ class TestCampadStatus(unittest.TestCase):
             with self.subTest(unit=unit):
                 open(self.systemctl_log, "w", encoding="utf-8").close()
                 data = self._run(active=unit)
-                icon = self._run()["text"].strip()
                 self.assertEqual(data["class"], "active")
                 parts = data["text"].split()
-                self.assertEqual(parts, [icon, short], data["text"])
+                self.assertEqual(parts, [ICON, short], data["text"])
                 self.assertIn(unit, data["tooltip"])
                 calls = self._systemctl()
                 self.assertFalse([line for line in calls if " stop " in line], calls)
