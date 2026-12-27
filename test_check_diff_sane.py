@@ -128,6 +128,40 @@ class TestCheckDiffSane(unittest.TestCase):
         self.assertIn("FAIL small.txt", res.stdout)
         self.assertIn("100.0%", res.stdout)
 
+    def test_rename_without_loss_passes(self):
+        self.repo.git("mv", "mid.txt", "moved.txt")
+        self.repo.commit("rename")
+        res = self.repo.check()
+        self.assertPass(res)
+        self.assertIn("ok   mid.txt -> moved.txt before=100 after=100 removed=0",
+                      res.stdout)
+
+    def test_rename_into_folder_without_loss_passes(self):
+        self.repo.git("mv", "mid.txt", "tools_mid.txt")
+        self.repo.commit("rename to prefixed name")
+        res = self.repo.check()
+        self.assertPass(res)
+        self.assertIn("ok   mid.txt -> tools_mid.txt", res.stdout)
+
+    def test_rename_with_over_20_percent_loss_fails(self):
+        self.repo.git("mv", "mid.txt", "moved.txt")
+        self.repo.write("moved.txt", "".join(f"line {i}\n" for i in range(70)))
+        self.repo.commit("rename and trim")
+        res = self.repo.check()
+        self.assertFail(res)
+        self.assertIn("FAIL mid.txt -> moved.txt", res.stdout)
+        self.assertIn("before=100 after=70 removed=30", res.stdout)
+        self.assertIn("(30.0%)", res.stdout)
+
+    def test_rename_with_small_loss_passes(self):
+        self.repo.git("mv", "mid.txt", "moved.txt")
+        self.repo.write("moved.txt", "".join(f"line {i}\n" for i in range(90)))
+        self.repo.commit("rename and trim slightly")
+        res = self.repo.check()
+        self.assertPass(res)
+        self.assertIn("ok   mid.txt -> moved.txt before=100 after=90 removed=10",
+                      res.stdout)
+
     def test_binary_file_shrink_skipped(self):
         self.repo.write("blob.bin", b"\x00\x01\x02\x03" * 10)
         self.repo.commit()
