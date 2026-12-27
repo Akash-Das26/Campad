@@ -2,8 +2,7 @@
 
 Use your webcam as a multitouch touchpad on Linux (Wayland / Hyprland friendly).
 
-The research log (measurements, sessions, tool details) is in
-[docs/research-log.md](docs/research-log.md).
+The research log (measurements, sessions, tool details) is in [docs/research-log.md](docs/research-log.md).
 
 ## State of the project (2026-12-26)
 
@@ -15,13 +14,17 @@ click with the physical touchpad or the keyboard. Camera clicking is optional
 and noisy: stray presses happen at about 3-4 per minute in no-click blocks, and
 typed and device click counts differ (details in the [research log](docs/research-log.md)).
 
-**What works.**
-- Pointer move with one finger and two-finger scroll.
-- Safe mode (`--max-contacts 2`): pointer and scroll; 3/4-finger binds blocked.
-- Pointer and scroll mode (`--no-click` with `--max-contacts 2`): pointer,
-  two-finger scroll and two-finger pinch only; no camera click.
-- Tools: `analyse_live.py`, `replay_*.py`, `calibrate.py`, `redetect.py`,
-  `label_tiles.py`, `gain_probe.py` (details in the research log).
+**What works:** pointer move with one finger, two-finger scroll, and four modes.
+
+| Mode | Command | Contacts | Camera click |
+| ---- | ------- | -------- | ------------ |
+| Safe (default) | `campad-toggle.sh` | 2 | yes |
+| Full | `campad-toggle.sh --full` | up to 4 | yes |
+| Full, no click | `campad-toggle.sh --full-noclick` | up to 4 | no |
+| Pointer and scroll | `campad-toggle.sh --pointer` | 2 | no |
+Safe and pointer mode block 3/4-finger binds; full mode reaches them. Tools:
+`analyse_live.py`, `replay_*.py`, `calibrate.py`, `redetect.py`,
+`label_tiles.py`, `gain_probe.py` (details in the research log).
 
 **What is not reliable (evidence in the [research log](docs/research-log.md)).**
 - Sessions C and D were task-structured with a typed click count. Camera
@@ -89,23 +92,21 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 
 ## Daily use
 
-Start or stop pointer and scroll mode (no camera click) with SUPER+SHIFT+L.
-Start or stop safe mode with camera click with SUPER+SHIFT+P. If any mode is
-running, the key stops it; if none is running, the key starts the chosen mode.
-The keys call `~/.config/hypr/scripts/campad-toggle.sh` (`--pointer` for pointer
-mode) and `~/.config/hypr/scripts/campad-mark.sh`.
+Start or stop a mode with its key: SUPER+SHIFT+L pointer and scroll (no click),
+SUPER+SHIFT+P safe. If any mode runs, the key stops it; else it starts its
+mode. The keys call `~/.config/hypr/scripts/campad-toggle.sh` and
+`~/.config/hypr/scripts/campad-mark.sh`.
 
 ```bash
-# pointer and scroll mode (no camera click): SUPER+SHIFT+L, or
-~/.config/hypr/scripts/campad-toggle.sh --pointer
-# safe mode with camera click: SUPER+SHIFT+P, or
-~/.config/hypr/scripts/campad-toggle.sh
+~/.config/hypr/scripts/campad-toggle.sh --pointer       # pointer and scroll, SUPER+SHIFT+L
+~/.config/hypr/scripts/campad-toggle.sh                 # safe, SUPER+SHIFT+P
+~/.config/hypr/scripts/campad-toggle.sh --full          # full, up to 4 contacts (no key yet)
+~/.config/hypr/scripts/campad-toggle.sh --full-noclick  # full, no camera click (no key yet)
 # press the same key again to stop, or stop every mode:
-systemctl --user stop campad campad-full campad-pointer
+systemctl --user stop campad campad-full campad-fullnoclick campad-pointer
 # check which unit is running (active or inactive per unit):
-systemctl --user is-active campad campad-full campad-pointer
-# unwanted-click mark in a trial: SUPER+SHIFT+X, or
-~/.config/hypr/scripts/campad-mark.sh
+systemctl --user is-active campad campad-full campad-fullnoclick campad-pointer
+~/.config/hypr/scripts/campad-mark.sh                   # unwanted-click mark, SUPER+SHIFT+X
 ```
 
 Revert the sensitivity setting: remove or comment the line
@@ -125,8 +126,8 @@ and restart campad.
 | three fingers              | 3-finger swipe                         |
 | four fingers               | 4-finger swipe                         |
 
-3/4-finger swipes need full mode (`campad-toggle.sh --full`, not safe mode) and
-are untested in daily use. Pinch-click is noisy; see the
+3/4-finger swipes need full mode (`--full` or `--full-noclick`, not safe mode)
+and are untested in daily use. Pinch-click is noisy; see the
 [research log](docs/research-log.md).
 
 ## Pointer and scroll mode
@@ -163,7 +164,7 @@ are untested in daily use. Pinch-click is noisy; see the
 - `replay_*.py`, `eval_offline.py`, `anchor_study.py`, `gain_probe.py`: offline replay and probe tools.
 - `cursor_log.py`, `hypr_events.py`: cursor and Hyprland event loggers.
 - `scripts/`: helper scripts: `campad-toggle.sh`, `campad-mark.sh`, `camera_test.sh`, `check_diff_sane.sh`.
-- `systemd/`: unit examples for safe, full and pointer modes.
+- `systemd/`: unit examples for safe, full, full no-click and pointer modes.
 - `test_*.py`: offline tests.
 - `trial_criteria.md`, `probes.md`: pre-registered criteria and probe rules (timestamps; do not edit).
 - `docs/research-log.md`: the research log.

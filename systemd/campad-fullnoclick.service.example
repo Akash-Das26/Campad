@@ -1,0 +1,23 @@
+[Unit]
+Description=campad webcam touchpad (full mode, no camera click)
+Documentation=https://github.com/Akash-Das26/Campad
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Replace /path/to/Campad with the checkout location.
+WorkingDirectory=/path/to/Campad
+# Full mode, no click: no contact cap (up to 4 contacts, so 3/4-finger Hyprland
+# binds are reachable) and --no-click makes click always False (PINCH_CLICK
+# False). Pinch state is still computed and logged. Click with the physical
+# touchpad or the keyboard.
+ExecStart=/path/to/Campad/.venv/bin/python /path/to/Campad/campad.py --no-click
+Restart=on-failure
+RestartSec=2
+# campad turns SIGTERM into a clean shutdown (releases the camera and lifts contacts).
+KillSignal=SIGTERM
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target
