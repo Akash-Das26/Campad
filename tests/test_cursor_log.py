@@ -106,8 +106,8 @@ class TestCursorLog(unittest.TestCase):
 
     def test_sighup_stops_cleanly(self):
         out = os.path.join(self.tmp.name, "cursor_hup.csv")
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "cursor_log.py")
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "tools", "cursor_log.py")
         proc = subprocess.Popen([sys.executable, script, "--out", out,
                                  "--interval", "0.02", "--hyprctl", self.fake],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -134,8 +134,8 @@ class TestCursorLog(unittest.TestCase):
 
     def test_rows_are_flushed_while_running(self):
         out = os.path.join(self.tmp.name, "cursor_flush.csv")
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "cursor_log.py")
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "tools", "cursor_log.py")
         proc = subprocess.Popen([sys.executable, script, "--out", out,
                                  "--interval", "0.05", "--hyprctl", self.fake],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,

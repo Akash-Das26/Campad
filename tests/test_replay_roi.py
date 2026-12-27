@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import campad
 import replay_roi
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOLS = os.path.join(HERE, "tools")
 
 
 def make_frames(drift_outside=0.04, jump_pad=20.0, drop=True):
@@ -144,7 +145,7 @@ class TestReplayRoi(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             replay_roi.evaluate(replay_roi.load(p2))
         self.assertIn("INVALID", str(cm.exception))
-        out = subprocess.run([sys.executable, os.path.join(HERE, "replay_roi.py"),
+        out = subprocess.run([sys.executable, os.path.join(TOOLS, "replay_roi.py"),
                               p2], capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 2)
         self.assertIn("INVALID", out.stdout)
@@ -156,7 +157,7 @@ class TestReplayRoi(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             replay_roi.evaluate(replay_roi.load(p))
         self.assertIn("no 'raw_lm'", str(cm.exception))
-        out = subprocess.run([sys.executable, os.path.join(HERE, "replay_roi.py"),
+        out = subprocess.run([sys.executable, os.path.join(TOOLS, "replay_roi.py"),
                               p], capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 2)
         self.assertIn("raw_lm", out.stdout)
@@ -178,7 +179,7 @@ class TestReplayRoi(unittest.TestCase):
     def test_cli_valid_and_reuses_pick_hand(self):
         p = self._path()
         build_log(p, make_frames(drift_outside=0.04))
-        out = subprocess.run([sys.executable, os.path.join(HERE, "replay_roi.py"),
+        out = subprocess.run([sys.executable, os.path.join(TOOLS, "replay_roi.py"),
                               p], capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("VALID", out.stdout)

@@ -31,7 +31,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import campad  # noqa: E402
 
 MARGINS = (0.05, 0.10)          # ROI-normalised units outside the ROI edge

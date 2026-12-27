@@ -20,7 +20,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import campad  # noqa: E402
 
 MIN_MOVE = 1.5          # mm, libinput: min movement per touch (both touches)

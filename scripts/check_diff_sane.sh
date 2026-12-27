@@ -14,8 +14,11 @@
 #       README.md            min 7  (actual 9 - margin 2)
 #       docs/research-log.md min 5  (actual 7 - margin 2)
 # "Loses" means the line count of the file after the commit is lower than
-# before. Binary files are not checked. A file not in the commit is skipped
-# for the heading check. The script only reads git and changes nothing.
+# before. Renames are detected as renames (git diff --find-renames): a rename
+# compares the old path with the new path and only a real line loss fails.
+# A real deletion lowers the count to 0. Binary files are not checked. A file
+# not in the commit is skipped for the heading check. The script only reads git
+# and changes nothing.
 
 set -u
 
@@ -41,7 +44,7 @@ fail=0
 tmp=$(mktemp) || exit 2
 trap 'rm -f "$tmp"' EXIT INT TERM
 
-if ! git diff --numstat --no-renames "$base" "$full" > "$tmp"; then
+if ! git diff --name-status --find-renames --no-ext-diff "$base" "$full" > "$tmp"; then
     exit 2
 fi
 
@@ -49,15 +52,34 @@ changed=$(wc -l < "$tmp" | tr -d ' ')
 echo "commit $short: $changed file(s) changed"
 
 TAB=$(printf '\t')
-while IFS="$TAB" read -r added deleted path; do
-    [ -n "${path:-}" ] || continue
-    case "$added$deleted" in
-        *-*)
+while IFS="$TAB" read -r status p1 p2; do
+    [ -n "${status:-}" ] || continue
+    case "$status" in
+        R*)
+            oldpath=$p1
+            path=$p2
+            label="$oldpath -> $path"
+            ;;
+        D*)
+            oldpath=$p1
+            path=$p1
+            label="$path"
+            ;;
+        *)
+            oldpath=$p1
+            path=$p1
+            label="$path"
+            ;;
+    esac
+    num=$(git diff --numstat --find-renames --no-ext-diff "$base" "$full" \
+        -- "$oldpath" "$path" 2>/dev/null | head -n 1)
+    case "$num" in
+        -"$TAB"-*)
             echo "skip $path binary"
             continue
             ;;
     esac
-    before=$(git show "$base:$path" 2>/dev/null | wc -l | tr -d ' ')
+    before=$(git show "$base:$oldpath" 2>/dev/null | wc -l | tr -d ' ')
     after=$(git show "$full:$path" 2>/dev/null | wc -l | tr -d ' ')
     if [ "$after" -lt "$before" ]; then
         removed=$((before - after))
@@ -81,10 +103,10 @@ while IFS="$TAB" read -r added deleted path; do
     fi
     if [ -n "$reason" ]; then
         printf '%-4s %s before=%s after=%s removed=%s (%s%%) %s\n' \
-            "$state" "$path" "$before" "$after" "$removed" "$pct" "$reason"
+            "$state" "$label" "$before" "$after" "$removed" "$pct" "$reason"
     else
         printf '%-4s %s before=%s after=%s removed=%s (%s%%)\n' \
-            "$state" "$path" "$before" "$after" "$removed" "$pct"
+            "$state" "$label" "$before" "$after" "$removed" "$pct"
     fi
 done < "$tmp"
 

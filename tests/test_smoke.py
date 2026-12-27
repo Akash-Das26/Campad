@@ -12,6 +12,7 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import campad
 
 
@@ -410,7 +411,7 @@ class TestMainSmoke(unittest.TestCase):
 
     def test_max_contacts_cli_validation(self):
         import subprocess
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "campad.py")
+        script = os.path.join(ROOT, "campad.py")
         for bad in ("0", "5"):
             out = subprocess.run([sys.executable, script, "--max-contacts", bad],
                                  capture_output=True, text=True, timeout=120)
@@ -474,7 +475,7 @@ class TestMainSmoke(unittest.TestCase):
 
     def test_conf_cli_validation(self):
         import subprocess
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "campad.py")
+        script = os.path.join(ROOT, "campad.py")
         for flag in ("--detect-conf", "--presence-conf", "--tracking-conf"):
             for bad in ("0", "1.5"):
                 out = subprocess.run([sys.executable, script, flag, bad],

@@ -25,6 +25,7 @@ import shutil
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import campad  # noqa: F401 - sets QT_QPA_PLATFORM=xcb before cv2, as campad.py
 import cv2
 

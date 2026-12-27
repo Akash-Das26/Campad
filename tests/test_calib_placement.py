@@ -476,7 +476,7 @@ class TestPlacement2Main(unittest.TestCase):
         self.assertIn("Note: (none)", text)
 
     def test_cli_placement2_refuses_without_dry_run(self):
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibrate.py")
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "calibrate.py")
         out = subprocess.run([sys.executable, script, "--placement2"],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 2, out.stderr)
@@ -604,7 +604,7 @@ class TestPlacementMain(unittest.TestCase):
         self.assertIn("partial data saved", str(cm.exception))
 
     def test_cli_refuses_without_dry_run(self):
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibrate.py")
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "calibrate.py")
         out = subprocess.run([sys.executable, script, "--placement"],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 2, out.stderr)

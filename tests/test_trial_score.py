@@ -206,8 +206,8 @@ class TestCueScoring(unittest.TestCase):
         cpath = os.path.join(self.tmp.name, "cues.json")
         with open(cpath, "w", encoding="utf-8") as fh:
             json.dump(self.cues, fh)
-        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
-            os.path.abspath(__file__)), "analyse_live.py"), self.log,
+        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "tools", "analyse_live.py"), self.log,
             "--cues", cpath, "--hypr-events", self.hypr],
             capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr)

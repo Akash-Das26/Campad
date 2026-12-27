@@ -21,6 +21,7 @@ import time
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import campad  # reuse the exact constants, landmarker options and engine
 import cv2
 import mediapipe as mp

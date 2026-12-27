@@ -132,8 +132,8 @@ if ! v4l2-ctl -d "$DEV" --set-ctrl="$setting"; then
     exit 2
 fi
 
-echo "running: $PY $REPO/calibrate.py --placement2 --dry-run --save-video --note \"$note\""
-"$PY" "$REPO/calibrate.py" --placement2 --dry-run --save-video --note "$note" 2>&1 \
+echo "running: $PY $REPO/tools/calibrate.py --placement2 --dry-run --save-video --note \"$note\""
+"$PY" "$REPO/tools/calibrate.py" --placement2 --dry-run --save-video --note "$note" 2>&1 \
     | tee "$video_log"
 rc=${PIPESTATUS[0]}
 echo "calibrate.py exit status: $rc"

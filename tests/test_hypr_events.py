@@ -239,7 +239,8 @@ class TestHyprEvents(unittest.TestCase):
             self.assertEqual(hypr_events.active_workspace(fake), 3)
 
     def test_source_is_read_only(self):
-        src_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hypr_events.py")
+        src_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "tools", "hypr_events.py")
         with open(src_path, encoding="utf-8") as fh:
             src = fh.read()
         tree = ast.parse(src)
