@@ -91,15 +91,15 @@ The hand model is downloaded to `~/.cache/campad/hand_landmarker.task` on first 
 ## Daily use
 
 Start or stop a mode with its key: SUPER+SHIFT+L pointer and scroll (no click),
-SUPER+SHIFT+P safe. If any mode runs, the key stops it; else it starts its
-mode. The keys call `~/.config/hypr/scripts/campad-toggle.sh` and
-`~/.config/hypr/scripts/campad-mark.sh`.
+SUPER+SHIFT+P safe, SUPER+SHIFT+Y full, SUPER+SHIFT+Z full no click. If any
+mode runs, the key stops it; else it starts its mode. The keys call
+`~/.config/hypr/scripts/campad-toggle.sh` and `~/.config/hypr/scripts/campad-mark.sh`.
 
 ```bash
 ~/.config/hypr/scripts/campad-toggle.sh --pointer       # pointer and scroll, SUPER+SHIFT+L
 ~/.config/hypr/scripts/campad-toggle.sh                 # safe, SUPER+SHIFT+P
-~/.config/hypr/scripts/campad-toggle.sh --full          # full, up to 4 contacts (no key yet)
-~/.config/hypr/scripts/campad-toggle.sh --full-noclick  # full, no camera click (no key yet)
+~/.config/hypr/scripts/campad-toggle.sh --full          # full, up to 4 contacts, SUPER+SHIFT+Y
+~/.config/hypr/scripts/campad-toggle.sh --full-noclick  # full, no camera click, SUPER+SHIFT+Z
 # press the same key again to stop, or stop every mode:
 systemctl --user stop campad campad-full campad-fullnoclick campad-pointer
 # check which unit is running (active or inactive per unit):
