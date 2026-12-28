@@ -1,0 +1,1255 @@
+#!/bin/sh
+# campad uninstaller. POSIX sh, offline. See docs/uninstall.md.
+# Dry run by default: prints what would change and changes nothing.
+# Never starts a campad unit and never kills processes it did not start.
+
+set -u
+
+usage() {
+    cat <<'EOF'
+Usage: scripts/uninstall.sh [OPTIONS]
+
+Reverses the campad changes on this machine. Dry run by default.
+
+Options:
+  --dry-run        Print what would change and change nothing (default).
+                   Never calls sudo or modifies any file.
+  --apply          Apply the user-level uninstall. Asks to type "uninstall"
+                   at a prompt unless --yes is given.
+  --system         With --apply, also remove the system files and reload udev.
+                   Shows each sudo command first and asks once for confirmation.
+  --purge-data     Also delete ~/.local/share/campad and ~/.cache/campad after
+                   printing sizes and asking to type the folder name "campad".
+                   Never deletes the uninstall backup folder.
+  --remove-venv    Remove the repo's .venv directory.
+  --dev-extras     Also remove the development extras (git init.templateDir,
+                   ~/.config/git/template, ~/.config/git/hooks, ~/.AGENTS.md)
+                   after a separate confirmation. Without it they are reported.
+  --purge-backups  Also delete campad .bak-* backups (after backing them up).
+  --force          Delete campad scripts and unit files even when they differ
+                   from the repo copy or the unit example with paths filled in.
+  --yes            Skip the "uninstall" prompt for --apply.
+  --help           Show this help.
+
+Exit codes: 0 ok or nothing to do; 1 error; 2 refused (unexpected file
+content or a campad.py process still running).
+EOF
+}
+
+APPLY=0
+SYSTEM=0
+PURGE_DATA=0
+REMOVE_VENV=0
+DEV_EXTRAS=0
+FORCE=0
+PURGE_BACKUPS=0
+ASSUME_YES=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) APPLY=0 ;;
+        --apply) APPLY=1 ;;
+        --system) SYSTEM=1 ;;
+        --purge-data) PURGE_DATA=1 ;;
+        --remove-venv) REMOVE_VENV=1 ;;
+        --dev-extras) DEV_EXTRAS=1 ;;
+        --purge-backups) PURGE_BACKUPS=1 ;;
+        --force) FORCE=1 ;;
+        --yes) ASSUME_YES=1 ;;
+        --help|-h) usage; exit 0 ;;
+        *)
+            printf 'unknown option: %s\n' "$1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+    shift
+done
+
+case "$0" in
+    */*) script_dir=${0%/*} ;;
+    *) script_dir=. ;;
+esac
+SCRIPT_DIR=$(CDPATH= cd -- "$script_dir" && pwd) || exit 1
+REPO=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd) || exit 1
+
+if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
+    printf 'error: HOME is not set or is not a directory\n' >&2
+    exit 1
+fi
+
+SYSTEMCTL=${CAMPAD_SYSTEMCTL:-systemctl}
+HYPRCTL=${CAMPAD_HYPRCTL:-hyprctl}
+SUDO=${CAMPAD_SUDO:-sudo}
+PGREP=${CAMPAD_PGREP:-pgrep}
+DPKG=${CAMPAD_DPKG:-dpkg}
+ETC_ROOT=${CAMPAD_ETC_ROOT:-/}
+if [ "$ETC_ROOT" = "/" ]; then
+    ETC_PREFIX=
+else
+    ETC_PREFIX=${ETC_ROOT%/}
+fi
+
+UNITS="campad campad-full campad-fullnoclick campad-pointer"
+DEVICE_NAME="campad-virtual-touchpad"
+UDEV_RULE='KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660"'
+
+HYPR_DIR="$HOME/.config/hypr"
+USER_CONF="$HYPR_DIR/UserConfigs"
+CONFIGS_DIR="$HYPR_DIR/configs"
+KEYBINDS="$USER_CONF/UserKeybinds.conf"
+SETTINGS="$USER_CONF/UserSettings.conf"
+HYPR_SCRIPTS="$HYPR_DIR/scripts"
+SYSTEMD_USER="$HOME/.config/systemd/user"
+WAYBAR="$HOME/.config/waybar"
+WMOD="$WAYBAR/UserModules"
+WLAYOUT="$WAYBAR/configs/TOP-Default-Laptop"
+WCSS="$WAYBAR/style/Dark-Golden-Eclipse.css"
+ARCHIVE="$HOME/.local/share/campad/archive_2026-12-27"
+DATA_DIR="$HOME/.local/share/campad"
+CACHE_DIR="$HOME/.cache/campad"
+UDEV_FILE="$ETC_PREFIX/etc/udev/rules.d/60-campad-uinput.rules"
+MODLOAD_FILE="$ETC_PREFIX/etc/modules-load.d/uinput.conf"
+DEV_UINPUT="$ETC_PREFIX/dev/uinput"
+GIT_TEMPLATE="$HOME/.config/git/template"
+GIT_HOOKS="$HOME/.config/git/hooks"
+AGENTS_FILE="$HOME/.AGENTS.md"
+
+CAMPAD_SCRIPTS="campad-toggle.sh campad-mark.sh campad-menu.sh campad-modes.sh campad-status.sh"
+
+say() { printf '%s\n' "$*"; }
+info() { printf '  %s\n' "$*"; }
+section() { printf '\n== %s ==\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+ANSWER=
+prompt_read() {
+    printf '%s' "$1"
+    ANSWER=
+    IFS= read -r ANSWER || ANSWER=
+    printf '\n'
+}
+
+verb() {
+    if [ "$APPLY" -eq 1 ]; then
+        printf 'will %s\n' "$*"
+    else
+        printf 'would %s\n' "$*"
+    fi
+}
+
+REMOVED_LIST=
+SKIPPED_LIST=
+add_removed() {
+    if [ -z "$REMOVED_LIST" ]; then
+        REMOVED_LIST=$1
+    else
+        REMOVED_LIST="$REMOVED_LIST
+$1"
+    fi
+}
+add_skipped() {
+    if [ -z "$SKIPPED_LIST" ]; then
+        SKIPPED_LIST=$1
+    else
+        SKIPPED_LIST="$SKIPPED_LIST
+$1"
+    fi
+}
+
+# Expected exact campad blocks (lines installed by campad).
+KEYBINDS_BLOCK='##############
+#  campad    #
+##############
+# SUPER+P is already taken (pseudo-tile), so the campad menu lives on SUPER+SHIFT+P
+bindd = SUPER SHIFT, P, Campad mode menu, exec, $scriptsDir/campad-menu.sh'
+
+SETTINGS_BLOCK='# campad: clicks come from the thumb+index pinch, never from taps
+device[campad-virtual-touchpad]:tap-to-click = false
+# campad: pointer gain, measured 1.8x at 0.3 (probes.md); remove to revert
+device[campad-virtual-touchpad]:sensitivity = 0.3'
+
+WMOD_BLOCK='  "custom/campad": {
+    "return-type": "json",
+    "exec": "$HOME/.config/hypr/scripts/campad-status.sh",
+    "interval": 1,
+    "format": "{}",
+    "on-click": "$HOME/.config/hypr/scripts/campad-menu.sh",
+    "on-click-right": "systemctl --user stop campad campad-full campad-fullnoclick campad-pointer",
+    "tooltip": true,
+    "escape": false
+  }
+'
+
+WLAYOUT_BLOCK=$(printf '\t"custom/campad",')
+
+WCSS_BLOCK='
+/* --- campad status module --- */
+#custom-campad {
+  color: #fcba03;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  padding-right: 6px;
+  padding-left: 6px;
+}
+
+#custom-campad.off {
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  opacity: 0;
+}
+
+#custom-campad.active {
+  color: cyan;
+  background: rgba(137, 180, 250, 0.25);
+  border-radius: 8px;
+}'
+
+# ---------- block helpers ----------
+
+block_count() {
+    CAMPAD_BLOCK="$2" CAMPAD_BLOCK_N="$3" awk '
+        BEGIN {
+            n = ENVIRON["CAMPAD_BLOCK_N"] + 0
+            split(ENVIRON["CAMPAD_BLOCK"], want, "\n")
+            count = 0
+        }
+        { line[NR] = $0 }
+        END {
+            for (i = 1; i + n - 1 <= NR; i++) {
+                ok = 1
+                for (j = 1; j <= n; j++) {
+                    if (line[i + j - 1] != want[j]) { ok = 0; break }
+                }
+                if (ok) count++
+            }
+            print count
+        }' "$1"
+}
+
+block_remove_into() {
+    # Remove the first exact block occurrence; write exact bytes to $4.
+    br_ends_nl=1
+    if [ -n "$(tail -c 1 "$1" 2>/dev/null)" ]; then
+        br_ends_nl=0
+    fi
+    CAMPAD_BLOCK="$2" CAMPAD_BLOCK_N="$3" CAMPAD_ENDS_NL="$br_ends_nl" awk '
+        BEGIN {
+            n = ENVIRON["CAMPAD_BLOCK_N"] + 0
+            split(ENVIRON["CAMPAD_BLOCK"], want, "\n")
+        }
+        { line[NR] = $0 }
+        END {
+            removed = 0
+            k = 0
+            for (i = 1; i <= NR; i++) {
+                if (!removed && i + n - 1 <= NR) {
+                    ok = 1
+                    for (j = 1; j <= n; j++) {
+                        if (line[i + j - 1] != want[j]) { ok = 0; break }
+                    }
+                    if (ok) { i += n - 1; removed = 1; continue }
+                }
+                out[++k] = line[i]
+            }
+            for (i = 1; i <= k; i++) {
+                if (i < k || ENVIRON["CAMPAD_ENDS_NL"] == "1") {
+                    printf "%s\n", out[i]
+                } else {
+                    printf "%s", out[i]
+                }
+            }
+        }' "$1" > "$4"
+}
+
+show_block() {
+    printf '%s\n' "$1" | sed 's/^/    | /'
+}
+
+report_mismatch() {
+    rm_file=$1
+    rm_block=$2
+    say "  expected lines to remove (exact, once):"
+    show_block "$rm_block"
+    say "  current lines that mention campad:"
+    grep -n -i campad "$rm_file" 2>/dev/null | sed 's/^/    | /' || true
+    printf '%s\n' "$rm_block" | while IFS= read -r rm_line; do
+        [ -n "$rm_line" ] || continue
+        rm_c=$(grep -F -x -c -- "$rm_line" "$rm_file" 2>/dev/null || true)
+        if [ "${rm_c:-0}" -eq 0 ]; then
+            say "  line differs or is missing: $rm_line"
+        fi
+    done
+}
+
+jsonc_check() {
+    python3 - "$1" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as fh:
+    text = fh.read()
+
+def strip_comments(s):
+    out = []
+    i = 0
+    n = len(s)
+    in_str = False
+    esc = False
+    while i < n:
+        c = s[i]
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and s[i + 1] == "/":
+            while i < n and s[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and s[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (s[i] == "*" and s[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def strip_trailing_commas(s):
+    out = []
+    i = 0
+    n = len(s)
+    in_str = False
+    esc = False
+    while i < n:
+        c = s[i]
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if c == ",":
+            j = i + 1
+            while j < n and s[j] in " \t\r\n":
+                j += 1
+            if j < n and s[j] in "}]":
+                i += 1
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+json.loads(strip_trailing_commas(strip_comments(text)))
+PY
+}
+
+earliest_backup() {
+    ls -1tr "$1/$2".bak-* 2>/dev/null | head -n 1 || true
+}
+
+# ---------- command wrappers ----------
+
+unit_is_active() {
+    "$SYSTEMCTL" --user is-active --quiet "$1" >/dev/null 2>&1
+}
+
+unit_is_enabled() {
+    uie_out=$("$SYSTEMCTL" --user is-enabled "$1" 2>/dev/null) || true
+    case "$uie_out" in
+        enabled*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+device_present() {
+    "$HYPRCTL" devices 2>/dev/null | grep -q -i "$DEVICE_NAME"
+}
+
+config_should_edit() {
+    [ -f "$1" ] && [ "$(block_count "$1" "$2" "$3")" -eq 1 ]
+}
+
+script_action() {
+    sa_name=$1
+    sa_inst="$HYPR_SCRIPTS/$sa_name"
+    if [ ! -e "$sa_inst" ]; then
+        printf 'absent\n'
+        return 0
+    fi
+    if [ -f "$REPO/scripts/$sa_name" ] && cmp -s "$sa_inst" "$REPO/scripts/$sa_name"; then
+        printf 'delete\n'
+        return 0
+    fi
+    if [ "$FORCE" -eq 1 ]; then
+        printf 'delete\n'
+    else
+        printf 'skip\n'
+    fi
+}
+
+unit_action() {
+    ua_unit=$1
+    ua_path="$SYSTEMD_USER/$ua_unit.service"
+    if [ ! -e "$ua_path" ]; then
+        printf 'absent\n'
+        return 0
+    fi
+    ua_example="$REPO/systemd/$ua_unit.service.example"
+    if [ -f "$ua_example" ] && sed "s|/path/to/Campad|$REPO|g" "$ua_example" | cmp -s - "$ua_path"; then
+        printf 'delete\n'
+        return 0
+    fi
+    if [ "$FORCE" -eq 1 ]; then
+        printf 'delete\n'
+    else
+        printf 'skip\n'
+    fi
+}
+
+udev_action() {
+    if [ ! -e "$UDEV_FILE" ]; then
+        printf 'absent\n'
+    elif [ "$(cat "$UDEV_FILE" 2>/dev/null)" = "$UDEV_RULE" ]; then
+        printf 'match\n'
+    else
+        printf 'differ\n'
+    fi
+}
+
+modload_action() {
+    if [ ! -e "$MODLOAD_FILE" ]; then
+        printf 'absent\n'
+    elif [ "$(cat "$MODLOAD_FILE" 2>/dev/null)" = "uinput" ]; then
+        printf 'match\n'
+    else
+        printf 'differ\n'
+    fi
+}
+
+show_sizes() {
+    for ss_dir in "$DATA_DIR" "$CACHE_DIR"; do
+        if [ ! -e "$ss_dir" ]; then
+            info "$ss_dir: absent (already gone)"
+            continue
+        fi
+        du -sh "$ss_dir" 2>/dev/null | sed 's/^/  /' || true
+        for ss_child in "$ss_dir"/*; do
+            [ -e "$ss_child" ] || continue
+            if [ -d "$ss_child" ]; then
+                ss_count=$(find "$ss_child" -type f 2>/dev/null | wc -l | tr -d ' ')
+                info "  $(basename "$ss_child"): $ss_count files"
+            else
+                info "  $(basename "$ss_child"): file"
+            fi
+        done
+    done
+}
+
+list_campad_backups() {
+    for lb_file in "$USER_CONF"/UserKeybinds.conf.bak-* \
+                   "$USER_CONF"/UserSettings.conf.bak-* \
+                   "$HYPR_SCRIPTS"/campad-*.bak-* \
+                   "$CONFIGS_DIR"/SystemSettings.conf.bak-campad-*; do
+        if [ -e "$lb_file" ]; then
+            printf '%s\n' "$lb_file"
+        fi
+    done
+}
+
+print_manual_steps() {
+    section "What you must still do by hand (never automatic)"
+    pm_user=$(id -un 2>/dev/null || printf '%s' "${USER:-unknown}")
+    pm_groups=$(id -nG 2>/dev/null || true)
+    case " $pm_groups " in
+        *" input "*)
+            say "Leave the input group (you were in it before campad):"
+            say "  sudo gpasswd -d $pm_user input"
+            say "  Risk: any other tool that needs /dev/uinput or input devices may stop working."
+            ;;
+        *)
+            info "you are not in the input group (nothing to remove)"
+            ;;
+    esac
+    say "Unload the uinput module if nothing else needs it:"
+    say "  sudo rmmod uinput"
+    say "  Risk: other tools that use uinput will fail until it is loaded again."
+    for pm_pkg in libinput-tools v4l-utils; do
+        if "$DPKG" -s "$pm_pkg" >/dev/null 2>&1; then
+            say "Remove the package if you do not need it:"
+            say "  sudo apt remove $pm_pkg"
+            say "  Risk: removes the package; other programs may use it."
+        else
+            info "$pm_pkg: not installed"
+        fi
+    done
+}
+
+print_restore_help() {
+    if [ -n "$BACKUP_DIR" ]; then
+        say "To restore the edited files from the backup folder:"
+        for pr_file in "$KEYBINDS" "$SETTINGS" "$WMOD" "$WLAYOUT" "$WCSS"; do
+            pr_rel=${pr_file#/}
+            if [ -f "$BACKUP_DIR/files/$pr_rel" ]; then
+                say "  cp -p \"$BACKUP_DIR/files/$pr_rel\" \"$pr_file\""
+            fi
+        done
+        say "Then run: hyprctl reload"
+        say "And: systemctl --user reload waybar.service"
+        say "Full backup folder: $BACKUP_DIR"
+    else
+        say "No backup folder was made (nothing was changed)."
+    fi
+}
+
+# ---------- planning (read-only in both modes) ----------
+
+section "A. Running state"
+PROC_OUT=$("$PGREP" -af 'campad[.]py' 2>/dev/null || true)
+if [ -n "$PROC_OUT" ]; then
+    say "REFUSE: a campad.py process is running:"
+    printf '%s\n' "$PROC_OUT" | sed 's/^/  /'
+    say "Stop it yourself first. This script never kills processes it did not start."
+    exit 2
+fi
+info "no campad.py process is running"
+
+UNITS_TO_STOP=
+for plan_u in $UNITS; do
+    if unit_is_active "$plan_u" || unit_is_enabled "$plan_u"; then
+        UNITS_TO_STOP="$UNITS_TO_STOP $plan_u"
+    fi
+done
+UNITS_TO_STOP=${UNITS_TO_STOP# }
+if [ -n "$UNITS_TO_STOP" ]; then
+    for plan_u in $UNITS_TO_STOP; do
+        verb "run: systemctl --user disable --now $plan_u"
+    done
+else
+    info "the four units are inactive and disabled (already off)"
+fi
+if device_present; then
+    if [ "$APPLY" -eq 1 ]; then
+        info "device $DEVICE_NAME: present now; it must be gone after stopping the units"
+    else
+        info "device $DEVICE_NAME: present now (would verify it is gone after stopping the units)"
+    fi
+else
+    info "device $DEVICE_NAME: absent"
+fi
+
+section "B. systemd user unit files"
+for plan_u in $UNITS; do
+    plan_path="$SYSTEMD_USER/$plan_u.service"
+    plan_state=$(unit_action "$plan_u")
+    case "$plan_state" in
+        absent) info "$plan_path: already gone" ;;
+        skip)
+            say "SKIPPED (modified; differs from systemd/$plan_u.service.example with paths filled in; use --force): $plan_path"
+            add_skipped "$plan_path (modified; use --force)"
+            ;;
+        delete) verb "remove: $plan_path" ;;
+    esac
+done
+
+section "C. Hyprland scripts"
+for plan_name in $CAMPAD_SCRIPTS; do
+    plan_path="$HYPR_SCRIPTS/$plan_name"
+    plan_state=$(script_action "$plan_name")
+    case "$plan_state" in
+        absent) info "$plan_path: already gone" ;;
+        skip)
+            say "SKIPPED (modified; differs from the repo copy; use --force): $plan_path"
+            add_skipped "$plan_path (modified; use --force)"
+            ;;
+        delete) verb "remove: $plan_path" ;;
+    esac
+done
+
+KEYBINDS_BAK=$(earliest_backup "$USER_CONF" "UserKeybinds.conf")
+SETTINGS_BAK=$(earliest_backup "$USER_CONF" "UserSettings.conf")
+WMOD_BAK="$ARCHIVE/UserModules.bak"
+WLAYOUT_BAK="$ARCHIVE/TOP-Default-Laptop.bak"
+WCSS_BAK="$ARCHIVE/Dark-Golden-Eclipse.css.bak"
+
+plan_edit() {
+    pe_label=$1
+    pe_file=$2
+    pe_block=$3
+    pe_n=$4
+    pe_bak=$5
+    if [ ! -e "$pe_file" ]; then
+        info "$pe_label: $pe_file: absent (already gone)"
+        return 0
+    fi
+    if [ ! -f "$pe_file" ]; then
+        say "REFUSE $pe_file: not a regular file"
+        exit 2
+    fi
+    pe_count=$(block_count "$pe_file" "$pe_block" "$pe_n")
+    if [ "$pe_count" -eq 1 ]; then
+        say "$pe_label: $pe_file"
+        info "lines to remove (exact, once):"
+        show_block "$pe_block"
+        if [ -n "$pe_bak" ] && [ -f "$pe_bak" ]; then
+            info "diff against earliest backup ($pe_bak):"
+            diff -u "$pe_bak" "$pe_file" | sed 's/^/    | /' || true
+        fi
+        verb "edit: remove the campad lines from $pe_file"
+        return 0
+    fi
+    if [ "$pe_count" -eq 0 ]; then
+        if grep -q -i campad "$pe_file" 2>/dev/null; then
+            say "REFUSE $pe_file: campad lines are present but do not match the expected block; content differs"
+            report_mismatch "$pe_file" "$pe_block"
+            exit 2
+        fi
+        info "$pe_label: $pe_file: already gone (no campad lines)"
+        return 0
+    fi
+    say "REFUSE $pe_file: expected campad block found $pe_count times (expected 1)"
+    report_mismatch "$pe_file" "$pe_block"
+    exit 2
+}
+
+section "D. Hyprland config"
+plan_edit "UserKeybinds.conf" "$KEYBINDS" "$KEYBINDS_BLOCK" 5 "$KEYBINDS_BAK"
+plan_edit "UserSettings.conf" "$SETTINGS" "$SETTINGS_BLOCK" 4 "$SETTINGS_BAK"
+info "gesture lines in configs/SystemSettings.conf are report-only (not modified):"
+if [ -f "$CONFIGS_DIR/SystemSettings.conf" ]; then
+    sed -n '108,112p' "$CONFIGS_DIR/SystemSettings.conf" |
+        awk '{ if ($0 ~ /^[[:space:]]*#/ || $0 ~ /^[[:space:]]*$/) print "  line " NR + 107 ": not active"; else print "  line " NR + 107 ": active" }'
+else
+    info "  $CONFIGS_DIR/SystemSettings.conf: absent"
+fi
+LEFT_TRIAL=$(find "$CONFIGS_DIR" -maxdepth 1 -name 'SystemSettings.conf.bak-campad-trial*' 2>/dev/null | sort)
+if [ -n "$LEFT_TRIAL" ]; then
+    info "leftover *.bak-campad-trial files (report only, left untouched):"
+    printf '%s\n' "$LEFT_TRIAL" | sed 's/^/    /'
+else
+    info "no leftover *.bak-campad-trial files"
+fi
+
+section "E. Waybar"
+plan_edit "Waybar UserModules" "$WMOD" "$WMOD_BLOCK" 11 "$WMOD_BAK"
+plan_edit "Waybar layout" "$WLAYOUT" "$WLAYOUT_BLOCK" 1 "$WLAYOUT_BAK"
+plan_edit "Waybar CSS" "$WCSS" "$WCSS_BLOCK" 22 "$WCSS_BAK"
+if [ -f "$ARCHIVE/revert_waybar.sh" ]; then
+    if [ "$APPLY" -eq 1 ] && [ "$PURGE_DATA" -eq 1 ]; then
+        info "revert script $ARCHIVE/revert_waybar.sh is inside ~/.local/share/campad (removed only with --purge-data if confirmed)"
+    else
+        info "revert script present: $ARCHIVE/revert_waybar.sh (left untouched unless --purge-data is confirmed)"
+    fi
+else
+    info "revert script: absent"
+fi
+
+section "F. System files and devices"
+plan_udev=$(udev_action)
+plan_mod=$(modload_action)
+case "$plan_udev" in
+    absent) info "$UDEV_FILE: absent (already gone)" ;;
+    match) verb "remove: $UDEV_FILE (content matches the documented rule)" ;;
+    differ)
+        say "SKIPPED (content differs from the documented rule line): $UDEV_FILE"
+        add_skipped "$UDEV_FILE (content differs; not removed)"
+        ;;
+esac
+case "$plan_mod" in
+    absent) info "$MODLOAD_FILE: absent (already gone)" ;;
+    match) verb "remove: $MODLOAD_FILE (content is exactly 'uinput')" ;;
+    differ)
+        say "SKIPPED (content differs from the single line 'uinput'): $MODLOAD_FILE"
+        add_skipped "$MODLOAD_FILE (content differs; not removed)"
+        ;;
+esac
+if [ "$SYSTEM" -eq 0 ]; then
+    info "system tier not requested (use --system with --apply); system files stay"
+else
+    if [ "$plan_udev" = match ] || [ "$plan_mod" = match ]; then
+        say "System commands (shown first; requires --system):"
+        [ "$plan_udev" = match ] && say "  sudo rm -f $UDEV_FILE"
+        [ "$plan_mod" = match ] && say "  sudo rm -f $MODLOAD_FILE"
+        say "  sudo udevadm control --reload-rules"
+        say "  sudo udevadm trigger --name-match=uinput"
+        if [ "$APPLY" -eq 0 ]; then
+            info "dry run: sudo is not called"
+        fi
+    else
+        info "no system file to remove"
+    fi
+fi
+if [ -e "$DEV_UINPUT" ]; then
+    info "now: $(ls -l "$DEV_UINPUT" 2>&1)"
+else
+    info "$DEV_UINPUT: absent"
+fi
+
+section "G. User data"
+show_sizes
+if [ "$PURGE_DATA" -eq 0 ]; then
+    info "purge-data not requested; data and cache stay"
+else
+    verb "delete: $DATA_DIR and $CACHE_DIR after typing campad at the prompt"
+fi
+
+section "H. Repo side"
+if [ -e "$REPO/.venv" ]; then
+    info "repo virtualenv: $REPO/.venv ($(du -sh "$REPO/.venv" 2>/dev/null | awk '{print $1}'))"
+    if [ "$REMOVE_VENV" -eq 1 ]; then
+        verb "remove: $REPO/.venv"
+    else
+        info "remove-venv not requested; .venv stays"
+    fi
+else
+    info "repo virtualenv: $REPO/.venv: absent"
+fi
+info "checkout itself: $REPO (never removed by this script)"
+
+section "I. Development extras (report only unless --dev-extras)"
+DEV_GIT_VALUE=$(git config --global --get init.templateDir 2>/dev/null || true)
+if [ -n "$DEV_GIT_VALUE" ]; then
+    info "git config --global init.templateDir = $DEV_GIT_VALUE"
+else
+    info "git config --global init.templateDir: not set"
+fi
+for dev_path in "$GIT_TEMPLATE" "$GIT_HOOKS" "$AGENTS_FILE"; do
+    if [ -e "$dev_path" ]; then
+        info "present: $dev_path"
+    else
+        info "absent: $dev_path"
+    fi
+done
+info "these were set up while developing, not by running campad"
+if [ "$DEV_EXTRAS" -eq 0 ]; then
+    info "dev-extras not requested; only reported"
+else
+    verb "remove the development extras after typing dev-extras at a separate prompt"
+fi
+
+print_manual_steps
+
+if [ "$APPLY" -eq 0 ]; then
+    section "Dry run complete"
+    say "Nothing was changed. No backup folder was created. sudo was not called."
+    say "Backup folder that apply would create: $HOME/campad-uninstall-backup-DATE (mode 700)"
+    exit 0
+fi
+
+# ---------- apply: confirmations ----------
+
+section "Confirmations"
+if [ "$ASSUME_YES" -eq 0 ]; then
+    prompt_read "Type uninstall to remove the user-level campad changes: "
+    if [ "$ANSWER" != "uninstall" ]; then
+        say "Aborted: confirmation was not given. Nothing was changed."
+        exit 1
+    fi
+fi
+
+SYSTEM_DO=0
+if [ "$SYSTEM" -eq 1 ]; then
+    if [ "$plan_udev" = match ] || [ "$plan_mod" = match ]; then
+        prompt_read "Type yes to run the system commands shown above: "
+        if [ "$ANSWER" = "yes" ]; then
+            SYSTEM_DO=1
+        else
+            say "System tier skipped: confirmation was not given."
+            add_skipped "system tier (confirmation not given)"
+        fi
+    else
+        SYSTEM_DO=1
+    fi
+fi
+
+PURGE_DO=0
+if [ "$PURGE_DATA" -eq 1 ] && { [ -e "$DATA_DIR" ] || [ -e "$CACHE_DIR" ]; }; then
+    prompt_read "Type campad to delete ~/.local/share/campad and ~/.cache/campad: "
+    if [ "$ANSWER" = "campad" ]; then
+        PURGE_DO=1
+    else
+        say "purge-data skipped: confirmation was not given."
+        add_skipped "purge-data (confirmation not given)"
+    fi
+fi
+
+DEV_DO=0
+if [ "$DEV_EXTRAS" -eq 1 ]; then
+    if [ -n "$DEV_GIT_VALUE" ] || [ -e "$GIT_TEMPLATE" ] || [ -e "$GIT_HOOKS" ] || [ -e "$AGENTS_FILE" ]; then
+        prompt_read "Type dev-extras to remove the development extras: "
+        if [ "$ANSWER" = "dev-extras" ]; then
+            DEV_DO=1
+        else
+            say "dev-extras skipped: confirmation was not given."
+            add_skipped "dev-extras (confirmation not given)"
+        fi
+    fi
+fi
+
+# ---------- backup folder ----------
+
+BACKUP_DIR=
+BACKUP_CREATED=0
+
+backup_needed() {
+    config_should_edit "$KEYBINDS" "$KEYBINDS_BLOCK" 5 && return 0
+    config_should_edit "$SETTINGS" "$SETTINGS_BLOCK" 4 && return 0
+    config_should_edit "$WMOD" "$WMOD_BLOCK" 11 && return 0
+    config_should_edit "$WLAYOUT" "$WLAYOUT_BLOCK" 1 && return 0
+    config_should_edit "$WCSS" "$WCSS_BLOCK" 22 && return 0
+    for bn_u in $UNITS; do
+        [ "$(unit_action "$bn_u")" = delete ] && return 0
+    done
+    for bn_s in $CAMPAD_SCRIPTS; do
+        [ "$(script_action "$bn_s")" = delete ] && return 0
+    done
+    if [ "$SYSTEM_DO" -eq 1 ]; then
+        [ "$plan_udev" = match ] && return 0
+        [ "$plan_mod" = match ] && return 0
+    fi
+    if [ "$PURGE_BACKUPS" -eq 1 ] && [ -n "$(list_campad_backups)" ]; then
+        return 0
+    fi
+    if [ "$DEV_DO" -eq 1 ]; then
+        [ -e "$GIT_TEMPLATE" ] && return 0
+        [ -e "$GIT_HOOKS" ] && return 0
+        [ -e "$AGENTS_FILE" ] && return 0
+    fi
+    return 1
+}
+
+backup_file() {
+    bf_src=$1
+    [ -f "$bf_src" ] || return 0
+    bf_rel=${bf_src#/}
+    bf_dst="$BACKUP_DIR/files/$bf_rel"
+    mkdir -p "$(dirname "$bf_dst")" || exit 1
+    cp -p "$bf_src" "$bf_dst" || exit 1
+    bf_sum=$(sha256sum "$bf_src" | awk '{print $1}')
+    printf '%s  %s\n' "$bf_sum" "$bf_src" >> "$BACKUP_DIR/MANIFEST"
+}
+
+make_backup_dir() {
+    mb_base="$HOME/campad-uninstall-backup-$(date +%Y%m%d-%H%M%S)"
+    mb_dir=$mb_base
+    mb_i=2
+    while [ -e "$mb_dir" ]; do
+        mb_dir="$mb_base-$mb_i"
+        mb_i=$((mb_i + 1))
+    done
+    mkdir "$mb_dir" || die "cannot create backup folder $mb_dir"
+    chmod 700 "$mb_dir" || die "cannot chmod 700 $mb_dir"
+    : > "$mb_dir/MANIFEST" || die "cannot write MANIFEST"
+    chmod 600 "$mb_dir/MANIFEST" || true
+    BACKUP_DIR=$mb_dir
+    BACKUP_CREATED=1
+}
+
+section "Backup"
+if backup_needed; then
+    make_backup_dir
+    say "backup folder: $BACKUP_DIR (mode 700)"
+    for bf_file in "$KEYBINDS" "$SETTINGS" "$WMOD" "$WLAYOUT" "$WCSS"; do
+        backup_file "$bf_file"
+    done
+    for bf_u in $UNITS; do
+        if [ "$(unit_action "$bf_u")" = delete ]; then
+            backup_file "$SYSTEMD_USER/$bf_u.service"
+        fi
+    done
+    for bf_s in $CAMPAD_SCRIPTS; do
+        if [ "$(script_action "$bf_s")" = delete ]; then
+            backup_file "$HYPR_SCRIPTS/$bf_s"
+        fi
+    done
+    if [ "$SYSTEM_DO" -eq 1 ]; then
+        [ "$plan_udev" = match ] && backup_file "$UDEV_FILE"
+        [ "$plan_mod" = match ] && backup_file "$MODLOAD_FILE"
+    fi
+    if [ "$PURGE_BACKUPS" -eq 1 ]; then
+        for bf_bak in $(list_campad_backups); do
+            backup_file "$bf_bak"
+        done
+    fi
+    if [ "$DEV_DO" -eq 1 ]; then
+        for bf_dir in "$GIT_TEMPLATE" "$GIT_HOOKS"; do
+            if [ -d "$bf_dir" ]; then
+                find "$bf_dir" -type f 2>/dev/null | while IFS= read -r bf_devf; do
+                    backup_file "$bf_devf"
+                done
+            fi
+        done
+        [ -e "$AGENTS_FILE" ] && backup_file "$AGENTS_FILE"
+        if [ -n "$DEV_GIT_VALUE" ]; then
+            printf 'git config --global init.templateDir %s\n' "$DEV_GIT_VALUE" > "$BACKUP_DIR/git-init-templateDir.txt"
+        fi
+    fi
+    say "MANIFEST written: $BACKUP_DIR/MANIFEST"
+else
+    say "backup folder: none (no files to change)"
+fi
+
+# ---------- apply: execution ----------
+
+section "Applying"
+UNIT_CHANGED=0
+for ap_u in $UNITS; do
+    if unit_is_active "$ap_u" || unit_is_enabled "$ap_u"; then
+        say "run: systemctl --user disable --now $ap_u"
+        "$SYSTEMCTL" --user disable --now "$ap_u" || die "systemctl --user disable --now $ap_u failed"
+        UNIT_CHANGED=1
+        add_removed "unit stopped and disabled: $ap_u"
+        say "done: unit stopped and disabled: $ap_u"
+    fi
+done
+if device_present; then
+    die "$DEVICE_NAME is still present in hyprctl devices after stopping the units"
+fi
+say "device $DEVICE_NAME: gone from hyprctl devices"
+
+for ap_u in $UNITS; do
+    ap_path="$SYSTEMD_USER/$ap_u.service"
+    ap_state=$(unit_action "$ap_u")
+    case "$ap_state" in
+        delete)
+            rm -f "$ap_path" || die "cannot remove $ap_path"
+            say "removed: $ap_path"
+            UNIT_CHANGED=1
+            add_removed "$ap_path"
+            ;;
+        skip) say "skipped (modified; use --force): $ap_path" ;;
+    esac
+        done
+if [ "$UNIT_CHANGED" -eq 1 ]; then
+    say "run: systemctl --user daemon-reload"
+    "$SYSTEMCTL" --user daemon-reload || die "systemctl --user daemon-reload failed"
+    say "run: systemctl --user reset-failed $UNITS"
+    "$SYSTEMCTL" --user reset-failed $UNITS || die "systemctl --user reset-failed failed"
+fi
+
+for ap_s in $CAMPAD_SCRIPTS; do
+    ap_path="$HYPR_SCRIPTS/$ap_s"
+    ap_state=$(script_action "$ap_s")
+    case "$ap_state" in
+        delete)
+            rm -f "$ap_path" || die "cannot remove $ap_path"
+            say "removed: $ap_path"
+            add_removed "$ap_path"
+            ;;
+        skip) say "skipped (modified; use --force): $ap_path" ;;
+    esac
+done
+
+edit_config() {
+    ec_label=$1
+    ec_file=$2
+    ec_block=$3
+    ec_n=$4
+    if ! config_should_edit "$ec_file" "$ec_block" "$ec_n"; then
+        return 1
+    fi
+    ec_tmp=$(mktemp "${BACKUP_DIR:-${TMPDIR:-/tmp}}/edit.XXXXXX") || die "cannot create temp file"
+    if ! block_remove_into "$ec_file" "$ec_block" "$ec_n" "$ec_tmp"; then
+        rm -f "$ec_tmp"
+        die "cannot edit $ec_file"
+    fi
+    if ! cat "$ec_tmp" > "$ec_file"; then
+        rm -f "$ec_tmp"
+        die "cannot write $ec_file"
+    fi
+    rm -f "$ec_tmp"
+    say "edited: $ec_file"
+    add_removed "edited: $ec_file"
+    return 0
+}
+
+restore_one() {
+    ro_file=$1
+    ro_rel=${ro_file#/}
+    ro_src="$BACKUP_DIR/files/$ro_rel"
+    if [ -f "$ro_src" ]; then
+        cp -p "$ro_src" "$ro_file" || true
+        say "restored $ro_file from the backup folder"
+    else
+        say "backup copy missing for $ro_file; backup folder: $BACKUP_DIR"
+    fi
+}
+
+HYPR_EDITED=0
+edit_config "UserKeybinds.conf" "$KEYBINDS" "$KEYBINDS_BLOCK" 5 && HYPR_EDITED=1
+edit_config "UserSettings.conf" "$SETTINGS" "$SETTINGS_BLOCK" 4 && HYPR_EDITED=1
+
+WAYBAR_EDITED=0
+if edit_config "Waybar UserModules" "$WMOD" "$WMOD_BLOCK" 11; then
+    WAYBAR_EDITED=1
+    if ! jsonc_check "$WMOD"; then
+        say "error: Waybar UserModules is not valid JSONC after editing"
+        restore_one "$WMOD"
+        exit 1
+    fi
+    say "ok: Waybar UserModules is valid JSONC"
+fi
+if edit_config "Waybar layout" "$WLAYOUT" "$WLAYOUT_BLOCK" 1; then
+    WAYBAR_EDITED=1
+    if ! jsonc_check "$WLAYOUT"; then
+        say "error: Waybar layout is not valid JSONC after editing"
+        restore_one "$WLAYOUT"
+        exit 1
+    fi
+    say "ok: Waybar layout is valid JSONC"
+fi
+if edit_config "Waybar CSS" "$WCSS" "$WCSS_BLOCK" 22; then
+    WAYBAR_EDITED=1
+fi
+
+if [ "$HYPR_EDITED" -eq 1 ]; then
+    say "run: hyprctl reload"
+    "$HYPRCTL" reload >/dev/null 2>&1 || true
+    HYPR_ERRS=$("$HYPRCTL" configerrors 2>&1 || true)
+    if printf '%s' "$HYPR_ERRS" | grep -q '[^[:space:]]'; then
+        say "FAIL: hyprctl configerrors is not empty:"
+        printf '%s\n' "$HYPR_ERRS" | sed 's/^/  /'
+        print_restore_help
+        exit 1
+    fi
+    say "hyprctl configerrors: empty"
+fi
+
+FAILED=0
+if [ "$WAYBAR_EDITED" -eq 1 ]; then
+    say "run: systemctl --user reload waybar.service"
+    if "$SYSTEMCTL" --user reload waybar.service; then
+        say "journalctl --user -u waybar.service -n 10:"
+        journalctl --user -u waybar.service -n 10 --no-pager 2>&1 | sed 's/^/  /' || true
+    else
+        say "FAIL: systemctl --user reload waybar.service failed"
+        print_restore_help
+        FAILED=1
+    fi
+fi
+
+if [ "$PURGE_BACKUPS" -eq 1 ]; then
+    for ap_bak in $(list_campad_backups); do
+        rm -f "$ap_bak" || die "cannot remove $ap_bak"
+        say "removed backup: $ap_bak"
+        add_removed "$ap_bak"
+    done
+fi
+
+if [ "$SYSTEM_DO" -eq 1 ]; then
+    section "System tier"
+    run_sudo() {
+        say "run: sudo $*"
+        "$SUDO" "$@" || die "sudo $* failed"
+    }
+    if [ "$plan_udev" = match ]; then
+        run_sudo rm -f "$UDEV_FILE"
+        say "removed: $UDEV_FILE"
+        add_removed "$UDEV_FILE"
+    fi
+    if [ "$plan_mod" = match ]; then
+        run_sudo rm -f "$MODLOAD_FILE"
+        say "removed: $MODLOAD_FILE"
+        add_removed "$MODLOAD_FILE"
+    fi
+    if [ "$plan_udev" = match ] || [ "$plan_mod" = match ]; then
+        run_sudo udevadm control --reload-rules
+        run_sudo udevadm trigger --name-match=uinput
+    else
+        say "no system file matched; udev not reloaded"
+    fi
+    if [ -e "$DEV_UINPUT" ]; then
+        say "ls -l $DEV_UINPUT:"
+        ls -l "$DEV_UINPUT" 2>&1 | sed 's/^/  /'
+    else
+        say "$DEV_UINPUT: absent"
+    fi
+fi
+
+if [ "$PURGE_DO" -eq 1 ]; then
+    section "Purging user data"
+    for ap_dir in "$DATA_DIR" "$CACHE_DIR"; do
+        case "$ap_dir" in
+            ""|"/"|"$HOME") die "refusing to remove unsafe path: $ap_dir" ;;
+        esac
+        if [ -e "$ap_dir" ]; then
+            rm -rf "$ap_dir" || die "cannot remove $ap_dir"
+            say "removed: $ap_dir"
+            add_removed "$ap_dir"
+        else
+            say "already gone: $ap_dir"
+        fi
+    done
+fi
+
+if [ "$REMOVE_VENV" -eq 1 ]; then
+    section "Removing repo virtualenv"
+    if [ -e "$REPO/.venv" ]; then
+        rm -rf "$REPO/.venv" || die "cannot remove $REPO/.venv"
+        say "removed: $REPO/.venv"
+        add_removed "$REPO/.venv"
+    else
+        say "already gone: $REPO/.venv"
+    fi
+fi
+
+if [ "$DEV_DO" -eq 1 ]; then
+    section "Removing development extras"
+    if [ -n "$DEV_GIT_VALUE" ]; then
+        git config --global --unset init.templateDir 2>/dev/null || die "git config --unset init.templateDir failed"
+        say "unset: git config --global init.templateDir (was $DEV_GIT_VALUE)"
+        add_removed "git config --global init.templateDir"
+    fi
+    for ap_dev in "$GIT_TEMPLATE" "$GIT_HOOKS" "$AGENTS_FILE"; do
+        if [ -e "$ap_dev" ]; then
+            rm -rf "$ap_dev" || die "cannot remove $ap_dev"
+            say "removed: $ap_dev"
+            add_removed "$ap_dev"
+        else
+            say "already gone: $ap_dev"
+        fi
+    done
+fi
+
+# ---------- verification ----------
+
+section "Verification"
+VERIFY_FAIL=0
+REMAIN_UNITS=
+for ver_u in $UNITS; do
+    if [ -e "$SYSTEMD_USER/$ver_u.service" ]; then
+        REMAIN_UNITS="$REMAIN_UNITS $ver_u.service"
+    fi
+done
+if [ -z "$REMAIN_UNITS" ]; then
+    say "ok: no campad unit files in ~/.config/systemd/user"
+else
+    say "note: unit files still present (skipped, use --force):$REMAIN_UNITS"
+fi
+ENABLED_UNITS=
+for ver_u in $UNITS; do
+    if unit_is_enabled "$ver_u"; then
+        ENABLED_UNITS="$ENABLED_UNITS $ver_u"
+    fi
+done
+if [ -z "$ENABLED_UNITS" ]; then
+    say "ok: no campad unit is enabled"
+else
+    say "FAIL: still enabled:$ENABLED_UNITS"
+    VERIFY_FAIL=1
+fi
+if "$HYPRCTL" binds 2>/dev/null | grep -q -i campad; then
+    say "FAIL: a campad bind is still in hyprctl binds"
+    VERIFY_FAIL=1
+else
+    say "ok: no campad bind in hyprctl binds"
+fi
+if device_present; then
+    say "FAIL: $DEVICE_NAME is still in hyprctl devices"
+    VERIFY_FAIL=1
+else
+    say "ok: no $DEVICE_NAME device"
+fi
+VERIFY_LINES_FAIL=0
+for ver_f in "$KEYBINDS" "$SETTINGS" "$WMOD" "$WLAYOUT" "$WCSS"; do
+    if [ -f "$ver_f" ] && grep -q -i campad "$ver_f" 2>/dev/null; then
+        say "FAIL: campad lines remain in $ver_f"
+        VERIFY_LINES_FAIL=1
+        VERIFY_FAIL=1
+    fi
+done
+if [ "$VERIFY_LINES_FAIL" -eq 0 ]; then
+    say "ok: no campad lines left in the edited Hyprland and Waybar files"
+fi
+for ver_w in "$WMOD" "$WLAYOUT" "$WCSS"; do
+    if [ -f "$ver_w" ] && grep -q -i -e 'custom/campad' -e 'custom-campad' "$ver_w" 2>/dev/null; then
+        say "FAIL: custom/campad remains in $ver_w"
+        VERIFY_FAIL=1
+    fi
+done
+if [ "$VERIFY_LINES_FAIL" -eq 0 ]; then
+    say "ok: no custom/campad in the Waybar files"
+fi
+if [ "$SYSTEM" -eq 1 ]; then
+    if [ -e "$UDEV_FILE" ] || [ -e "$MODLOAD_FILE" ]; then
+        say "note: system file still present (skipped or not confirmed):"
+        [ -e "$UDEV_FILE" ] && say "  $UDEV_FILE"
+        [ -e "$MODLOAD_FILE" ] && say "  $MODLOAD_FILE"
+    else
+        say "ok: no campad udev or modules-load file"
+    fi
+fi
+if [ "$PURGE_DO" -eq 1 ]; then
+    if [ ! -e "$DATA_DIR" ] && [ ! -e "$CACHE_DIR" ]; then
+        say "ok: ~/.local/share/campad and ~/.cache/campad are gone"
+    else
+        say "FAIL: data or cache directory still exists"
+        VERIFY_FAIL=1
+    fi
+fi
+if [ "$REMOVE_VENV" -eq 1 ]; then
+    if [ ! -e "$REPO/.venv" ]; then
+        say "ok: repo .venv is gone"
+    else
+        say "FAIL: repo .venv still exists"
+        VERIFY_FAIL=1
+    fi
+fi
+STILL_SCRIPTS=
+for ver_s in $CAMPAD_SCRIPTS; do
+    if [ -e "$HYPR_SCRIPTS/$ver_s" ]; then
+        STILL_SCRIPTS="$STILL_SCRIPTS $ver_s"
+    fi
+done
+if [ -n "$STILL_SCRIPTS" ]; then
+    say "note: campad scripts still present (skipped, use --force or delete by hand):$STILL_SCRIPTS"
+else
+    say "ok: no campad scripts in ~/.config/hypr/scripts"
+fi
+
+section "Summary"
+say "Removed or changed by this run:"
+if [ -n "$REMOVED_LIST" ]; then
+    printf '%s\n' "$REMOVED_LIST" | sed 's/^/  - /'
+else
+    say "  - nothing"
+fi
+say "Skipped:"
+if [ -n "$SKIPPED_LIST" ]; then
+    printf '%s\n' "$SKIPPED_LIST" | sed 's/^/  - /'
+else
+    say "  - nothing"
+fi
+print_manual_steps
+if [ -n "$BACKUP_DIR" ]; then
+    say "Backup folder (printed for restore): $BACKUP_DIR"
+else
+    say "Backup folder: none (nothing to back up)"
+fi
+if [ "$FAILED" -eq 1 ] || [ "$VERIFY_FAIL" -eq 1 ]; then
+    exit 1
+fi
+exit 0
