@@ -17,6 +17,8 @@ scripts/uninstall.sh --apply --system       # also remove the system files (asks
 scripts/uninstall.sh --apply --purge-data   # also delete user data (asks: type campad)
 scripts/uninstall.sh --apply --remove-venv  # also remove the repo .venv
 scripts/uninstall.sh --apply --dev-extras   # also remove development extras (asks: type dev-extras)
+scripts/uninstall.sh --apply --purge-backups # also delete campad .bak-* backups
+scripts/uninstall.sh --restore ~/campad-uninstall-backup-YYYYMMDD-HHMMSS
 ```
 
 ## Options
@@ -29,8 +31,9 @@ scripts/uninstall.sh --apply --dev-extras   # also remove development extras (as
 | `--purge-data` | Also delete `~/.local/share/campad` and `~/.cache/campad`. Prints sizes and asks you to type `campad`. Never deletes the uninstall backup folder. |
 | `--remove-venv` | Remove the repo's `.venv` directory. |
 | `--dev-extras` | Include the development extras after a separate confirmation (type `dev-extras`): `git config --global init.templateDir`, `~/.config/git/template`, `~/.config/git/hooks`, `~/.AGENTS.md`. Without it they are only reported. |
-| `--purge-backups` | Also delete campad `.bak-*` backups (backed up first). |
-| `--force` | Delete campad scripts and unit files even when they differ from the repo copy or the unit example with paths filled in. |
+| `--purge-backups` | Also delete campad `.bak-*` backups (backed up first). The dry run lists the files without deleting them. |
+| `--force` | With `--apply`, delete campad scripts and unit files even when they differ from the repo copy or the unit example (with the placeholder comment removed and paths filled in). The files are first copied to the backup folder and then deleted. `--force` never replaces a file with the repo copy. |
+| `--restore FOLDER` | Restore the files from an uninstall backup folder: verify each file's sha256 against `MANIFEST`, create parent directories, copy back with `cp -p` (using `sudo` only for paths outside `HOME` that are not writable), then print the reload commands. |
 | `--yes` | Skip the `uninstall` prompt for `--apply`. |
 | `--help` | Show usage. |
 
@@ -47,13 +50,26 @@ content or a campad.py process still running).
    It then verifies that `campad-virtual-touchpad` is gone from
    `hyprctl devices`.
 3. Before changing anything, copies every file it will modify or delete into
-   `~/campad-uninstall-backup-DATE` (mode 700, outside `~/.local/share/campad`)
-   and writes a `MANIFEST` with the sha256 and path of each original file.
-   `--purge-data` never touches this folder. The path is printed at the end.
+   `~/campad-uninstall-backup-YYYYMMDD-HHMMSS` (mode 700, outside
+   `~/.local/share/campad`) and writes a `MANIFEST` with the sha256 and
+   original absolute path of each file. Backup layout: `MANIFEST` has one
+   `# original: <absolute path>` line and one
+   `<sha256>  files/<path without the leading slash>` line per file; the copy
+   is at `<backup folder>/files/<path without the leading slash>`. Verify with
+   `cd <backup folder> && sha256sum -c MANIFEST`.
+   `--purge-data` never touches this folder. The real path is printed in the
+   dry run and at the end, together with a copy-pasteable restore recipe with
+   the real folder path baked in.
 4. Removes the four unit files and the five campad scripts only if they are
-   identical to the repo copy (or the unit example with the checkout path
-   filled in). A modified file is reported and skipped unless `--force`.
-   Then runs `systemctl --user daemon-reload` and `reset-failed`.
+   identical to the repo copy or to the unit example normalised the same way
+   on both sides (the `# Replace ... with the checkout location.` comment
+   line is removed and `/path/to/Campad` is replaced by the checkout path).
+   The older self-contained `campad-toggle.sh` handles all four modes and
+   hard-codes the unit list; the repo copy sources `campad-modes.sh` and has
+   the same four modes. SUPER+SHIFT+P calls `campad-menu.sh`, not the toggle.
+   A modified file is reported and skipped unless `--force`; `--force` backs
+   up the file and then deletes it. It never replaces a file with the repo
+   copy. Then runs `systemctl --user daemon-reload` and `reset-failed`.
 5. Edits the Hyprland and Waybar files surgically (not by restoring backups):
    - `~/.config/hypr/UserConfigs/UserKeybinds.conf`: the campad banner lines,
      comment and the `SUPER+SHIFT+P` menu bind.
@@ -77,7 +93,7 @@ content or a campad.py process still running).
 7. With `--system`: removes `/etc/udev/rules.d/60-campad-uinput.rules` only
    if its content is exactly the documented rule line, and
    `/etc/modules-load.d/uinput.conf` only if its content is exactly `uinput`.
-   A different file is reported and skipped. It then runs
+   A different file is refused (skipped) and kept. It then runs
    `sudo udevadm control --reload-rules` and
    `sudo udevadm trigger --name-match=uinput`, and shows `ls -l /dev/uinput`.
    Each `sudo` command is shown before it runs, after one confirmation.
@@ -85,7 +101,13 @@ content or a campad.py process still running).
    deletes `~/.local/share/campad` and `~/.cache/campad`.
 9. `--remove-venv` deletes the repo's `.venv`.
 10. `--dev-extras` removes the development extras after its own confirmation.
-11. Verification pass: no campad unit files or enabled units, no campad bind
+11. At the end `--apply` prints the restore recipe: a copy-pasteable
+    `sh <checkout>/scripts/uninstall.sh --restore <real backup folder>`
+    command plus `hyprctl reload`, `systemctl --user daemon-reload` and
+    `systemctl --user reload waybar.service`. `--restore FOLDER` verifies
+    every backup copy against the `MANIFEST` sha256 before copying anything; a
+    mismatch aborts with code 1 and copies no file.
+12. Verification pass: no campad unit files or enabled units, no campad bind
     in `hyprctl binds`, no `campad-virtual-touchpad` device, no campad lines
     in the edited files, no `custom/campad` in the Waybar files, no campad
     udev or modules-load file with `--system`, plus a summary and the list of
@@ -100,6 +122,8 @@ reported as already gone and no new backup folder is made.
   there before campad. The script reports whether each line is active and
   lists leftover `SystemSettings.conf.bak-campad-trial*` files.
 - The development extras are reported without `--dev-extras`.
+- Other virtualenvs in `HOME` that contain `mediapipe` or `evdev` are
+  reported with their size and a `rm -rf` command; the script never runs it.
 
 ## Never automatic: do these by hand
 
@@ -112,8 +136,10 @@ sudo apt remove libinput-tools # only if dpkg says it is installed
 sudo apt remove v4l-utils      # only if dpkg says it is installed
 ```
 
-Replace `USER` with your user name. The udev package lines appear only for
-packages that `dpkg -s` reports as installed.
+The script prints the real user name from `id -un` in place of `USER`. The
+package lines appear only for packages that `dpkg -s` reports as installed.
+These commands are only printed; they are never executed, and they never
+appear in the `sudo` log.
 
 ## Test hooks (environment)
 

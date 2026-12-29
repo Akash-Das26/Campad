@@ -196,7 +196,7 @@ for example `PYTHONPATH=/path/to/Campad/tools`.
 
 ## Uninstall
 
-Uninstall (see [docs/uninstall.md](docs/uninstall.md)): `scripts/uninstall.sh --dry-run`, `scripts/uninstall.sh --apply`, `scripts/uninstall.sh --apply --system`.
+Uninstall (see [docs/uninstall.md](docs/uninstall.md)): `scripts/uninstall.sh --dry-run`, `scripts/uninstall.sh --apply`, `scripts/uninstall.sh --apply --system`; restore with `scripts/uninstall.sh --restore FOLDER`.
 
 ## License
 
