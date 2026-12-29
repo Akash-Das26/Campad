@@ -6,6 +6,7 @@ temporary HOME and etc root are used. The real user files are never touched.
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -483,6 +484,8 @@ case "$1" in
     shift
     [ "${1:-}" = "-f" ] && shift
     for f in "$@"; do rm -f "$f"; done ;;
+  cp|mkdir)
+    exec "$@" ;;
 esac
 exit 0
 """)
@@ -631,11 +634,12 @@ esac
         backup = os.path.join(self.home, dirs[0])
         self.assertEqual(stat.S_IMODE(os.stat(backup).st_mode), 0o700)
         manifest = _read(os.path.join(backup, "MANIFEST"))
-        self.assertIn(keybinds_sha + "  " + self.keybinds, manifest)
-        self.assertIn(settings_sha + "  " + self.settings, manifest)
-        self.assertIn(wmod_sha + "  " + self.wmod, manifest)
-        self.assertIn(wlayout_sha + "  " + self.wlayout, manifest)
-        self.assertIn(wcss_sha + "  " + self.wcss, manifest)
+        self.assertIn("# original: " + self.keybinds, manifest)
+        self.assertIn(keybinds_sha + "  files/" + self.keybinds.lstrip("/"), manifest)
+        self.assertIn(settings_sha + "  files/" + self.settings.lstrip("/"), manifest)
+        self.assertIn(wmod_sha + "  files/" + self.wmod.lstrip("/"), manifest)
+        self.assertIn(wlayout_sha + "  files/" + self.wlayout.lstrip("/"), manifest)
+        self.assertIn(wcss_sha + "  files/" + self.wcss.lstrip("/"), manifest)
         self.assertEqual(_read(os.path.join(backup, "files", self.keybinds.lstrip("/"))),
                          KEYBINDS_BEFORE)
         self.assertIn("Backup folder", out.stdout)
@@ -1016,11 +1020,108 @@ exec "$REAL_HYPRCTL" "$@"
         self.assertTrue(os.path.exists(
             os.path.join(backup, "files", trial.lstrip("/"))))
 
+    def test_unit_without_placeholder_comment_matches_example(self):
+        pointer = os.path.join(self.systemd_user, "campad-pointer.service")
+        example = os.path.join(self.repo, "systemd", "campad-pointer.service.example")
+        text = _read(example).replace("/path/to/Campad", self.repo)
+        lines = [l for l in text.splitlines(True)
+                 if not l.startswith("# Replace ")]
+        _write(pointer, "".join(lines))
+        out = self._run("--dry-run", expect_rc=0)
+        self.assertNotIn("SKIPPED", out.stdout)
+        self.assertIn("would remove: " + pointer, out.stdout)
+
+    def test_dry_run_prints_real_backup_path_not_date_placeholder(self):
+        out = self._run("--dry-run", expect_rc=0)
+        self.assertNotIn("DATE", out.stdout)
+        lines = [l for l in out.stdout.splitlines()
+                 if l.startswith("Backup folder that apply would create: ")]
+        self.assertEqual(len(lines), 1, out.stdout)
+        path = lines[0].split(": ", 1)[1].rsplit(" (mode 700)", 1)[0]
+        self.assertTrue(path.startswith(self.home + "/"), path)
+        self.assertRegex(path, r"campad-uninstall-backup-\d{8}-\d{6}(-\d+)?$")
+        self.assertFalse(os.path.exists(path))
+
+    def test_dry_run_purge_backups_lists_files_without_deleting(self):
+        trial = os.path.join(self.hypr_configs,
+                             "SystemSettings.conf.bak-campad-trial")
+        before = _snapshot(self.home)
+        out = self._run("--dry-run", "--purge-backups", expect_rc=0)
+        self.assertIn("would delete backup: " + trial, out.stdout)
+        keybinds_bak = os.path.join(self.user_conf,
+                                    "UserKeybinds.conf.bak-20261226")
+        self.assertIn("would delete backup: " + keybinds_bak, out.stdout)
+        self.assertTrue(os.path.exists(trial))
+        self.assertTrue(os.path.exists(keybinds_bak))
+        self.assertEqual(before, _snapshot(self.home))
+        self.assertEqual(self._backup_dirs(), [])
+
+    def test_other_venv_with_mediapipe_is_reported_only(self):
+        venv = os.path.join(self.home, "othervenv")
+        _write(os.path.join(venv, "pyvenv.cfg"), "home = /usr/bin\n")
+        _write(os.path.join(venv, "lib", "python3.11", "site-packages",
+                            "mediapipe", "__init__.py"), "# pkg\n")
+        before_home = _snapshot(self.home)
+        out = self._run("--dry-run", expect_rc=0)
+        self.assertIn("other virtualenv with mediapipe or evdev in HOME: " + venv,
+                      out.stdout)
+        self.assertIn('rm -rf "' + venv + '"', out.stdout)
+        self.assertIn("report only, not removed", out.stdout)
+        self.assertEqual(before_home, _snapshot(self.home))
+
+    def test_restore_round_trip_verifies_and_copies_back(self):
+        self._set_state(active=("campad",), enabled=("campad",), device=True)
+        before_home = _snapshot(self.home)
+        before_etc = _snapshot(self.etcroot)
+        self._run("--apply", "--yes", "--system", input_text="yes\n",
+                  expect_rc=0)
+        dirs = self._backup_dirs()
+        self.assertEqual(len(dirs), 1)
+        backup = os.path.join(self.home, dirs[0])
+        check = subprocess.run(["sha256sum", "-c", "MANIFEST"], cwd=backup,
+                               capture_output=True, text=True, timeout=30)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("OK", check.stdout)
+        out = self._run("--restore", backup, expect_rc=0)
+        self.assertIn("ok: checksum ", out.stdout)
+        self.assertIn("restored: " + self.keybinds, out.stdout)
+        self.assertIn("restored: " + self.udev_file, out.stdout)
+        self.assertIn("Restore complete", out.stdout)
+        self.assertIn("hyprctl reload", out.stdout)
+        self.assertIn("systemctl --user daemon-reload", out.stdout)
+        self.assertIn("systemctl --user reload waybar.service", out.stdout)
+        after_home = {k: v for k, v in _snapshot(self.home).items()
+                      if v[0] != "dir"}
+        before_home_files = {k: v for k, v in before_home.items()
+                             if v[0] != "dir"}
+        self.assertEqual(before_home_files, after_home)
+        before_etc_files = {k: v for k, v in before_etc.items()
+                            if v[0] != "dir"}
+        after_etc_files = {k: v for k, v in _snapshot(self.etcroot).items()
+                           if v[0] != "dir"}
+        self.assertEqual(before_etc_files, after_etc_files)
+
+    def test_restore_refuses_checksum_mismatch_and_copies_nothing(self):
+        self._set_state()
+        self._run("--apply", "--yes", expect_rc=0)
+        backup = os.path.join(self.home, self._backup_dirs()[0])
+        backed = os.path.join(backup, "files", self.keybinds.lstrip("/"))
+        with open(backed, "a", encoding="utf-8") as fh:
+            fh.write("tampered\n")
+        current = _read(self.keybinds)
+        out = self._run("--restore", backup, expect_rc=1)
+        self.assertIn("checksum mismatch", out.stdout)
+        self.assertIn("No file was copied", out.stdout)
+        self.assertEqual(_read(self.keybinds), current)
+
     def test_usage_and_help(self):
         help_out = self._run("--help", expect_rc=0)
         self.assertIn("--dry-run", help_out.stdout)
         self.assertIn("--system", help_out.stdout)
         self.assertIn("--purge-data", help_out.stdout)
+        self.assertIn("--purge-backups", help_out.stdout)
+        self.assertIn("--restore", help_out.stdout)
+        self.assertIn("never replaced", help_out.stdout)
         bad = self._run("--nope", expect_rc=1)
         self.assertIn("unknown option", bad.stderr)
 

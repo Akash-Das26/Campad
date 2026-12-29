@@ -26,8 +26,14 @@ Options:
                    ~/.config/git/template, ~/.config/git/hooks, ~/.AGENTS.md)
                    after a separate confirmation. Without it they are reported.
   --purge-backups  Also delete campad .bak-* backups (after backing them up).
-  --force          Delete campad scripts and unit files even when they differ
-                   from the repo copy or the unit example with paths filled in.
+                   The dry run lists the files it would delete.
+  --force          With --apply, delete campad scripts and unit files even when
+                   they differ from the repo copy or the unit example with the
+                   placeholder comment removed and paths filled in. They are
+                   backed up first and then deleted, never replaced.
+  --restore FOLDER Restore the files from a campad uninstall backup folder.
+                   Verifies each file with the MANIFEST sha256, copies it back
+                   with cp -p, then prints the reload commands.
   --yes            Skip the "uninstall" prompt for --apply.
   --help           Show this help.
 
@@ -44,6 +50,7 @@ DEV_EXTRAS=0
 FORCE=0
 PURGE_BACKUPS=0
 ASSUME_YES=0
+RESTORE_DIR=
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -55,6 +62,14 @@ while [ $# -gt 0 ]; do
         --dev-extras) DEV_EXTRAS=1 ;;
         --purge-backups) PURGE_BACKUPS=1 ;;
         --force) FORCE=1 ;;
+        --restore)
+            shift
+            if [ $# -eq 0 ] || [ -z "$1" ]; then
+                printf 'error: --restore needs a backup folder\n' >&2
+                exit 1
+            fi
+            RESTORE_DIR=$1
+            ;;
         --yes) ASSUME_YES=1 ;;
         --help|-h) usage; exit 0 ;;
         *)
@@ -411,6 +426,38 @@ script_action() {
     fi
 }
 
+# Installed units may keep the "# Replace ... with the checkout location."
+# comment line or may not. Normalise both sides the same way: delete that
+# placeholder comment line and fill in the checkout path.
+unit_matches_example() {
+    ume_example=$1
+    ume_installed=$2
+    awk -v repo="$REPO" '
+        function norm(s,   l) {
+            l = s
+            gsub(/\/path\/to\/Campad/, repo, l)
+            return l
+        }
+        FILENAME == ARGV[1] {
+            l = norm($0)
+            if (l ~ /^# Replace .* with the checkout location\.$/) next
+            n++; a[n] = l
+            next
+        }
+        {
+            l = norm($0)
+            if (l ~ /^# Replace .* with the checkout location\.$/) next
+            m++; b[m] = l
+        }
+        END {
+            if (n != m) exit 1
+            for (i = 1; i <= n; i++) {
+                if (a[i] != b[i]) exit 1
+            }
+            exit 0
+        }' "$ume_example" "$ume_installed"
+}
+
 unit_action() {
     ua_unit=$1
     ua_path="$SYSTEMD_USER/$ua_unit.service"
@@ -419,7 +466,7 @@ unit_action() {
         return 0
     fi
     ua_example="$REPO/systemd/$ua_unit.service.example"
-    if [ -f "$ua_example" ] && sed "s|/path/to/Campad|$REPO|g" "$ua_example" | cmp -s - "$ua_path"; then
+    if [ -f "$ua_example" ] && unit_matches_example "$ua_example" "$ua_path"; then
         printf 'delete\n'
         return 0
     fi
@@ -508,22 +555,131 @@ print_manual_steps() {
     done
 }
 
-print_restore_help() {
+print_restore_recipe() {
     if [ -n "$BACKUP_DIR" ]; then
-        say "To restore the edited files from the backup folder:"
-        for pr_file in "$KEYBINDS" "$SETTINGS" "$WMOD" "$WLAYOUT" "$WCSS"; do
-            pr_rel=${pr_file#/}
-            if [ -f "$BACKUP_DIR/files/$pr_rel" ]; then
-                say "  cp -p \"$BACKUP_DIR/files/$pr_rel\" \"$pr_file\""
-            fi
-        done
-        say "Then run: hyprctl reload"
-        say "And: systemctl --user reload waybar.service"
-        say "Full backup folder: $BACKUP_DIR"
+        say "Restore recipe (verifies each MANIFEST sha256, copies back with cp -p, then reloads):"
+        say "  sh \"$SCRIPT_DIR/uninstall.sh\" --restore \"$BACKUP_DIR\""
+        say "  hyprctl reload"
+        say "  systemctl --user daemon-reload"
+        say "  systemctl --user reload waybar.service"
+        say "Backup layout: $BACKUP_DIR/MANIFEST has '# original: <absolute path>' lines and"
+        say "  '<sha256>  files/<path without the leading slash>' lines (verify with: cd \"$BACKUP_DIR\" && sha256sum -c MANIFEST)."
     else
         say "No backup folder was made (nothing was changed)."
     fi
 }
+
+print_restore_help() {
+    print_restore_recipe
+}
+
+do_restore() {
+    dr_dir=$1
+    if [ ! -d "$dr_dir" ]; then
+        die "restore folder not found: $dr_dir"
+    fi
+    if [ ! -f "$dr_dir/MANIFEST" ]; then
+        die "no MANIFEST in restore folder: $dr_dir"
+    fi
+    section "Restore from $dr_dir"
+    dr_bad=0
+    while IFS= read -r dr_line; do
+        case "$dr_line" in
+            ''|'#'*) continue ;;
+        esac
+        case "$dr_line" in
+            *"  "*) ;;
+            *)
+                say "FAIL: malformed MANIFEST line: $dr_line"
+                dr_bad=1
+                continue
+                ;;
+        esac
+        dr_sum=${dr_line%%  *}
+        dr_mrel=${dr_line#*  }
+        case "$dr_mrel" in
+            files/*) ;;
+            *)
+                say "FAIL: MANIFEST path is not under files/: $dr_mrel"
+                dr_bad=1
+                continue
+                ;;
+        esac
+        dr_src="$dr_dir/$dr_mrel"
+        if [ ! -f "$dr_src" ]; then
+            say "FAIL: backup file missing: $dr_src"
+            dr_bad=1
+            continue
+        fi
+        dr_actual=$(sha256sum "$dr_src" | awk '{print $1}')
+        if [ "$dr_actual" != "$dr_sum" ]; then
+            say "FAIL: checksum mismatch for $dr_src (expected $dr_sum, got $dr_actual)"
+            dr_bad=1
+        else
+            say "ok: checksum $dr_sum  $dr_src"
+        fi
+    done < "$dr_dir/MANIFEST"
+    if [ "$dr_bad" -ne 0 ]; then
+        say "Restore aborted: checksum verification failed. No file was copied."
+        return 1
+    fi
+    while IFS= read -r dr_line; do
+        case "$dr_line" in
+            ''|'#'*) continue ;;
+        esac
+        dr_mrel=${dr_line#*  }
+        dr_src="$dr_dir/$dr_mrel"
+        dr_path="/${dr_mrel#files/}"
+        dr_parent=$(dirname "$dr_path")
+        case "$dr_path" in
+            "$HOME"/*)
+                say "run: cp -p \"$dr_src\" \"$dr_path\""
+                mkdir -p "$dr_parent" || die "cannot create $dr_parent"
+                cp -p "$dr_src" "$dr_path" || die "cannot restore $dr_path"
+                ;;
+            *)
+                if [ -d "$dr_parent" ] && [ -w "$dr_parent" ]; then
+                    say "run: cp -p \"$dr_src\" \"$dr_path\""
+                    cp -p "$dr_src" "$dr_path" || die "cannot restore $dr_path"
+                else
+                    say "run: sudo mkdir -p \"$dr_parent\""
+                    "$SUDO" mkdir -p "$dr_parent" || die "sudo mkdir -p $dr_parent failed"
+                    say "run: sudo cp -p \"$dr_src\" \"$dr_path\""
+                    "$SUDO" cp -p "$dr_src" "$dr_path" || die "sudo cp -p $dr_path failed"
+                fi
+                ;;
+        esac
+        say "restored: $dr_path"
+    done < "$dr_dir/MANIFEST"
+    if [ -f "$dr_dir/git-init-templateDir.txt" ]; then
+        say "Note: git init.templateDir was also unset; restore it by hand if needed:"
+        sed 's/^/  /' "$dr_dir/git-init-templateDir.txt"
+    fi
+    say "Restore complete. Now run:"
+    say "  hyprctl reload"
+    say "  systemctl --user daemon-reload"
+    say "  systemctl --user reload waybar.service"
+    return 0
+}
+
+next_backup_dir() {
+    nbd_base="$HOME/campad-uninstall-backup-$(date +%Y%m%d-%H%M%S)"
+    nbd_dir=$nbd_base
+    nbd_i=2
+    while [ -e "$nbd_dir" ]; do
+        nbd_dir="$nbd_base-$nbd_i"
+        nbd_i=$((nbd_i + 1))
+    done
+    printf '%s\n' "$nbd_dir"
+}
+
+if [ -n "$RESTORE_DIR" ]; then
+    if [ "$APPLY" -eq 1 ] || [ "$SYSTEM" -eq 1 ] || [ "$PURGE_DATA" -eq 1 ] || [ "$DEV_EXTRAS" -eq 1 ] || [ "$FORCE" -eq 1 ]; then
+        die "--restore cannot be combined with --apply or other change options"
+    fi
+    do_restore "$RESTORE_DIR"
+    exit $?
+fi
 
 # ---------- planning (read-only in both modes) ----------
 
@@ -568,8 +724,8 @@ for plan_u in $UNITS; do
     case "$plan_state" in
         absent) info "$plan_path: already gone" ;;
         skip)
-            say "SKIPPED (modified; differs from systemd/$plan_u.service.example with paths filled in; use --force): $plan_path"
-            add_skipped "$plan_path (modified; use --force)"
+            say "SKIPPED (modified; differs from systemd/$plan_u.service.example with the placeholder comment removed and paths filled in; use --force to delete it after backup): $plan_path"
+            add_skipped "$plan_path (modified; use --force to delete after backup)"
             ;;
         delete) verb "remove: $plan_path" ;;
     esac
@@ -582,8 +738,8 @@ for plan_name in $CAMPAD_SCRIPTS; do
     case "$plan_state" in
         absent) info "$plan_path: already gone" ;;
         skip)
-            say "SKIPPED (modified; differs from the repo copy; use --force): $plan_path"
-            add_skipped "$plan_path (modified; use --force)"
+            say "SKIPPED (modified; differs from the repo copy; use --force to delete it after backup): $plan_path"
+            add_skipped "$plan_path (modified; use --force to delete after backup)"
             ;;
         delete) verb "remove: $plan_path" ;;
     esac
@@ -674,7 +830,7 @@ case "$plan_udev" in
     absent) info "$UDEV_FILE: absent (already gone)" ;;
     match) verb "remove: $UDEV_FILE (content matches the documented rule)" ;;
     differ)
-        say "SKIPPED (content differs from the documented rule line): $UDEV_FILE"
+        say "SKIPPED (refused: content differs from the documented rule line): $UDEV_FILE"
         add_skipped "$UDEV_FILE (content differs; not removed)"
         ;;
 esac
@@ -682,7 +838,7 @@ case "$plan_mod" in
     absent) info "$MODLOAD_FILE: absent (already gone)" ;;
     match) verb "remove: $MODLOAD_FILE (content is exactly 'uinput')" ;;
     differ)
-        say "SKIPPED (content differs from the single line 'uinput'): $MODLOAD_FILE"
+        say "SKIPPED (refused: content differs from the single line 'uinput'): $MODLOAD_FILE"
         add_skipped "$MODLOAD_FILE (content differs; not removed)"
         ;;
 esac
@@ -715,6 +871,20 @@ if [ "$PURGE_DATA" -eq 0 ]; then
 else
     verb "delete: $DATA_DIR and $CACHE_DIR after typing campad at the prompt"
 fi
+if [ "$PURGE_BACKUPS" -eq 1 ]; then
+    info "campad .bak-* backups that --purge-backups would delete (after backing them up):"
+    PB_LIST=$(list_campad_backups)
+    if [ -n "$PB_LIST" ]; then
+        printf '%s\n' "$PB_LIST" | while IFS= read -r pb_f; do
+            [ -n "$pb_f" ] || continue
+            verb "delete backup: $pb_f"
+        done
+    else
+        info "  none"
+    fi
+else
+    info "purge-backups not requested; campad .bak-* backups stay"
+fi
 
 section "H. Repo side"
 if [ -e "$REPO/.venv" ]; then
@@ -726,6 +896,23 @@ if [ -e "$REPO/.venv" ]; then
     fi
 else
     info "repo virtualenv: $REPO/.venv: absent"
+fi
+VV_HITS=$(find "$HOME" -maxdepth 5 -name pyvenv.cfg 2>/dev/null | sort | while IFS= read -r vv_cfg; do
+    vv_dir=${vv_cfg%/pyvenv.cfg}
+    [ "$vv_dir" = "$REPO/.venv" ] && continue
+    if find "$vv_dir" -maxdepth 5 \( -name mediapipe -o -name evdev \) -print -quit 2>/dev/null | grep -q .; then
+        printf '%s\n' "$vv_dir"
+    fi
+done)
+if [ -n "$VV_HITS" ]; then
+    printf '%s\n' "$VV_HITS" | while IFS= read -r vv_dir; do
+        [ -n "$vv_dir" ] || continue
+        vv_size=$(du -sh "$vv_dir" 2>/dev/null | awk '{print $1}')
+        info "other virtualenv with mediapipe or evdev in HOME: $vv_dir ($vv_size); report only, not removed"
+        info "  rm -rf \"$vv_dir\""
+    done
+else
+    info "other virtualenvs with mediapipe or evdev in HOME: none"
 fi
 info "checkout itself: $REPO (never removed by this script)"
 
@@ -755,7 +942,7 @@ print_manual_steps
 if [ "$APPLY" -eq 0 ]; then
     section "Dry run complete"
     say "Nothing was changed. No backup folder was created. sudo was not called."
-    say "Backup folder that apply would create: $HOME/campad-uninstall-backup-DATE (mode 700)"
+    say "Backup folder that apply would create: $(next_backup_dir) (mode 700)"
     exit 0
 fi
 
@@ -849,17 +1036,12 @@ backup_file() {
     mkdir -p "$(dirname "$bf_dst")" || exit 1
     cp -p "$bf_src" "$bf_dst" || exit 1
     bf_sum=$(sha256sum "$bf_src" | awk '{print $1}')
-    printf '%s  %s\n' "$bf_sum" "$bf_src" >> "$BACKUP_DIR/MANIFEST"
+    printf '# original: %s\n' "$bf_src" >> "$BACKUP_DIR/MANIFEST"
+    printf '%s  files/%s\n' "$bf_sum" "$bf_rel" >> "$BACKUP_DIR/MANIFEST"
 }
 
 make_backup_dir() {
-    mb_base="$HOME/campad-uninstall-backup-$(date +%Y%m%d-%H%M%S)"
-    mb_dir=$mb_base
-    mb_i=2
-    while [ -e "$mb_dir" ]; do
-        mb_dir="$mb_base-$mb_i"
-        mb_i=$((mb_i + 1))
-    done
+    mb_dir=$(next_backup_dir)
     mkdir "$mb_dir" || die "cannot create backup folder $mb_dir"
     chmod 700 "$mb_dir" || die "cannot chmod 700 $mb_dir"
     : > "$mb_dir/MANIFEST" || die "cannot write MANIFEST"
@@ -1249,6 +1431,7 @@ if [ -n "$BACKUP_DIR" ]; then
 else
     say "Backup folder: none (nothing to back up)"
 fi
+print_restore_recipe
 if [ "$FAILED" -eq 1 ] || [ "$VERIFY_FAIL" -eq 1 ]; then
     exit 1
 fi
