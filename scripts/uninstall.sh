@@ -42,6 +42,14 @@ content or a campad.py process still running).
 EOF
 }
 
+ORIG_ARGS=
+for orig_a in "$@"; do
+    case "$orig_a" in
+        ''|*[!A-Za-z0-9_./:=+-]*) ORIG_ARGS="$ORIG_ARGS \"$orig_a\"" ;;
+        *) ORIG_ARGS="$ORIG_ARGS $orig_a" ;;
+    esac
+done
+
 APPLY=0
 SYSTEM=0
 PURGE_DATA=0
@@ -87,6 +95,30 @@ case "$0" in
 esac
 SCRIPT_DIR=$(CDPATH= cd -- "$script_dir" && pwd) || exit 1
 REPO=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd) || exit 1
+RERUN_CMD="sh \"$SCRIPT_DIR/uninstall.sh\"$ORIG_ARGS"
+BACKUP_DIR=
+BACKUP_CREATED=0
+WARN_LIST=
+add_warn() {
+    if [ -z "$WARN_LIST" ]; then
+        WARN_LIST=$1
+    else
+        WARN_LIST="$WARN_LIST
+$1"
+    fi
+}
+on_exit() {
+    oe_rc=$?
+    if [ "$oe_rc" -ne 0 ] && [ "$BACKUP_CREATED" -eq 1 ] && [ -n "$BACKUP_DIR" ]; then
+        printf '\n== Run stopped early (exit %s) ==\n' "$oe_rc"
+        printf 'Backup folder: %s\n' "$BACKUP_DIR"
+        printf 'Restore the previous files with:\n'
+        printf '  sh "%s/uninstall.sh" --restore "%s"\n' "$SCRIPT_DIR" "$BACKUP_DIR"
+        printf 'Re-run the same command to finish:\n'
+        printf '  %s\n' "$RERUN_CMD"
+    fi
+}
+trap on_exit EXIT
 
 if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
     printf 'error: HOME is not set or is not a directory\n' >&2
@@ -136,6 +168,38 @@ say() { printf '%s\n' "$*"; }
 info() { printf '  %s\n' "$*"; }
 section() { printf '\n== %s ==\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+maybe_test_abort() {
+    if [ "${CAMPAD_TEST_ABORT_AFTER:-}" = "$1" ]; then
+        say "TEST: aborting after $1"
+        exit 1
+    fi
+}
+
+is_missing_unit_error() {
+    printf '%s' "$1" | grep -qi -e 'not loaded' -e 'not found' -e 'not running' -e 'no such file' -e 'not active'
+}
+
+# Run a systemctl command that is harmless when the unit is not loaded or the
+# service is not running. Missing-unit messages become warnings; any other
+# failure returns 1 so the caller can treat it as fatal.
+systemctl_soft() {
+    cs_desc=$1
+    shift
+    cs_out=$("$SYSTEMCTL" "$@" 2>&1)
+    cs_rc=$?
+    if [ "$cs_rc" -eq 0 ]; then
+        return 0
+    fi
+    if is_missing_unit_error "$cs_out"; then
+        [ -n "$cs_out" ] || cs_out="unit not loaded"
+        say "warning: $cs_desc: $cs_out (ignored)"
+        add_warn "$cs_desc ignored: $cs_out"
+        return 0
+    fi
+    [ -n "$cs_out" ] && say "error: $cs_desc: $cs_out"
+    return 1
+}
 
 ANSWER=
 prompt_read() {
@@ -573,6 +637,54 @@ print_restore_help() {
     print_restore_recipe
 }
 
+# Warn when folders in HOME hold the same original path with different sha256.
+# Folder names carry the timestamp, so newest sorts last; restore newest first
+# and the oldest last (the oldest copy is the original).
+print_backup_order_warnings() {
+    pw_target=$1
+    pw_list=$(mktemp "${TMPDIR:-/tmp}/campad-order.XXXXXX") || return 0
+    : > "$pw_list"
+    for pw_dir in "$HOME"/campad-uninstall-backup-* "$HOME"/campad-install-backup-*; do
+        [ -d "$pw_dir" ] || continue
+        [ -f "$pw_dir/MANIFEST" ] || continue
+        awk -v d="$pw_dir" '
+            BEGIN {
+                name = d
+                sub(/^.*\/campad-(uninstall|install)-backup-/, "", name)
+            }
+            /^[0-9a-f]+  files\// {
+                sha = $1
+                rel = $0
+                sub(/^[0-9a-f]+  files\//, "", rel)
+                printf "%s\t%s\t%s\t%s\n", "/" rel, name, d, sha
+            }' "$pw_dir/MANIFEST" >> "$pw_list"
+    done
+    sort -t "	" -k1,1 -k2,2 "$pw_list" | awk -F "	" -v target="$pw_target" '
+        function flush(   i, same, has_target) {
+            if (n == 0) return
+            same = 1
+            for (i = 2; i <= n; i++) if (shas[i] != shas[1]) same = 0
+            if (same) return
+            has_target = 0
+            for (i = 1; i <= n; i++) if (dirs[i] == target) has_target = 1
+            if (!has_target) return
+            printf "WARN: backup folders hold %s with different sha256:\n", path
+            printf "  restore order (newest first, oldest last; the oldest copy is the original):\n"
+            for (i = n; i >= 1; i--) printf "    %s  sha %s\n", dirs[i], shas[i]
+            printf "  To get a clean original, restore the newest first and the oldest last.\n"
+        }
+        {
+            if ($1 != path && n) { flush(); n = 0 }
+            path = $1
+            n++
+            dirs[n] = $3
+            shas[n] = $4
+        }
+        END { flush() }
+    ' | while IFS= read -r pw_line; do say "$pw_line"; done
+    rm -f "$pw_list"
+}
+
 do_restore() {
     dr_dir=$1
     if [ ! -d "$dr_dir" ]; then
@@ -582,6 +694,7 @@ do_restore() {
         die "no MANIFEST in restore folder: $dr_dir"
     fi
     section "Restore from $dr_dir"
+    print_backup_order_warnings "$dr_dir"
     dr_bad=0
     while IFS= read -r dr_line; do
         case "$dr_line" in
@@ -998,9 +1111,6 @@ fi
 
 # ---------- backup folder ----------
 
-BACKUP_DIR=
-BACKUP_CREATED=0
-
 backup_needed() {
     config_should_edit "$KEYBINDS" "$KEYBINDS_BLOCK" 5 && return 0
     config_should_edit "$SETTINGS" "$SETTINGS_BLOCK" 4 && return 0
@@ -1101,7 +1211,9 @@ UNIT_CHANGED=0
 for ap_u in $UNITS; do
     if unit_is_active "$ap_u" || unit_is_enabled "$ap_u"; then
         say "run: systemctl --user disable --now $ap_u"
-        "$SYSTEMCTL" --user disable --now "$ap_u" || die "systemctl --user disable --now $ap_u failed"
+        if ! systemctl_soft "systemctl --user disable --now $ap_u" --user disable --now "$ap_u"; then
+            die "systemctl --user disable --now $ap_u failed"
+        fi
         UNIT_CHANGED=1
         add_removed "unit stopped and disabled: $ap_u"
         say "done: unit stopped and disabled: $ap_u"
@@ -1127,10 +1239,17 @@ for ap_u in $UNITS; do
         done
 if [ "$UNIT_CHANGED" -eq 1 ]; then
     say "run: systemctl --user daemon-reload"
-    "$SYSTEMCTL" --user daemon-reload || die "systemctl --user daemon-reload failed"
+    if ! dr_out=$("$SYSTEMCTL" --user daemon-reload 2>&1); then
+        [ -n "$dr_out" ] && say "error: systemctl --user daemon-reload: $dr_out"
+        die "systemctl --user daemon-reload failed"
+    fi
     say "run: systemctl --user reset-failed $UNITS"
-    "$SYSTEMCTL" --user reset-failed $UNITS || die "systemctl --user reset-failed failed"
+    if ! systemctl_soft "systemctl --user reset-failed" --user reset-failed $UNITS; then
+        say "warning: systemctl --user reset-failed failed (ignored)"
+        add_warn "systemctl --user reset-failed: ignored"
+    fi
 fi
+maybe_test_abort units
 
 for ap_s in $CAMPAD_SCRIPTS; do
     ap_path="$HYPR_SCRIPTS/$ap_s"
@@ -1144,6 +1263,7 @@ for ap_s in $CAMPAD_SCRIPTS; do
         skip) say "skipped (modified; use --force): $ap_path" ;;
     esac
 done
+maybe_test_abort scripts
 
 edit_config() {
     ec_label=$1
@@ -1181,8 +1301,14 @@ restore_one() {
 }
 
 HYPR_EDITED=0
-edit_config "UserKeybinds.conf" "$KEYBINDS" "$KEYBINDS_BLOCK" 5 && HYPR_EDITED=1
-edit_config "UserSettings.conf" "$SETTINGS" "$SETTINGS_BLOCK" 4 && HYPR_EDITED=1
+if edit_config "UserKeybinds.conf" "$KEYBINDS" "$KEYBINDS_BLOCK" 5; then
+    HYPR_EDITED=1
+    maybe_test_abort keybinds
+fi
+if edit_config "UserSettings.conf" "$SETTINGS" "$SETTINGS_BLOCK" 4; then
+    HYPR_EDITED=1
+    maybe_test_abort settings
+fi
 
 WAYBAR_EDITED=0
 if edit_config "Waybar UserModules" "$WMOD" "$WMOD_BLOCK" 11; then
@@ -1193,6 +1319,7 @@ if edit_config "Waybar UserModules" "$WMOD" "$WMOD_BLOCK" 11; then
         exit 1
     fi
     say "ok: Waybar UserModules is valid JSONC"
+    maybe_test_abort wmod
 fi
 if edit_config "Waybar layout" "$WLAYOUT" "$WLAYOUT_BLOCK" 1; then
     WAYBAR_EDITED=1
@@ -1202,19 +1329,24 @@ if edit_config "Waybar layout" "$WLAYOUT" "$WLAYOUT_BLOCK" 1; then
         exit 1
     fi
     say "ok: Waybar layout is valid JSONC"
+    maybe_test_abort wlayout
 fi
 if edit_config "Waybar CSS" "$WCSS" "$WCSS_BLOCK" 22; then
     WAYBAR_EDITED=1
+    maybe_test_abort wcss
 fi
 
 if [ "$HYPR_EDITED" -eq 1 ]; then
     say "run: hyprctl reload"
-    "$HYPRCTL" reload >/dev/null 2>&1 || true
+    if ! hr_out=$("$HYPRCTL" reload 2>&1); then
+        [ -n "$hr_out" ] || hr_out="hyprctl reload returned non-zero"
+        say "warning: hyprctl reload: $hr_out (ignored)"
+        add_warn "hyprctl reload ignored: $hr_out"
+    fi
     HYPR_ERRS=$("$HYPRCTL" configerrors 2>&1 || true)
     if printf '%s' "$HYPR_ERRS" | grep -q '[^[:space:]]'; then
         say "FAIL: hyprctl configerrors is not empty:"
         printf '%s\n' "$HYPR_ERRS" | sed 's/^/  /'
-        print_restore_help
         exit 1
     fi
     say "hyprctl configerrors: empty"
@@ -1223,15 +1355,27 @@ fi
 FAILED=0
 if [ "$WAYBAR_EDITED" -eq 1 ]; then
     say "run: systemctl --user reload waybar.service"
-    if "$SYSTEMCTL" --user reload waybar.service; then
+    wb_out=$("$SYSTEMCTL" --user reload waybar.service 2>&1)
+    wb_rc=$?
+    if [ "$wb_rc" -eq 0 ]; then
         say "journalctl --user -u waybar.service -n 10:"
-        journalctl --user -u waybar.service -n 10 --no-pager 2>&1 | sed 's/^/  /' || true
+        jc_out=$(journalctl --user -u waybar.service -n 10 --no-pager 2>&1)
+        jc_rc=$?
+        if [ "$jc_rc" -ne 0 ]; then
+            say "warning: journalctl --user -u waybar.service failed (ignored): $jc_out"
+            add_warn "journalctl failed (ignored): $jc_out"
+        elif [ -n "$jc_out" ]; then
+            printf '%s\n' "$jc_out" | sed 's/^/  /'
+        fi
+    elif is_missing_unit_error "$wb_out"; then
+        say "warning: systemctl --user reload waybar.service: $wb_out (Waybar is not running; ignored)"
+        add_warn "Waybar reload ignored: $wb_out"
     else
-        say "FAIL: systemctl --user reload waybar.service failed"
-        print_restore_help
+        say "FAIL: systemctl --user reload waybar.service failed: $wb_out"
         FAILED=1
     fi
 fi
+maybe_test_abort waybar-reload
 
 if [ "$PURGE_BACKUPS" -eq 1 ]; then
     for ap_bak in $(list_campad_backups); do
@@ -1424,6 +1568,12 @@ if [ -n "$SKIPPED_LIST" ]; then
     printf '%s\n' "$SKIPPED_LIST" | sed 's/^/  - /'
 else
     say "  - nothing"
+fi
+say "Warnings:"
+if [ -n "$WARN_LIST" ]; then
+    printf '%s\n' "$WARN_LIST" | sed 's/^/  - /'
+else
+    say "  - none"
 fi
 print_manual_steps
 if [ -n "$BACKUP_DIR" ]; then

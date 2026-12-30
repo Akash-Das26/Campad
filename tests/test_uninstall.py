@@ -270,7 +270,15 @@ class TestUninstall(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        root = self.tmp.name
+        self._make_fixture(self.tmp.name)
+
+    def _reset_fixture(self):
+        for d in (self.home, self.etcroot, self.repo, self.bindir,
+                  self.state, self.logs):
+            shutil.rmtree(d, ignore_errors=True)
+        self._make_fixture(self.tmp.name)
+
+    def _make_fixture(self, root):
         self.home = os.path.join(root, "home")
         self.etcroot = os.path.join(root, "etcroot")
         self.repo = os.path.join(root, "repo")
@@ -441,6 +449,10 @@ case "$*" in
     fi
     printf 'disabled\\n'; exit 1 ;;
   "--user disable --now "*)
+    if [ -n "${DISABLE_ERR:-}" ]; then
+      printf '%s\\n' "$DISABLE_ERR" >&2
+      exit 1
+    fi
     unit=$4
     grep -vx "$unit" "$STATE_DIR/active" > "$STATE_DIR/active.tmp" 2>/dev/null || true
     mv "$STATE_DIR/active.tmp" "$STATE_DIR/active"
@@ -448,7 +460,23 @@ case "$*" in
     mv "$STATE_DIR/enabled.tmp" "$STATE_DIR/enabled"
     rm -f "$STATE_DIR/device-present"
     exit 0 ;;
+  "--user daemon-reload")
+    if [ -n "${DAEMON_RELOAD_ERR:-}" ]; then
+      printf '%s\\n' "$DAEMON_RELOAD_ERR" >&2
+      exit 1
+    fi
+    exit 0 ;;
+  "--user reset-failed "*)
+    if [ -n "${RESET_FAILED_ERR:-}" ]; then
+      printf '%s\\n' "$RESET_FAILED_ERR" >&2
+      exit 1
+    fi
+    exit 0 ;;
   "--user reload waybar.service")
+    if [ -n "${WAYBAR_RELOAD_ERR:-}" ]; then
+      printf '%s\\n' "$WAYBAR_RELOAD_ERR" >&2
+      exit 1
+    fi
     exit "${RELOAD_RC:-0}" ;;
   *)
     exit 0 ;;
@@ -509,6 +537,10 @@ exit 1
 """)
         _write_exec(os.path.join(self.bindir, "journalctl"), """#!/bin/sh
 printf '%s\\n' "$*" >> "$JOURNALCTL_LOG"
+if [ -n "${JOURNALCTL_RC:-}" ]; then
+  printf 'journalctl: error\\n' >&2
+  exit "$JOURNALCTL_RC"
+fi
 printf -- '-- waybar log line --\\n'
 exit 0
 """)
@@ -1141,6 +1173,184 @@ exec "$REAL_HYPRCTL" "$@"
         out = self._run("--apply", "--yes", expect_rc=2)
         self.assertIn("REFUSE", out.stdout)
         self.assertEqual(before, _snapshot(self.home))
+
+    # ---------- failure semantics (step 1) ----------
+
+    def test_reset_failed_unit_not_loaded_is_a_warning_and_exit_0(self):
+        self._set_state(active=("campad",), enabled=("campad",), device=True)
+        out = self._run(
+            "--apply", "--yes",
+            extra_env={"RESET_FAILED_ERR":
+                       "Failed to reset failed state of unit campad.service: "
+                       "Unit campad.service not loaded."},
+            expect_rc=0)
+        self.assertIn("warning: systemctl --user reset-failed", out.stdout)
+        self.assertIn("Unit campad.service not loaded", out.stdout)
+        self.assertIn("Warnings:", out.stdout)
+        summary = out.stdout.split("== Summary ==", 1)[1]
+        self.assertIn("reset-failed", summary)
+        self.assertIn("not loaded", summary)
+        self.assertIn("ok: no campad unit files", out.stdout)
+
+    def test_disable_unit_not_loaded_is_a_warning_and_exit_0(self):
+        self._set_state(active=("campad",), device=False)
+        out = self._run(
+            "--apply", "--yes",
+            extra_env={"DISABLE_ERR":
+                       "Failed to disable unit: Unit campad.service not loaded."},
+            expect_rc=0)
+        self.assertIn("warning: systemctl --user disable --now campad", out.stdout)
+        summary = out.stdout.split("== Summary ==", 1)[1]
+        self.assertIn("disable --now campad", summary)
+        self.assertIn("not loaded", summary)
+
+    def test_waybar_not_running_is_a_warning_and_exit_0(self):
+        self._set_state()
+        out = self._run("--apply", "--yes",
+                        extra_env={"WAYBAR_RELOAD_ERR":
+                                   "Unit waybar.service not loaded."},
+                        expect_rc=0)
+        self.assertIn("warning: systemctl --user reload waybar.service", out.stdout)
+        summary = out.stdout.split("== Summary ==", 1)[1]
+        self.assertIn("Waybar reload ignored", summary)
+        self.assertIn("not loaded", summary)
+        self.assertNotIn("FAIL:", out.stdout)
+
+    def test_waybar_reload_permission_denied_is_fatal_exit_1(self):
+        self._set_state()
+        out = self._run("--apply", "--yes",
+                        extra_env={"WAYBAR_RELOAD_ERR":
+                                   "Failed to reload waybar.service: Permission denied"},
+                        expect_rc=1)
+        self.assertIn("FAIL: systemctl --user reload waybar.service failed", out.stdout)
+        self.assertIn("Permission denied", out.stdout)
+
+    def test_daemon_reload_permission_denied_is_fatal_exit_1(self):
+        self._set_state(active=("campad",), device=False)
+        out = self._run("--apply", "--yes",
+                        extra_env={"DAEMON_RELOAD_ERR":
+                                   "Failed to reload daemon: Permission denied"},
+                        expect_rc=1)
+        self.assertIn("Permission denied", out.stdout)
+        self.assertIn("Run stopped early (exit 1)", out.stdout)
+        self.assertIn("--restore", out.stdout)
+
+    def test_disable_permission_denied_is_fatal_exit_1(self):
+        self._set_state(active=("campad",), device=False)
+        out = self._run("--apply", "--yes",
+                        extra_env={"DISABLE_ERR":
+                                   "Failed to disable unit: Permission denied"},
+                        expect_rc=1)
+        self.assertIn("Permission denied", out.stdout)
+        self.assertIn("Run stopped early (exit 1)", out.stdout)
+
+    def test_journalctl_failure_is_a_warning_and_exit_0(self):
+        self._set_state()
+        out = self._run("--apply", "--yes",
+                        extra_env={"JOURNALCTL_RC": "1"}, expect_rc=0)
+        self.assertIn("warning: journalctl", out.stdout)
+        summary = out.stdout.split("== Summary ==", 1)[1]
+        self.assertIn("journalctl failed (ignored)", summary)
+
+    # ---------- early-exit safety (step 2) ----------
+
+    def _tree(self, root):
+        tree = {}
+        for rel, val in _snapshot(root).items():
+            top = rel.split(os.sep)[0]
+            if top.startswith("campad-uninstall-backup-") or top.startswith("campad-install-backup-"):
+                continue
+            if val[0] == "file":
+                tree[rel] = ("file", val[1], val[2], val[4])
+            elif val[0] == "link":
+                tree[rel] = ("link", val[1])
+            else:
+                tree[rel] = (val[0], val[1])
+        return tree
+
+    def test_fault_injection_prints_recipe_and_second_run_finishes(self):
+        for point in ("units", "scripts", "keybinds", "settings", "wmod",
+                      "wlayout", "wcss", "waybar-reload"):
+            with self.subTest(point=point):
+                self._reset_fixture()
+                self._set_state(active=("campad",), enabled=("campad",),
+                                device=True)
+                self._run("--apply", "--yes", expect_rc=0)
+                clean_home = self._tree(self.home)
+                clean_etc = self._tree(self.etcroot)
+
+                self._reset_fixture()
+                self._set_state(active=("campad",), enabled=("campad",),
+                                device=True)
+                out = self._run("--apply", "--yes",
+                                extra_env={"CAMPAD_TEST_ABORT_AFTER": point},
+                                expect_rc=1)
+                self.assertIn("TEST: aborting after " + point, out.stdout)
+                self.assertIn("Run stopped early (exit 1)", out.stdout)
+                bp = [l for l in out.stdout.splitlines()
+                      if l.startswith("Backup folder: ")]
+                self.assertEqual(len(bp), 1, out.stdout)
+                backup = bp[0].split(": ", 1)[1]
+                self.assertTrue(os.path.isdir(backup), backup)
+                script_dir = os.path.dirname(self.uninstall)
+                self.assertIn('sh "%s/uninstall.sh" --restore "%s"' %
+                              (script_dir, backup), out.stdout)
+                self.assertIn("Re-run the same command to finish:", out.stdout)
+                self.assertIn('sh "%s" --apply --yes' % self.uninstall,
+                              out.stdout)
+
+                out2 = self._run("--apply", "--yes", expect_rc=0)
+                self.assertNotIn("Run stopped early", out2.stdout)
+                self.assertEqual(clean_home, self._tree(self.home))
+                self.assertEqual(clean_etc, self._tree(self.etcroot))
+
+    # ---------- restore order (step 3) ----------
+
+    def _craft_backup(self, name, path, content):
+        d = os.path.join(self.home, name)
+        rel = path.lstrip("/")
+        _write(os.path.join(d, "files", rel), content, 0o644)
+        sha = hashlib.sha256(content.encode()).hexdigest()
+        _write(os.path.join(d, "MANIFEST"),
+               "# original: %s\n%s  files/%s\n" % (path, sha, rel))
+        return d
+
+    def test_restore_warns_when_backups_hold_same_path_with_different_sha(self):
+        old = self._craft_backup("campad-uninstall-backup-20261229-100000",
+                                 self.keybinds, "old copy\n")
+        new = self._craft_backup("campad-uninstall-backup-20261229-110000",
+                                 self.keybinds, "new copy\n")
+        out = self._run("--restore", new, expect_rc=0)
+        self.assertIn("WARN: backup folders hold " + self.keybinds, out.stdout)
+        self.assertIn(
+            "restore order (newest first, oldest last; the oldest copy is the original)",
+            out.stdout)
+        i_warn = out.stdout.index("WARN: backup folders hold")
+        i_new = out.stdout.index(new + "  sha")
+        i_old = out.stdout.index(old + "  sha")
+        self.assertLess(i_warn, i_new)
+        self.assertLess(i_new, i_old)
+        self.assertEqual(_read(self.keybinds), "new copy\n")
+
+    def test_restore_order_warning_can_name_an_install_backup(self):
+        old = self._craft_backup("campad-uninstall-backup-20261229-100000",
+                                 self.keybinds, "old copy\n")
+        new = self._craft_backup("campad-install-backup-20261229-120000",
+                                 self.keybinds, "installed copy\n")
+        out = self._run("--restore", old, expect_rc=0)
+        self.assertIn("WARN: backup folders hold " + self.keybinds, out.stdout)
+        i_new = out.stdout.index(new + "  sha")
+        i_old = out.stdout.index(old + "  sha")
+        self.assertLess(i_new, i_old)
+        self.assertEqual(_read(self.keybinds), "old copy\n")
+
+    def test_restore_no_order_warning_when_shas_match(self):
+        self._craft_backup("campad-uninstall-backup-20261229-100000",
+                           self.keybinds, "same copy\n")
+        new = self._craft_backup("campad-uninstall-backup-20261229-110000",
+                                 self.keybinds, "same copy\n")
+        out = self._run("--restore", new, expect_rc=0)
+        self.assertNotIn("WARN: backup folders hold", out.stdout)
 
 
 if __name__ == "__main__":

@@ -35,6 +35,14 @@ file, unexpected config content, or a campad.py process still running).
 EOF
 }
 
+ORIG_ARGS=
+for orig_a in "$@"; do
+    case "$orig_a" in
+        ''|*[!A-Za-z0-9_./:=+-]*) ORIG_ARGS="$ORIG_ARGS \"$orig_a\"" ;;
+        *) ORIG_ARGS="$ORIG_ARGS $orig_a" ;;
+    esac
+done
+
 APPLY=0
 SYSTEM=0
 FORCE=0
@@ -65,6 +73,30 @@ case "$0" in
 esac
 SCRIPT_DIR=$(CDPATH= cd -- "$script_dir" && pwd) || exit 1
 REPO=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd) || exit 1
+RERUN_CMD="sh \"$SCRIPT_DIR/install.sh\"$ORIG_ARGS"
+BACKUP_DIR=
+BACKUP_CREATED=0
+WARN_LIST=
+add_warn() {
+    if [ -z "$WARN_LIST" ]; then
+        WARN_LIST=$1
+    else
+        WARN_LIST="$WARN_LIST
+$1"
+    fi
+}
+on_exit() {
+    oe_rc=$?
+    if [ "$oe_rc" -ne 0 ] && [ "$BACKUP_CREATED" -eq 1 ] && [ -n "$BACKUP_DIR" ]; then
+        printf '\n== Run stopped early (exit %s) ==\n' "$oe_rc"
+        printf 'Backup folder: %s\n' "$BACKUP_DIR"
+        printf 'Restore the previous files with:\n'
+        printf '  sh "%s/uninstall.sh" --restore "%s"\n' "$SCRIPT_DIR" "$BACKUP_DIR"
+        printf 'Re-run the same command to finish:\n'
+        printf '  %s\n' "$RERUN_CMD"
+    fi
+}
+trap on_exit EXIT
 
 if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
     printf 'error: HOME is not set or is not a directory\n' >&2
@@ -107,6 +139,17 @@ say() { printf '%s\n' "$*"; }
 info() { printf '  %s\n' "$*"; }
 section() { printf '\n== %s ==\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+maybe_test_abort() {
+    if [ "${CAMPAD_TEST_ABORT_AFTER:-}" = "$1" ]; then
+        say "TEST: aborting after $1"
+        exit 1
+    fi
+}
+
+is_missing_unit_error() {
+    printf '%s' "$1" | grep -qi -e 'not loaded' -e 'not found' -e 'not running' -e 'no such file' -e 'not active'
+}
 
 ANSWER=
 prompt_read() {
@@ -682,6 +725,8 @@ fi
 
 BACKUP_DIR=
 
+BACKUP_DIR=
+
 config_needs_edit() {
     [ -f "$1" ] && [ "$(block_count "$1" "$2" "$3")" -eq 0 ]
 }
@@ -734,6 +779,7 @@ make_backup_dir() {
     : > "$mb_dir/MANIFEST" || die "cannot write MANIFEST"
     chmod 600 "$mb_dir/MANIFEST" || true
     BACKUP_DIR=$mb_dir
+    BACKUP_CREATED=1
 }
 
 section "Backup"
@@ -795,8 +841,12 @@ for ap_u in $UNITS; do
 done
 if [ "$UNIT_CHANGED" -eq 1 ]; then
     say "run: systemctl --user daemon-reload"
-    "$SYSTEMCTL" --user daemon-reload || die "systemctl --user daemon-reload failed"
+    if ! dr_out=$("$SYSTEMCTL" --user daemon-reload 2>&1); then
+        [ -n "$dr_out" ] && say "error: systemctl --user daemon-reload: $dr_out"
+        die "systemctl --user daemon-reload failed"
+    fi
 fi
+maybe_test_abort units
 
 mkdir -p "$HYPR_SCRIPTS" || die "cannot create $HYPR_SCRIPTS"
 for ap_s in $CAMPAD_SCRIPTS; do
@@ -828,6 +878,7 @@ for ap_s in $CAMPAD_SCRIPTS; do
             ;;
     esac
 done
+maybe_test_abort scripts
 
 append_block_to() {
     ab_file=$1
@@ -973,8 +1024,14 @@ apply_edit() {
 
 HYPR_EDITED=0
 WAYBAR_EDITED=0
-apply_edit "UserKeybinds.conf" "$KEYBINDS" "$KEYBINDS_BLOCK" 5 append && HYPR_EDITED=1
-apply_edit "UserSettings.conf" "$SETTINGS" "$SETTINGS_BLOCK" 4 append && HYPR_EDITED=1
+if apply_edit "UserKeybinds.conf" "$KEYBINDS" "$KEYBINDS_BLOCK" 5 append; then
+    HYPR_EDITED=1
+    maybe_test_abort keybinds
+fi
+if apply_edit "UserSettings.conf" "$SETTINGS" "$SETTINGS_BLOCK" 4 append; then
+    HYPR_EDITED=1
+    maybe_test_abort settings
+fi
 if apply_edit "Waybar UserModules" "$WMOD" "$WMOD_BLOCK" 11 wmod; then
     WAYBAR_EDITED=1
     if ! jsonc_check "$WMOD"; then
@@ -983,6 +1040,7 @@ if apply_edit "Waybar UserModules" "$WMOD" "$WMOD_BLOCK" 11 wmod; then
         exit 1
     fi
     say "ok: Waybar UserModules is valid JSONC"
+    maybe_test_abort wmod
 fi
 if apply_edit "Waybar layout" "$WLAYOUT" "$WLAYOUT_LINE" 1 layout; then
     WAYBAR_EDITED=1
@@ -992,19 +1050,24 @@ if apply_edit "Waybar layout" "$WLAYOUT" "$WLAYOUT_LINE" 1 layout; then
         exit 1
     fi
     say "ok: Waybar layout is valid JSONC"
+    maybe_test_abort wlayout
 fi
 if apply_edit "Waybar CSS" "$WCSS" "$WCSS_BLOCK" 22 append; then
     WAYBAR_EDITED=1
+    maybe_test_abort wcss
 fi
 
 if [ "$HYPR_EDITED" -eq 1 ]; then
     say "run: hyprctl reload"
-    "$HYPRCTL" reload >/dev/null 2>&1 || true
+    if ! hr_out=$("$HYPRCTL" reload 2>&1); then
+        [ -n "$hr_out" ] || hr_out="hyprctl reload returned non-zero"
+        say "warning: hyprctl reload: $hr_out (ignored)"
+        add_warn "hyprctl reload ignored: $hr_out"
+    fi
     HYPR_ERRS=$("$HYPRCTL" configerrors 2>&1 || true)
     if printf '%s' "$HYPR_ERRS" | grep -q '[^[:space:]]'; then
         say "FAIL: hyprctl configerrors is not empty:"
         printf '%s\n' "$HYPR_ERRS" | sed 's/^/  /'
-        print_undo_recipe
         exit 1
     fi
     say "hyprctl configerrors: empty"
@@ -1013,15 +1076,27 @@ fi
 FAILED=0
 if [ "$WAYBAR_EDITED" -eq 1 ]; then
     say "run: systemctl --user reload waybar.service"
-    if "$SYSTEMCTL" --user reload waybar.service; then
+    wb_out=$("$SYSTEMCTL" --user reload waybar.service 2>&1)
+    wb_rc=$?
+    if [ "$wb_rc" -eq 0 ]; then
         say "journalctl --user -u waybar.service -n 10:"
-        journalctl --user -u waybar.service -n 10 --no-pager 2>&1 | sed 's/^/  /' || true
+        jc_out=$(journalctl --user -u waybar.service -n 10 --no-pager 2>&1)
+        jc_rc=$?
+        if [ "$jc_rc" -ne 0 ]; then
+            say "warning: journalctl --user -u waybar.service failed (ignored): $jc_out"
+            add_warn "journalctl failed (ignored): $jc_out"
+        elif [ -n "$jc_out" ]; then
+            printf '%s\n' "$jc_out" | sed 's/^/  /'
+        fi
+    elif is_missing_unit_error "$wb_out"; then
+        say "warning: systemctl --user reload waybar.service: $wb_out (Waybar is not running; ignored)"
+        add_warn "Waybar reload ignored: $wb_out"
     else
-        say "FAIL: systemctl --user reload waybar.service failed"
-        print_undo_recipe
+        say "FAIL: systemctl --user reload waybar.service failed: $wb_out"
         FAILED=1
     fi
 fi
+maybe_test_abort waybar-reload
 
 if [ "$VENV" -eq 1 ]; then
     section "Python virtualenv"
@@ -1163,6 +1238,12 @@ if [ -n "$SKIPPED_LIST" ]; then
     printf '%s\n' "$SKIPPED_LIST" | sed 's/^/  - /'
 else
     say "  - nothing"
+fi
+say "Warnings:"
+if [ -n "$WARN_LIST" ]; then
+    printf '%s\n' "$WARN_LIST" | sed 's/^/  - /'
+else
+    say "  - none"
 fi
 print_manual_steps
 print_undo_recipe

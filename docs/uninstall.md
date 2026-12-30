@@ -116,6 +116,31 @@ content or a campad.py process still running).
 Running `--apply` twice changes nothing the second time: absent items are
 reported as already gone and no new backup folder is made.
 
+## If a run stops early
+
+When `--apply` exits non-zero after the backup folder exists (an error, a
+failed check, or an interrupted run), an exit trap prints the backup folder
+path, the exact restore command with that real path, and the command to re-run
+to finish. A Waybar file that fails the JSONC check is restored from the backup
+before the exit. Missing units or a Waybar that is not running become warnings
+in the summary, not aborts. Restore with:
+
+```sh
+sh scripts/uninstall.sh --restore ~/campad-uninstall-backup-YYYYMMDD-HHMMSS
+```
+
+Then run the same `--apply` command again. If the first run already removed
+some files, the second run removes the rest and the final tree matches a clean
+run.
+
+## Several backup folders
+
+`--restore FOLDER` checks every `~/campad-uninstall-backup-*` and
+`~/campad-install-backup-*` folder in `$HOME`. When another folder holds the
+same original path with a different sha256, it prints a warning that names both
+folders and gives the restore order: newest first, oldest last. The oldest copy
+is the original. Restore the newest folder first and the oldest last.
+
 ## Report only, never modified
 
 - `~/.config/hypr/configs/SystemSettings.conf`: the gesture lines 108-112 were
@@ -154,6 +179,7 @@ offline tests:
 | `CAMPAD_SUDO` | `sudo` | `sudo` command. |
 | `CAMPAD_PGREP` | `pgrep` | `pgrep` command. |
 | `CAMPAD_DPKG` | `dpkg` | `dpkg` command. |
+| `CAMPAD_TEST_ABORT_AFTER` | unset | Test-only fault injection: exit 1 after the named step (`units`, `scripts`, `keybinds`, `settings`, `wmod`, `wlayout`, `wcss`, `waybar-reload`). |
 
 Defaults call the real commands. Tests live in `tests/test_uninstall.py` and
 run with `scripts/run_tests.sh`.

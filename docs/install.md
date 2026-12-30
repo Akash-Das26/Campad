@@ -95,6 +95,32 @@ existing file, unexpected config content, or a `campad.py` process running).
 Running `--apply` twice changes nothing the second time: present items are
 reported as already installed and no new backup folder is made.
 
+## If a run stops early
+
+When `--apply` exits non-zero after the backup folder exists (an error, a
+failed check, or an interrupted run), an exit trap prints the backup folder
+path, the exact restore command with that real path, and the command to re-run
+to finish. A Waybar file that fails the JSONC check is restored from the backup
+(if the file existed) or removed (if it was new) before the exit. Missing
+services or a Waybar that is not running become warnings in the summary, not
+aborts. Restore the previous files with:
+
+```sh
+sh scripts/uninstall.sh --restore ~/campad-install-backup-YYYYMMDD-HHMMSS
+```
+
+Then run the same `--apply` command again. If the first run already installed
+some items, the second run installs the rest and the final tree matches a clean
+run.
+
+## Several backup folders
+
+`--restore FOLDER` checks every `~/campad-uninstall-backup-*` and
+`~/campad-install-backup-*` folder in `$HOME`. When another folder holds the
+same original path with a different sha256, it prints a warning that names both
+folders and gives the restore order: newest first, oldest last. The oldest copy
+is the original. Restore the newest folder first and the oldest last.
+
 ## Never automatic: do these by hand
 
 The script prints these commands and never runs them:
@@ -133,6 +159,7 @@ offline tests:
 | `CAMPAD_SUDO` | `sudo` | `sudo` command. |
 | `CAMPAD_PGREP` | `pgrep` | `pgrep` command. |
 | `CAMPAD_PYTHON` | `python3` | Python used by `--venv`. |
+| `CAMPAD_TEST_ABORT_AFTER` | unset | Test-only fault injection: exit 1 after the named step (`units`, `scripts`, `keybinds`, `settings`, `wmod`, `wlayout`, `wcss`, `waybar-reload`). |
 
 Defaults call the real commands. Tests live in `tests/test_install.py` and run
 with `scripts/run_tests.sh`.
