@@ -60,6 +60,8 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
+Or use the offline installer for the units, scripts, Hyprland/Waybar lines and system files: `scripts/install.sh --dry-run`, `scripts/install.sh --apply`, `scripts/install.sh --apply --system` (see [docs/install.md](docs/install.md)).
+
 ### Give your user access to /dev/uinput
 
 ```bash
